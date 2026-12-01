@@ -945,10 +945,15 @@ func getOrRenewClient(ctx context.Context, cfg *config.ConfigStore, name string)
 	return newSess, nil
 }
 
-// pingSession pings a session with the server's configured timeout.
+const statelessProtocolVersion = "2026-07-28"
+
 func pingSession(ctx context.Context, s *ClientSession, timeout time.Duration) error {
 	pingCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	if s.InitializeResult().ProtocolVersion >= statelessProtocolVersion {
+		_, err := s.Discover(pingCtx, nil)
+		return err
+	}
 	return s.Ping(pingCtx, nil)
 }
 

@@ -625,7 +625,12 @@ func (a *agent) Generate(ctx context.Context, opts AgentCall) (*AgentResult, err
 
 		var toolResults []ToolResultContent
 		if !suppressed {
-			toolResults, err = a.executeTools(ctx, stepTools, stepExecProviderTools, stepToolCalls, nil)
+			toolResults = a.executeTools(ctx, stepTools, stepExecProviderTools, stepToolCalls, nil)
+		}
+
+		// Stop a canceled run rather than looping back to the model.
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
 
 		// If any tool result requested a stop, deliver all results but don't
@@ -671,7 +676,7 @@ func (a *agent) Generate(ctx context.Context, opts AgentCall) (*AgentResult, err
 		steps = append(steps, stepResult)
 		shouldStop := isStopConditionMet(opts.StopWhen, steps)
 
-		if shouldStop || err != nil || stopTurnRequested || len(stepToolCalls) == 0 || result.FinishReason != FinishReasonToolCalls {
+		if shouldStop || stopTurnRequested || len(stepToolCalls) == 0 || result.FinishReason != FinishReasonToolCalls {
 			break
 		}
 	}
@@ -807,9 +812,9 @@ func toResponseMessages(content []Content) []Message {
 	return messages
 }
 
-func (a *agent) executeTools(ctx context.Context, allTools []AgentTool, execProviderTools []ExecutableProviderTool, toolCalls []ToolCallContent, toolResultCallback func(result ToolResultContent) error) ([]ToolResultContent, error) {
+func (a *agent) executeTools(ctx context.Context, allTools []AgentTool, execProviderTools []ExecutableProviderTool, toolCalls []ToolCallContent, toolResultCallback func(result ToolResultContent) error) []ToolResultContent {
 	if len(toolCalls) == 0 {
-		return nil, nil
+		return nil
 	}
 
 	// Create a map for quick tool lookup
@@ -827,35 +832,27 @@ func (a *agent) executeTools(ctx context.Context, allTools []AgentTool, execProv
 	results := make([]ToolResultContent, 0, len(toolCalls))
 
 	for _, toolCall := range toolCalls {
-		result, isCriticalError := a.executeSingleTool(ctx, toolMap, execProviderToolMap, toolCall, toolResultCallback)
-		results = append(results, result)
-		if isCriticalError {
-			if errorResult, ok := result.Result.(ToolResultOutputContentError); ok && errorResult.Error != nil {
-				return nil, errorResult.Error
-			}
-		}
+		results = append(results, a.executeSingleTool(ctx, toolMap, execProviderToolMap, toolCall, toolResultCallback))
 	}
 
-	return results, nil
+	return results
 }
 
-// executeSingleTool executes a single tool and returns its result and a critical error flag.
-func (a *agent) executeSingleTool(ctx context.Context, toolMap map[string]AgentTool, execProviderToolMap map[string]ExecutableProviderTool, toolCall ToolCallContent, toolResultCallback func(result ToolResultContent) error) (ToolResultContent, bool) {
-	result := ToolResultContent{
+// executeSingleTool runs one tool call. A tool that fails, by any means,
+// produces an error result the model can act on.
+func (a *agent) executeSingleTool(ctx context.Context, toolMap map[string]AgentTool, execProviderToolMap map[string]ExecutableProviderTool, toolCall ToolCallContent, toolResultCallback func(result ToolResultContent) error) (result ToolResultContent) {
+	result = ToolResultContent{
 		ToolCallID:       toolCall.ToolCallID,
 		ToolName:         toolCall.ToolName,
 		ProviderExecuted: false,
 	}
+	if toolResultCallback != nil {
+		defer func() { _ = toolResultCallback(result) }()
+	}
 
-	// Skip invalid tool calls - create error result (not critical)
 	if toolCall.Invalid {
-		result.Result = ToolResultOutputContentError{
-			Error: toolCall.ValidationError,
-		}
-		if toolResultCallback != nil {
-			_ = toolResultCallback(result)
-		}
-		return result, false
+		result.Result = ToolResultOutputContentError{Error: toolCall.ValidationError}
+		return result
 	}
 
 	// Find the run function — either from a regular AgentTool or an
@@ -867,57 +864,32 @@ func (a *agent) executeSingleTool(ctx context.Context, toolMap map[string]AgentT
 		runTool = ept.Run
 	}
 	if runTool == nil {
-		result.Result = ToolResultOutputContentError{
-			Error: errors.New("tool not found: " + toolCall.ToolName),
-		}
-		if toolResultCallback != nil {
-			_ = toolResultCallback(result)
-		}
-		return result, false
+		result.Result = ToolResultOutputContentError{Error: errors.New("tool not found: " + toolCall.ToolName)}
+		return result
 	}
 
-	// Execute the tool, converting a panic into a failed tool result so a
-	// single misbehaving tool cannot take down the whole process. The panic
-	// value and stack are included so they survive in the transcript even
-	// when stderr is lost.
 	toolResult, err := runToolSafely(ctx, runTool, ToolCall{
 		ID:    toolCall.ToolCallID,
 		Name:  toolCall.ToolName,
 		Input: toolCall.Input,
 	})
-	if err != nil {
-		result.Result = ToolResultOutputContentError{
-			Error: err,
-		}
-		result.ClientMetadata = toolResult.Metadata
-		result.StopTurn = toolResult.StopTurn
-		if toolResultCallback != nil {
-			_ = toolResultCallback(result)
-		}
-		return result, true
-	}
-
 	result.ClientMetadata = toolResult.Metadata
 	result.StopTurn = toolResult.StopTurn
-	if toolResult.IsError {
-		result.Result = ToolResultOutputContentError{
-			Error: errors.New(toolResult.Content),
-		}
-	} else if toolResult.Type == "image" || toolResult.Type == "media" {
+	switch {
+	case err != nil:
+		result.Result = ToolResultOutputContentError{Error: err}
+	case toolResult.IsError:
+		result.Result = ToolResultOutputContentError{Error: errors.New(toolResult.Content)}
+	case toolResult.Type == "image", toolResult.Type == "media":
 		result.Result = ToolResultOutputContentMedia{
 			Data:      base64.StdEncoding.EncodeToString(toolResult.Data),
 			MediaType: toolResult.MediaType,
 			Text:      toolResult.Content,
 		}
-	} else {
-		result.Result = ToolResultOutputContentText{
-			Text: toolResult.Content,
-		}
+	default:
+		result.Result = ToolResultOutputContentText{Text: toolResult.Content}
 	}
-	if toolResultCallback != nil {
-		_ = toolResultCallback(result)
-	}
-	return result, false
+	return result
 }
 
 // runToolSafely invokes a tool's run function and converts any panic into a
@@ -1554,10 +1526,9 @@ func (a *agent) processStepStream(ctx context.Context, stream StreamResponse, op
 	// a chain of their own so that a parallel tool queued behind a slow
 	// sequential one does not wait for it.
 	var (
-		toolExecutionWg  sync.WaitGroup
-		toolStateMu      sync.Mutex
-		toolResults      []ToolResultContent
-		toolExecutionErr error
+		toolExecutionWg sync.WaitGroup
+		toolStateMu     sync.Mutex
+		toolResults     []ToolResultContent
 	)
 	parallelSem := make(chan struct{}, maxParallelTools)
 	// acquireParallel takes a parallel slot, or none once ctx is done: the
@@ -1571,19 +1542,10 @@ func (a *agent) processStepStream(ctx context.Context, stream StreamResponse, op
 			return func() {}
 		}
 	}
-	recordResult := func(result ToolResultContent, isCriticalError bool) {
+	recordResult := func(result ToolResultContent) {
 		toolStateMu.Lock()
 		defer toolStateMu.Unlock()
 		toolResults = append(toolResults, result)
-		if isCriticalError && toolExecutionErr == nil {
-			if errorResult, ok := result.Result.(ToolResultOutputContentError); ok && errorResult.Error != nil {
-				toolExecutionErr = &ToolExecutionError{
-					ToolName:   result.ToolName,
-					ToolCallID: result.ToolCallID,
-					Err:        errorResult.Error,
-				}
-			}
-		}
 	}
 
 	// earlyCall is a call started while the stream was still running (see
@@ -1595,7 +1557,6 @@ func (a *agent) processStepStream(ctx context.Context, stream StreamResponse, op
 		toolCall ToolCallContent
 		done     chan struct{}
 		result   ToolResultContent
-		critical bool
 		released bool
 	}
 	// Keyed by index into rawToolCalls; earlyOrder keeps them in the order
@@ -1787,7 +1748,7 @@ func (a *agent) processStepStream(ctx context.Context, stream StreamResponse, op
 					defer close(early.done)
 					release := acquireParallel(earlyCtx)
 					defer release()
-					early.result, early.critical = a.executeSingleTool(earlyCtx, toolMap, execProviderToolMap, toolCall, nil)
+					early.result = a.executeSingleTool(earlyCtx, toolMap, execProviderToolMap, toolCall, nil)
 				})
 			}
 
@@ -1958,7 +1919,7 @@ func (a *agent) processStepStream(ctx context.Context, stream StreamResponse, op
 			if opts.OnToolResult != nil {
 				_ = opts.OnToolResult(early.result)
 			}
-			recordResult(early.result, early.critical)
+			recordResult(early.result)
 		})
 	}
 	var sequentialTail chan struct{}
@@ -1984,9 +1945,9 @@ func (a *agent) processStepStream(ctx context.Context, stream StreamResponse, op
 	}
 	toolExecutionWg.Wait()
 
-	// Check for tool execution errors
-	if toolExecutionErr != nil {
-		return stepExecutionResult{}, toolExecutionErr
+	// Stop a canceled run rather than looping back to the model.
+	if err := ctx.Err(); err != nil {
+		return stepExecutionResult{}, err
 	}
 
 	// Add tool results to content in the order the model called the tools,

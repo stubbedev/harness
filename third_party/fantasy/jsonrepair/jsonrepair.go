@@ -476,15 +476,60 @@ func (p *parser) parseNumber() (any, error) {
 		}
 		return numberStr, nil
 	}
-	if strings.ContainsAny(numberStr, ".eE") {
-		floatVal, err := strconv.ParseFloat(numberStr, 64)
-		if err == nil {
-			formatted := formatFloat(floatVal)
-			return numberValue{raw: formatted}, nil
-		}
+	if hasInvalidJSONIntegerPart(numberStr) {
+		// RFC 8259: int = zero / ( digit1-9 *DIGIT ). A literal with a leading zero
+		// is not a JSON number, so keeping it as one would hand back a document that
+		// still does not parse. Keep the literal as a string instead.
 		return numberStr, nil
 	}
+	if strings.ContainsAny(numberStr, ".eE") {
+		floatVal, err := strconv.ParseFloat(numberStr, 64)
+		if err != nil {
+			// RFC 8259 puts no bound on the exponent, so a literal larger than float64 is
+			// still a valid JSON number. Keep it a number: returning the text here hands
+			// the caller a string where the document said number.
+			if errors.Is(err, strconv.ErrRange) {
+				return numberValue{raw: numberStr}, nil
+			}
+			return numberStr, nil
+		}
+		if floatVal == 0 && !isZeroLiteral(numberStr) {
+			// Underflow reports zero with no error, so formatting it would replace the
+			// value with 0.0. The literal is valid JSON, so keep the caller's text.
+			return numberValue{raw: numberStr}, nil
+		}
+		formatted := formatFloat(floatVal)
+		return numberValue{raw: formatted}, nil
+	}
 	return numberValue{raw: numberStr}, nil
+}
+
+// isZeroLiteral reports whether the mantissa of a number literal has no nonzero digit,
+// which is what separates a literal that really is zero from one that float64 rounded
+// down to it. The exponent does not decide this: 0e+2 is a zero.
+func isZeroLiteral(numberStr string) bool {
+	mantissa := numberStr
+	if idx := strings.IndexAny(mantissa, "eE"); idx >= 0 {
+		mantissa = mantissa[:idx]
+	}
+	for _, r := range mantissa {
+		if r >= '1' && r <= '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// hasInvalidJSONIntegerPart reports whether the literal's integer part starts with a
+// zero that is followed by more digits, optionally behind a sign: "01", "007",
+// "01.5", "-01e2". A bare "0" is a valid JSON number, and so are "0.5" and "0e2",
+// where the digits after the fraction or the exponent say nothing about the int part.
+func hasInvalidJSONIntegerPart(numberStr string) bool {
+	digits := strings.TrimPrefix(numberStr, "-")
+	if i := strings.IndexAny(digits, ".eE"); i >= 0 {
+		digits = digits[:i]
+	}
+	return len(digits) > 1 && digits[0] == '0'
 }
 
 // isExponentSign reports whether char is the "+" of an exponent such as "1e+2".
@@ -511,6 +556,26 @@ func hasNumericSeparator(numberStr string) bool {
 		if numberStr[i] == '-' && numberStr[i-1] != 'e' && numberStr[i-1] != 'E' {
 			return true
 		}
+	}
+	return false
+}
+
+// isPlainDuplicateKey reports whether the key starting at keyStart is a plain
+// repeat of an earlier key in the same object: it is followed by ':' and
+// preceded by a comma. That is the shape a model writes when it repeats a field,
+// so the last value wins as it does outside an array. A key with no value (a
+// truncated document) or one preceded by stray text still goes through the
+// missing-brace recovery.
+func (p *parser) isPlainDuplicateKey(keyStart int) bool {
+	p.skipWhitespaces()
+	if char, ok := p.getCharAt(0); !ok || char != ':' {
+		return false
+	}
+	for i := keyStart - 1; i >= 0; i-- {
+		if unicode.IsSpace(p.jsonStr[i]) {
+			continue
+		}
+		return p.jsonStr[i] == ','
 	}
 	return false
 }
@@ -646,10 +711,17 @@ func (p *parser) parseObject() (any, error) {
 				p.log("Duplicate key found in strict mode while parsing object, raising an error")
 				return nil, errors.New("duplicate key found in strict mode while parsing object")
 			}
-			p.log("While parsing an object we found a duplicate key, closing the object here and rolling back the index")
-			p.index = rollbackIndex - 1
-			p.insertRune(p.index+1, '{')
-			break
+			if p.isPlainDuplicateKey(rollbackIndex) {
+				// The model wrote the same key twice in one object, as it may do
+				// outside an array. Keep the object and let the later value replace
+				// the earlier one instead of reading the repeat as a missing brace.
+				p.log("While parsing an object we found a duplicate key, keeping the last value")
+			} else {
+				p.log("While parsing an object we found a duplicate key, closing the object here and rolling back the index")
+				p.index = rollbackIndex - 1
+				p.insertRune(p.index+1, '{')
+				break
+			}
 		}
 		p.skipWhitespaces()
 		if current, ok := p.getCharAt(0); !ok || current == '}' {
@@ -947,9 +1019,9 @@ func (p *parser) parseString() (any, error) {
 		}
 		if len(stringAcc) > 0 && stringAcc[len(stringAcc)-1] == '\\' {
 			p.log("Found a stray escape sequence, normalizing it")
-			if char == rdelim || char == 't' || char == 'n' || char == 'r' || char == 'b' || char == '\\' {
+			if char == rdelim || char == 't' || char == 'n' || char == 'r' || char == 'b' || char == 'f' || char == '/' || char == '\\' {
 				stringAcc = stringAcc[:len(stringAcc)-1]
-				escapeSeqs := map[rune]rune{'t': '\t', 'n': '\n', 'r': '\r', 'b': '\b'}
+				escapeSeqs := map[rune]rune{'t': '\t', 'n': '\n', 'r': '\r', 'b': '\b', 'f': '\f'}
 				if replacement, ok := escapeSeqs[char]; ok {
 					stringAcc = append(stringAcc, replacement)
 				} else {
@@ -1182,12 +1254,12 @@ func (p *parser) parseString() (any, error) {
 	} else {
 		p.index++
 	}
-	// Only a line break that is literally present in the source is dropped here. An
-	// escaped \n decodes to the same rune but is string content, so trimming it would
-	// silently change an already valid document.
-	prevChar, hasPrevChar := p.getCharAt(-2)
-	rawTrailingNewline := ok && char == rdelim && hasPrevChar && prevChar == '\n'
-	if !p.streamStable && (missingQuotes || rawTrailingNewline) {
+	// A raw line break inside the string is string content, like a tab or a
+	// carriage return, and is escaped on output. It is only dropped when the
+	// closing quote is missing, which the branch above already handles: reaching
+	// this point with a closing quote means the string was terminated, and trimming
+	// there deleted a character the caller wrote.
+	if !p.streamStable && missingQuotes {
 		stringAcc = trimRightWhitespace(stringAcc)
 	}
 	if missingQuotes && p.context.empty {

@@ -1541,6 +1541,7 @@ func (c *coordinator) buildBedrockProvider(apiKey string, headers map[string]str
 func (c *coordinator) buildGoogleProvider(baseURL, apiKey string, headers map[string]string, disableHTTP2 bool) (fantasy.Provider, error) {
 	opts := []google.Option{
 		google.WithBaseURL(baseURL),
+		google.WithAPIVersion(catalog.GeminiAPIVersion),
 		google.WithGeminiAPIKey(apiKey),
 		google.WithHTTPClient(log.NewProviderHTTPClient(c.cfg.Config().Options.Debug, disableHTTP2)),
 	}
@@ -1704,7 +1705,7 @@ func (c *coordinator) buildProvider(providerCfg config.ProviderConfig, model con
 		if providerCfg.Type == catalog.TypeVertexAI {
 			return c.buildGoogleVertexProvider(headers, providerCfg.ExtraParams, providerCfg.DisableHTTP2)
 		}
-		return c.buildGoogleProvider(strings.TrimSuffix(baseURL, "/v1beta"), apiKey, headers, providerCfg.DisableHTTP2)
+		return c.buildGoogleProvider(strings.TrimSuffix(baseURL, "/"+catalog.GeminiAPIVersion), apiKey, headers, providerCfg.DisableHTTP2)
 	case openaicompat.Name:
 		if catalog.IsZAI(providerCfg.ID) {
 			// Clone before adding: providerCfg is a copy, but its map is

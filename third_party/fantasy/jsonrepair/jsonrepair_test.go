@@ -64,6 +64,18 @@ func TestRepairJSON(t *testing.T) {
 			input: "{\"key\": \"value\\nvalue\"}",
 			want:  "{\"key\": \"value\\nvalue\"}",
 		},
+		{
+			// A repeated key is valid JSON and must keep the last value, not
+			// split into a second array element as a missing-brace repair would.
+			name:  "duplicate_key_in_array_object",
+			input: "[{\"key\": \"first\", \"key\": \"second\"}]",
+			want:  "[{\"key\": \"second\"}]",
+		},
+		{
+			name:  "duplicate_key_in_nested_array_object",
+			input: "{\"items\": [{\"key\": \"first\", \"key\": \"second\"}]}",
+			want:  "{\"items\": [{\"key\": \"second\"}]}",
+		},
 	}
 
 	for _, tc := range cases {
@@ -365,6 +377,33 @@ func TestRepairJSONWithLog(t *testing.T) {
 				t.Fatalf("got %#v want %#v", gotLog, tc.wantLog)
 			}
 		})
+	}
+}
+
+func TestRepairJSONKeepsValidDuplicateKeyValue(t *testing.T) {
+	// RepairJSON is called on model output that is often already valid. A valid
+	// document must decode to the same value after repair, including when it
+	// repeats a key.
+	inputs := []string{
+		`[{"key":"first","key":"second"}]`,
+		`{"key":"first","key":"second"}`,
+		`{"items":[{"key":"first","key":"second"}]}`,
+	}
+	for _, input := range inputs {
+		repaired, err := RepairJSON(input)
+		if err != nil {
+			t.Fatalf("RepairJSON(%s): %v", input, err)
+		}
+		var got, want any
+		if err := json.Unmarshal([]byte(repaired), &got); err != nil {
+			t.Fatalf("repaired %s is not valid JSON: %v", repaired, err)
+		}
+		if err := json.Unmarshal([]byte(input), &want); err != nil {
+			t.Fatalf("input %s is not valid JSON: %v", input, err)
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("RepairJSON(%s) = %s decodes to %#v, want %#v", input, repaired, got, want)
+		}
 	}
 }
 
@@ -927,6 +966,29 @@ func TestParseNumberEdgeCases(t *testing.T) {
 			name:  "upstream_corpus_large_exponent",
 			input: "2300e+3",
 			want:  "2300000.0",
+		},
+		// A number bigger than float64 is still a valid JSON number, so it stays one.
+		{
+			name:  "exponent_overflows_float64",
+			input: "{\"key\": 1e999}",
+			want:  "{\"key\": 1e999}",
+		},
+		{
+			name:  "positive_exponent_overflows_float64",
+			input: "{\"key\": 1.0e+400}",
+			want:  "{\"key\": 1.0e+400}",
+		},
+		// float64 underflows to zero without reporting an error, which would
+		// rewrite the value.
+		{
+			name:  "exponent_underflows_float64",
+			input: "{\"key\": 1e-999}",
+			want:  "{\"key\": 1e-999}",
+		},
+		{
+			name:  "negative_exponent_underflows_float64",
+			input: "{\"key\": -1e-400}",
+			want:  "{\"key\": -1e-400}",
 		},
 		{
 			name:  "truncated_positive_exponent",
@@ -1661,7 +1723,7 @@ func TestEscaping(t *testing.T) {
 		{
 			name:  "newline_in_key",
 			input: "{\"key_1\n\": \"value\"}",
-			want:  "{\"key_1\": \"value\"}",
+			want:  "{\"key_1\\n\": \"value\"}",
 		},
 		// Regression tests for #373: a newline that came from an escape sequence is
 		// string content, so repairing an already valid document must not trim it.
@@ -1703,7 +1765,29 @@ func TestEscaping(t *testing.T) {
 		{
 			name:  "raw_newline_at_end_of_value",
 			input: "{\"key\": \"line\n\"}",
-			want:  "{\"key\": \"line\"}",
+			want:  "{\"key\": \"line\\n\"}",
+		},
+		// A raw line break is string content exactly like a raw tab or carriage
+		// return, which the cases above keep, so it must survive the repair too.
+		{
+			name:  "raw_newline_at_end_of_key",
+			input: "{\"key\n\": \"value\"}",
+			want:  "{\"key\\n\": \"value\"}",
+		},
+		{
+			name:  "raw_newlines_at_end_of_value",
+			input: "{\"key\": \"line\n\n\"}",
+			want:  "{\"key\": \"line\\n\\n\"}",
+		},
+		{
+			name:  "raw_newline_at_end_of_nested_value",
+			input: "{\"key\": [\"line\n\"]}",
+			want:  "{\"key\": [\"line\\n\"]}",
+		},
+		{
+			name:  "raw_newline_before_trailing_space",
+			input: "{\"key\": \"line\n \"}",
+			want:  "{\"key\": \"line\\n \"}",
 		},
 		{
 			name:  "tab_in_key",
@@ -1714,6 +1798,39 @@ func TestEscaping(t *testing.T) {
 			name:  "unicode_escape",
 			input: "{\"key\": '\u0076\u0061\u006c\u0075\u0065'}",
 			want:  "{\"key\": \"value\"}",
+		},
+		// A literal with a leading zero is not a JSON number, so it is kept as a
+		// string: returning it as a number would produce a document that still
+		// does not parse.
+		{
+			name:  "number_with_leading_zero",
+			input: "{\"key\": 01}",
+			want:  "{\"key\": \"01\"}",
+		},
+		{
+			name:  "number_with_leading_zeros",
+			input: "{\"key\": 007}",
+			want:  "{\"key\": \"007\"}",
+		},
+		{
+			name:  "negative_number_with_leading_zero",
+			input: "{\"key\": -01}",
+			want:  "{\"key\": \"-01\"}",
+		},
+		{
+			name:  "float_with_leading_zero",
+			input: "{\"key\": 01.5}",
+			want:  "{\"key\": \"01.5\"}",
+		},
+		{
+			name:  "exponent_with_leading_zero",
+			input: "{\"key\": 01e2}",
+			want:  "{\"key\": \"01e2\"}",
+		},
+		{
+			name:  "zero_and_zero_decimal_stay_numbers",
+			input: "{\"key\": 0, \"key2\": 0.5}",
+			want:  "{\"key\": 0, \"key2\": 0.5}",
 		},
 		{
 			name:  "unicode_escape_skip_loads",

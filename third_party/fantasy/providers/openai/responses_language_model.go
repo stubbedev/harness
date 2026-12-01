@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"reflect"
 	"strings"
+	"time"
 
 	"charm.land/fantasy"
 	"charm.land/fantasy/object"
@@ -80,76 +81,18 @@ func (o responsesLanguageModel) Provider() string {
 }
 
 type responsesModelConfig struct {
-	isReasoningModel           bool
-	systemMessageMode          string
-	requiredAutoTruncation     bool
-	supportsFlexProcessing     bool
-	supportsPriorityProcessing bool
+	isReasoningModel  bool
+	systemMessageMode string
 }
 
 func getResponsesModelConfig(modelID string) responsesModelConfig {
-	supportsFlexProcessing := strings.HasPrefix(modelID, "o3") ||
-		strings.Contains(modelID, "-o3") || strings.Contains(modelID, "o4-mini") ||
-		(strings.Contains(modelID, "gpt-5") && !strings.Contains(modelID, "gpt-5-chat"))
-
-	supportsPriorityProcessing := strings.Contains(strings.ToLower(modelID), "gpt-4") ||
-		strings.Contains(strings.ToLower(modelID), "gpt-5-mini") ||
-		(strings.Contains(strings.ToLower(modelID), "gpt-5") &&
-			!strings.Contains(strings.ToLower(modelID), "gpt-5-nano") &&
-			!strings.Contains(strings.ToLower(modelID), "gpt-5-chat")) ||
-		strings.HasPrefix(modelID, "o3") ||
-		strings.Contains(modelID, "-o3") ||
-		strings.Contains(modelID, "o4-mini")
-
-	defaults := responsesModelConfig{
-		requiredAutoTruncation:     false,
-		systemMessageMode:          "system",
-		supportsFlexProcessing:     supportsFlexProcessing,
-		supportsPriorityProcessing: supportsPriorityProcessing,
+	if !isResponsesReasoningModel(modelID) {
+		return responsesModelConfig{systemMessageMode: "system"}
 	}
-
-	if strings.Contains(strings.ToLower(modelID), "gpt-5-chat") {
-		return responsesModelConfig{
-			isReasoningModel:           false,
-			systemMessageMode:          defaults.systemMessageMode,
-			requiredAutoTruncation:     defaults.requiredAutoTruncation,
-			supportsFlexProcessing:     defaults.supportsFlexProcessing,
-			supportsPriorityProcessing: defaults.supportsPriorityProcessing,
-		}
+	if strings.Contains(modelID, "o1-mini") || strings.Contains(modelID, "o1-preview") {
+		return responsesModelConfig{isReasoningModel: true, systemMessageMode: "remove"}
 	}
-
-	if strings.HasPrefix(modelID, "o1") || strings.Contains(modelID, "-o1") ||
-		strings.HasPrefix(modelID, "o3") || strings.Contains(modelID, "-o3") ||
-		strings.HasPrefix(modelID, "o4") || strings.Contains(modelID, "-o4") ||
-		strings.HasPrefix(modelID, "oss") || strings.Contains(modelID, "-oss") ||
-		strings.Contains(strings.ToLower(modelID), "gpt-5") ||
-		strings.Contains(modelID, "codex-") || strings.Contains(modelID, "computer-use") {
-		if strings.Contains(modelID, "o1-mini") || strings.Contains(modelID, "o1-preview") {
-			return responsesModelConfig{
-				isReasoningModel:           true,
-				systemMessageMode:          "remove",
-				requiredAutoTruncation:     defaults.requiredAutoTruncation,
-				supportsFlexProcessing:     defaults.supportsFlexProcessing,
-				supportsPriorityProcessing: defaults.supportsPriorityProcessing,
-			}
-		}
-
-		return responsesModelConfig{
-			isReasoningModel:           true,
-			systemMessageMode:          "developer",
-			requiredAutoTruncation:     defaults.requiredAutoTruncation,
-			supportsFlexProcessing:     defaults.supportsFlexProcessing,
-			supportsPriorityProcessing: defaults.supportsPriorityProcessing,
-		}
-	}
-
-	return responsesModelConfig{
-		isReasoningModel:           false,
-		systemMessageMode:          defaults.systemMessageMode,
-		requiredAutoTruncation:     defaults.requiredAutoTruncation,
-		supportsFlexProcessing:     defaults.supportsFlexProcessing,
-		supportsPriorityProcessing: defaults.supportsPriorityProcessing,
-	}
+	return responsesModelConfig{isReasoningModel: true, systemMessageMode: "developer"}
 }
 
 const (
@@ -301,10 +244,6 @@ func (o responsesLanguageModel) prepareParams(call fantasy.Call) (*responses.Res
 		}
 	}
 
-	if modelConfig.requiredAutoTruncation {
-		params.Truncation = responses.ResponseNewParamsTruncationAuto
-	}
-
 	if len(include) > 0 {
 		includeParams := make([]responses.ResponseIncludable, len(include))
 		for i, inc := range include {
@@ -348,26 +287,6 @@ func (o responsesLanguageModel) prepareParams(call fantasy.Call) (*responses.Res
 					Details: "reasoningSummary is not supported for non-reasoning models",
 				})
 			}
-		}
-	}
-
-	if openaiOptions != nil && openaiOptions.ServiceTier != nil {
-		if *openaiOptions.ServiceTier == ServiceTierFlex && !modelConfig.supportsFlexProcessing {
-			warnings = append(warnings, fantasy.CallWarning{
-				Type:    fantasy.CallWarningTypeUnsupportedSetting,
-				Setting: "serviceTier",
-				Details: "flex processing is only available for o3, o4-mini, and gpt-5 models",
-			})
-			params.ServiceTier = ""
-		}
-
-		if *openaiOptions.ServiceTier == ServiceTierPriority && !modelConfig.supportsPriorityProcessing {
-			warnings = append(warnings, fantasy.CallWarning{
-				Type:    fantasy.CallWarningTypeUnsupportedSetting,
-				Setting: "serviceTier",
-				Details: "priority processing is only available for supported models (gpt-4, gpt-5, gpt-5-mini, o3, o4-mini) and requires Enterprise access. gpt-5-nano is not supported",
-			})
-			params.ServiceTier = ""
 		}
 	}
 
@@ -940,11 +859,11 @@ func (o responsesLanguageModel) Generate(ctx context.Context, call fantasy.Call)
 
 	usage := responsesUsage(*response)
 	finishReason := mapResponsesFinishReason(response.IncompleteDetails.Reason, hasFunctionCall)
-	truncatedWithToolCalls := hasFunctionCall && finishReason == fantasy.FinishReasonLength
+	truncatedWithToolCalls := hasFunctionCall && abnormalFinishReason(finishReason)
 	if truncatedWithToolCalls {
 		warnings = append(warnings, fantasy.CallWarning{
 			Type:    fantasy.CallWarningTypeOther,
-			Message: "tool calls were returned but the model hit the token limit; arguments may be truncated",
+			Message: "tool calls were returned but the turn ended abnormally (token limit or content filter); arguments may be truncated",
 		})
 	} else {
 		for _, tc := range pendingFunctionCalls {
@@ -965,10 +884,12 @@ func (o responsesLanguageModel) Generate(ctx context.Context, call fantasy.Call)
 }
 
 func mapResponsesFinishReason(reason string, hasFunctionCall bool) fantasy.FinishReason {
-	if hasFunctionCall && reason != "max_tokens" && reason != "max_output_tokens" {
-		return fantasy.FinishReasonToolCalls
-	}
-
+	// A terminal reason the upstream actually sent always wins. Rewriting one
+	// into a tool-call turn hides a turn that was cut short, and the agent
+	// then validates, repairs and dispatches truncated arguments
+	// (CHARM-2020). The chat-completions adapter keeps length, content_filter
+	// and error for the same reason; only a reason the switch does not
+	// recognise falls back to the tool-call inference.
 	switch reason {
 	case "":
 		if hasFunctionCall {
@@ -980,7 +901,22 @@ func mapResponsesFinishReason(reason string, hasFunctionCall bool) fantasy.Finis
 	case "content_filter":
 		return fantasy.FinishReasonContentFilter
 	default:
+		if hasFunctionCall {
+			return fantasy.FinishReasonToolCalls
+		}
 		return fantasy.FinishReasonOther
+	}
+}
+
+// abnormalFinishReason reports whether a Responses turn ended abnormally. Such
+// a turn can carry function-call arguments that were cut short mid-serialization,
+// so the calls must not be dispatched (CHARM-2020).
+func abnormalFinishReason(reason fantasy.FinishReason) bool {
+	switch reason {
+	case fantasy.FinishReasonLength, fantasy.FinishReasonContentFilter:
+		return true
+	default:
+		return false
 	}
 }
 
@@ -1007,6 +943,12 @@ func (o responsesLanguageModel) Stream(ctx context.Context, call fantasy.Call) (
 	activeReasoning := make(map[string]*reasoningState)
 
 	return func(yield func(fantasy.StreamPart) bool) {
+		var receivedAt time.Time
+		emit := yield
+		yield = func(part fantasy.StreamPart) bool {
+			part.ReceivedAt = receivedAt
+			return emit(part)
+		}
 		if len(warnings) > 0 {
 			if !yield(fantasy.StreamPart{
 				Type:     fantasy.StreamPartTypeWarnings,
@@ -1017,6 +959,9 @@ func (o responsesLanguageModel) Stream(ctx context.Context, call fantasy.Call) (
 		}
 
 		for stream.Next() {
+			if receivedAt.IsZero() {
+				receivedAt = time.Now()
+			}
 			event := stream.Current()
 
 			switch event.Type {
@@ -1309,12 +1254,12 @@ func (o responsesLanguageModel) Stream(ctx context.Context, call fantasy.Call) (
 			return
 		}
 
-		if hasFunctionCall && finishReason == fantasy.FinishReasonLength {
+		if hasFunctionCall && abnormalFinishReason(finishReason) {
 			yield(fantasy.StreamPart{
 				Type: fantasy.StreamPartTypeWarnings,
 				Warnings: []fantasy.CallWarning{{
 					Type:    fantasy.CallWarningTypeOther,
-					Message: "tool calls were returned but the model hit the token limit; arguments may be truncated",
+					Message: "tool calls were returned but the turn ended abnormally (token limit or content filter); arguments may be truncated",
 				}},
 			})
 		}

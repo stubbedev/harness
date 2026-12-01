@@ -164,7 +164,7 @@ func (c *ProviderConfig) TestConnection(ctx context.Context, resolver VariableRe
 		headers["anthropic-version"] = "2023-06-01"
 	case catalog.TypeGoogle:
 		baseURL = cmp.Or(baseURL, "https://generativelanguage.googleapis.com")
-		testURL = baseURL + "/v1beta/models?key=" + url.QueryEscape(apiKey)
+		testURL = baseURL + "/" + catalog.GeminiAPIVersion + "/models?key=" + url.QueryEscape(apiKey)
 	case catalog.TypeAzure:
 		if baseURL == "" {
 			return fmt.Errorf("%w endpoint for provider %s", errMissingParam, c.ID)

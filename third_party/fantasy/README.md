@@ -1,7 +1,7 @@
 # fantasy (vendored fork)
 
 Vendored fork of [charm.land/fantasy](https://github.com/charmbracelet/fantasy)
-at `v0.45.2`, wired in through a `replace` directive in the root `go.mod` so
+at `v0.48.4`, wired in through a `replace` directive in the root `go.mod` so
 the import path stays `charm.land/fantasy`. It is the provider abstraction
 and agent loop behind `internal/agent`: every model request Harness makes,
 and every tool call the model makes back, goes through it.
@@ -73,6 +73,11 @@ finish in.
   `anthropic.WithBedrockProfile`) loads the AWS shared config from the named
   profile instead of `$AWS_PROFILE`, so a provider configured in Harness can
   name its profile without touching the process environment.
+
+- **Gemini API version.** `google.WithAPIVersion` sets the API version the
+  genai client requests. genai defaults the Gemini API to `v1` since
+  `v1.78`, while Harness and the gateways it routes Gemini models through
+  serve `v1beta`.
 
 - **Eager tool input streaming.** `anthropic.WithEagerToolInputStreaming`
   sets `eager_input_streaming` on every function tool, so the API streams a

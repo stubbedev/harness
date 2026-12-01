@@ -7,6 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/require"
@@ -628,4 +629,26 @@ func registerListings(t *testing.T, cfg *config.ConfigStore, name string, sess *
 		return 0, err
 	}
 	return l.register(cfg, name).Tools, nil
+}
+
+func TestPingSession_ProbesLivenessOnEveryProtocolVersion(t *testing.T) {
+	for _, version := range []string{"2025-11-25", statelessProtocolVersion} {
+		t.Run(version, func(t *testing.T) {
+			serverTransport, clientTransport := mcp.NewInMemoryTransports()
+			server := mcp.NewServer(&mcp.Implementation{Name: "srv"}, &mcp.ServerOptions{SupportedProtocolVersions: []string{version}})
+			serverSession, err := server.Connect(context.Background(), serverTransport, nil)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = serverSession.Close() })
+
+			client := mcp.NewClient(&mcp.Implementation{Name: "harness-test"}, nil)
+			clientSession, err := client.Connect(context.Background(), clientTransport, nil)
+			require.NoError(t, err)
+			sess := &ClientSession{ClientSession: clientSession, cancel: func() {}}
+			require.Equal(t, version, sess.InitializeResult().ProtocolVersion)
+
+			require.NoError(t, pingSession(context.Background(), sess, time.Second))
+			require.NoError(t, sess.Close())
+			require.Error(t, pingSession(context.Background(), sess, time.Second))
+		})
+	}
 }

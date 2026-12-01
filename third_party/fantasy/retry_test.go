@@ -3,6 +3,7 @@ package fantasy
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"testing"
 	"time"
@@ -10,6 +11,17 @@ import (
 
 func TestIsRetryableError(t *testing.T) {
 	t.Parallel()
+
+	t.Run("RetryableError decides ahead of a wrapped ProviderError", func(t *testing.T) {
+		t.Parallel()
+		cause := &ProviderError{StatusCode: 400, Message: "bad request"}
+		if !isRetryableError(fmt.Errorf("wrapped: %w", selfRetryableError{retry: true, cause: cause})) {
+			t.Error("expected a RetryableError reporting true to be retryable")
+		}
+		if isRetryableError(selfRetryableError{retry: false, cause: &net.OpError{Op: "dial"}}) {
+			t.Error("expected a RetryableError reporting false not to be retryable")
+		}
+	})
 
 	t.Run("retryable ProviderError", func(t *testing.T) {
 		t.Parallel()
@@ -165,8 +177,7 @@ func TestRetryWithExponentialBackoff_ConnectionErrors(t *testing.T) {
 			return 0, &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}
 		})
 
-		var retryErr *RetryError
-		if !errors.As(err, &retryErr) {
+		if _, ok := errors.AsType[*RetryError](err); !ok {
 			t.Fatalf("expected RetryError, got %T: %v", err, err)
 		}
 	})
@@ -298,8 +309,8 @@ func TestRetryWithAuthRefresh(t *testing.T) {
 			return 0, authErr()
 		})
 
-		var providerErr *ProviderError
-		if !errors.As(err, &providerErr) || providerErr.StatusCode != 401 {
+		providerErr, ok := errors.AsType[*ProviderError](err)
+		if !ok || providerErr.StatusCode != 401 {
 			t.Fatalf("expected original 401 ProviderError, got %T: %v", err, err)
 		}
 		if attempts != 1 {
@@ -475,82 +486,11 @@ func TestRetryWithExponentialBackoff_FractionalRetryHeader(t *testing.T) {
 	}
 }
 
-func TestIsRetryableError_ToolExecutionError(t *testing.T) {
-	t.Parallel()
-
-	t.Run("tool error wrapping a net.Error is not retryable", func(t *testing.T) {
-		t.Parallel()
-		err := &ToolExecutionError{
-			ToolName:   "view",
-			ToolCallID: "call-1",
-			Err:        &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")},
-		}
-		if isRetryableError(err) {
-			t.Error("expected a tool execution error to not be retryable")
-		}
-	})
-
-	t.Run("tool error wrapping a retryable ProviderError is not retryable", func(t *testing.T) {
-		t.Parallel()
-		err := &ToolExecutionError{
-			ToolName:   "sub_agent",
-			ToolCallID: "call-1",
-			Err:        &ProviderError{StatusCode: 429, Message: "rate limited"},
-		}
-		if isRetryableError(err) {
-			t.Error("expected a tool execution error to not be retryable")
-		}
-	})
-
-	t.Run("unwraps to the tool's own error", func(t *testing.T) {
-		t.Parallel()
-		inner := &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}
-		err := error(&ToolExecutionError{ToolName: "fetch", ToolCallID: "call-1", Err: inner})
-		var opErr *net.OpError
-		if !errors.As(err, &opErr) {
-			t.Fatal("expected errors.As to reach the wrapped net.OpError")
-		}
-		if got, want := err.Error(), `tool "fetch" failed: dial tcp: connection refused`; got != want {
-			t.Fatalf("Error() = %q, want %q", got, want)
-		}
-	})
+type selfRetryableError struct {
+	retry bool
+	cause error
 }
 
-func TestRetryWithExponentialBackoff_ToolExecutionError(t *testing.T) {
-	t.Parallel()
-
-	attempts := 0
-	retries := 0
-	opts := RetryOptions{
-		MaxRetries:     2,
-		InitialDelayIn: 1 * time.Millisecond,
-		BackoffFactor:  2.0,
-		OnRetry: func(err *ProviderError, delay time.Duration) {
-			retries++
-		},
-	}
-	toolErr := &ToolExecutionError{
-		ToolName:   "view",
-		ToolCallID: "call-1",
-		Err:        &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")},
-	}
-
-	retryFn := RetryWithExponentialBackoffRespectingRetryHeaders[int](opts)
-	_, err := retryFn(context.Background(), func() (int, error) {
-		attempts++
-		return 0, toolErr
-	})
-	if !errors.Is(err, toolErr) {
-		t.Fatalf("expected the tool execution error to be returned as-is, got %v", err)
-	}
-	var retryErr *RetryError
-	if errors.As(err, &retryErr) {
-		t.Fatalf("expected no RetryError wrapper on a first-try failure, got %v", err)
-	}
-	if attempts != 1 {
-		t.Fatalf("expected 1 attempt, got %d", attempts)
-	}
-	if retries != 0 {
-		t.Fatalf("expected OnRetry not to be called, got %d calls", retries)
-	}
-}
+func (e selfRetryableError) Error() string     { return "self-classified" }
+func (e selfRetryableError) Unwrap() error     { return e.cause }
+func (e selfRetryableError) IsRetryable() bool { return e.retry }

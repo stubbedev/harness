@@ -22,6 +22,8 @@ const (
 	TypeVertexAI     Type = "google-vertex"
 )
 
+const GeminiAPIVersion = "v1beta"
+
 // InferenceProvider represents the inference provider identifier.
 type InferenceProvider string
 
