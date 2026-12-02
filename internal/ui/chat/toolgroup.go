@@ -49,6 +49,14 @@ type ToolGroupMessageItem struct {
 	// group - not when focus merely leaves the list, so it is still
 	// there when focus comes back.
 	selectedChild int
+
+	// digest memoizes the file changes a collapsed group shows, keyed
+	// by the width it was built at and the group's version. Formatting
+	// a diff is not free, and a running group re-renders on every
+	// spinner frame while the earlier calls' patches do not change.
+	digest        []string
+	digestWidth   int
+	digestVersion uint64
 }
 
 var (
@@ -441,7 +449,9 @@ func (g *ToolGroupMessageItem) renderLines(width int) (lines []string, selStart,
 		if g.expanded {
 			return strings.Split(g.tools[0].RawRender(width), "\n"), -1, -1
 		}
-		return []string{g.oneLiner(g.tools[0], ToolBodyWidth(width, 0), g.focused)}, -1, -1
+		bodyWidth := ToolBodyWidth(width, 0)
+		lines := []string{g.oneLiner(g.tools[0], bodyWidth, g.focused)}
+		return append(lines, g.changeDigest(bodyWidth, toolNestIndentString)...), -1, -1
 	}
 
 	lines = append(lines, g.header(ToolBodyWidth(width, 0)))
@@ -449,9 +459,13 @@ func (g *ToolGroupMessageItem) renderLines(width int) (lines []string, selStart,
 	if g.expanded {
 		// Children live one indent column inside the group's bar.
 		bodyWidth := ToolBodyWidth(width, 1)
+		diffWidth := bodyWidth - ansi.StringWidth(toolNestIndentString)
 		for i, t := range g.tools {
 			start := len(lines)
 			lines = append(lines, NestedToolLines(g.sty, t, bodyWidth, toolNestIndentString, g.focused && i == g.selectedChild)...)
+			if !ShowsFullView(t) {
+				lines = append(lines, g.changeLines(t, diffWidth, toolNestIndentString)...)
+			}
 			if i == g.selectedChild {
 				selStart, selEnd = start, len(lines)-1
 			}
@@ -459,9 +473,55 @@ func (g *ToolGroupMessageItem) renderLines(width int) (lines []string, selStart,
 		return lines, selStart, selEnd
 	}
 
-	// Collapsed: the header is the whole story. What the calls did
-	// waits for an expansion.
-	return lines, -1, -1
+	// Collapsed: the header names the run, and every call that changed
+	// a file keeps its patch visible below it. A run of edits is often
+	// long and stays folded while it happens, so hiding the changes
+	// until the user expands would leave the transcript unreadable.
+	return append(lines, g.changeDigest(ToolBodyWidth(width, 1), toolNestIndentString)...), -1, -1
+}
+
+// changeLines renders a call's compact diff under its one-liner, every
+// line prefixed with indent. Empty for a call that changed no file.
+func (g *ToolGroupMessageItem) changeLines(t ToolMessageItem, width int, indent string) []string {
+	diff := toolChangeDiff(g.sty, t, width)
+	if diff == "" {
+		return nil
+	}
+	var lines []string
+	for ln := range strings.SplitSeq(diff, "\n") {
+		lines = append(lines, indent+ln)
+	}
+	return lines
+}
+
+// changeDigest renders, for every call in the run that settled having
+// changed a file, its one-liner followed by its compact diff, each
+// line prefixed with indent. The result is memoized per width and
+// version: a spinning group re-renders every frame, and a settled
+// call's patch never changes under it.
+func (g *ToolGroupMessageItem) changeDigest(width int, indent string) []string {
+	version := g.Version()
+	if g.digest != nil && g.digestWidth == width && g.digestVersion == version {
+		return g.digest
+	}
+
+	diffWidth := max(width-ansi.StringWidth(indent), 1)
+	var lines []string
+	for _, t := range g.tools {
+		if toolChangeDiff(g.sty, t, diffWidth) == "" {
+			continue
+		}
+		if len(lines) > 0 {
+			lines = append(lines, "")
+		}
+		lines = append(lines, indent+g.oneLiner(t, width, false))
+		lines = append(lines, g.changeLines(t, diffWidth, indent)...)
+	}
+
+	g.digest = lines
+	g.digestWidth = width
+	g.digestVersion = version
+	return lines
 }
 
 // Render renders the group with the shared per-line focus prefix. The

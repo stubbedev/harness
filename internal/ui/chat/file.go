@@ -7,6 +7,7 @@ import (
 
 	"github.com/stubbedev/harness/internal/agent/tools"
 	"github.com/stubbedev/harness/internal/message"
+	"github.com/stubbedev/harness/internal/ui/common"
 	"github.com/stubbedev/harness/internal/ui/styles"
 )
 
@@ -130,6 +131,40 @@ func (w *WriteToolRenderContext) RenderTool(sty *styles.Styles, width int, opts 
 	}
 
 	return header
+}
+
+// toolChangeDiff renders the compact diff of a file-changing call, or
+// "" for a call that changed nothing, is still running, or failed. The
+// file's own label lives on the call's one-liner, so the digest that
+// pairs them under a collapsed group needs the patch alone.
+func toolChangeDiff(sty *styles.Styles, t ToolMessageItem, width int) string {
+	result := t.Result()
+	if result == nil || result.IsError || result.Metadata == "" || t.EffectiveStatus() != ToolStatusSuccess {
+		return ""
+	}
+	switch t.ToolCall().Name {
+	case tools.EditToolName:
+		var params tools.EditParams
+		if err := json.Unmarshal([]byte(t.ToolCall().Input), &params); err != nil {
+			return ""
+		}
+		var meta tools.EditResponseMetadata
+		if err := json.Unmarshal([]byte(result.Metadata), &meta); err != nil {
+			return ""
+		}
+		if meta.Diff == "" && meta.OldContent == "" && meta.NewContent == "" {
+			return ""
+		}
+		return toolOutputEditDiffContent(sty, common.ShortPath(t.WorkingDir(), params.FilePath), meta, len(params.Edits), width, false)
+	case tools.WriteToolName:
+		var meta tools.WriteResponseMetadata
+		if err := json.Unmarshal([]byte(result.Metadata), &meta); err != nil || meta.Diff == "" {
+			return ""
+		}
+		return toolOutputDiffContentFromUnified(sty, meta.Diff, width, false)
+	default:
+		return ""
+	}
 }
 
 // -----------------------------------------------------------------------------
