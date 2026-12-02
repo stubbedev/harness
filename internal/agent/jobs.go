@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -41,6 +42,10 @@ const (
 	// after its process died: a descendant that inherited the output pipe
 	// must not keep a finished job looking like a running one.
 	jobWaitDelay = 5 * time.Second
+
+	// jobIDPrefix starts every job id; the rest is the job's position in
+	// its session's mint order.
+	jobIDPrefix = "job-"
 )
 
 // JobState is where a background job's life stands. A job is cancellable
@@ -337,8 +342,9 @@ func (l *jobLog) close() {
 // pattern as liveInbox): a waiter fetches the session's channel before
 // reading job state and selects on it after, so a finish landing between
 // the read and the wait still wakes it. The channel is broadcast once per
-// finish, which is exactly what a wait needs to re-check every job's
-// state.
+// registration and once per finish, which is exactly what a wait needs
+// to re-check every job's state, or to find a job it named before the
+// start beside it had registered.
 type jobRegistry struct {
 	mu      sync.Mutex
 	seq     map[string]int
@@ -382,7 +388,7 @@ func (r *jobRegistry) start(parentSession, command, workingDir, logDir string) (
 	out, err := createJobLog(logDir, job.logPath)
 	if err != nil {
 		cancel()
-		r.drop(parentSession, job.id)
+		r.drop(job, err)
 		return nil, err
 	}
 	job.attachOutput(out)
@@ -396,10 +402,11 @@ func (r *jobRegistry) start(parentSession, command, workingDir, logDir string) (
 	if err != nil {
 		cancel()
 		out.close()
-		r.drop(parentSession, job.id)
+		r.drop(job, err)
 		return nil, fmt.Errorf("could not start background job: %w", err)
 	}
 	go r.run(ctx, job, cmd, out, stop)
+	r.signals.Broadcast(parentSession)
 	return job, nil
 }
 
@@ -416,7 +423,7 @@ func (r *jobRegistry) reserve(parentSession, command, logDir string, cancel cont
 		)
 	}
 	r.seq[parentSession]++
-	id := fmt.Sprintf("job-%d", r.seq[parentSession])
+	id := formatJobID(r.seq[parentSession])
 	job := &backgroundJob{
 		id:            id,
 		seq:           r.seq[parentSession],
@@ -436,17 +443,21 @@ func (r *jobRegistry) reserve(parentSession, command, logDir string, cancel cont
 }
 
 // drop forgets a job whose process never started: it never became a
-// result, so nothing would collect it.
-func (r *jobRegistry) drop(parentSession, jobID string) {
+// result, so nothing would collect it. A wait that already resolved the
+// record sees it fail rather than run forever, and one parked on its id
+// wakes to find the id minted and gone.
+func (r *jobRegistry) drop(job *backgroundJob, err error) {
+	job.finish(context.Background(), err, r.now())
 	r.mu.Lock()
-	defer r.mu.Unlock()
-	delete(r.jobs[parentSession], jobID)
-	r.releaseLocked(parentSession)
+	delete(r.jobs[job.parentSession], job.id)
+	r.releaseLocked(job.parentSession)
+	r.mu.Unlock()
+	r.signals.Broadcast(job.parentSession)
 }
 
 // run waits for a job's command and records how it ended, then wakes
-// everyone waiting on the session. It is the only place a job reaches a
-// terminal state, so a finish broadcasts exactly once.
+// everyone waiting on the session. It is the only place a started job
+// reaches a terminal state, so a finish broadcasts exactly once.
 func (r *jobRegistry) run(ctx context.Context, job *backgroundJob, cmd *exec.Cmd, out *jobLog, stop func()) {
 	err := cmd.Wait()
 	stop()
@@ -537,6 +548,58 @@ func (r *jobRegistry) lookup(parentSession, jobID string) *backgroundJob {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.jobs[parentSession][jobID]
+}
+
+// await returns the session's job jobID, waiting for it while the id is
+// ahead of every id the session has minted: tool calls in one step run
+// concurrently, so a start beside the caller may be about to register
+// it. It returns nil at once for an id that is not a job id or that the
+// session minted and no longer holds, and when ctx ends before the job
+// registers. The wakeup is the registry's own signal, never a poll.
+func (r *jobRegistry) await(ctx context.Context, parentSession, jobID string) *backgroundJob {
+	for {
+		wake := r.signalChan(parentSession)
+		job, pending := r.resolve(parentSession, jobID)
+		if job != nil || !pending {
+			return job
+		}
+		select {
+		case <-wake:
+		case <-ctx.Done():
+			return nil
+		}
+	}
+}
+
+// resolve returns the session's job jobID, or reports whether the id is
+// still pending: a job id above every one the session has minted.
+func (r *jobRegistry) resolve(parentSession, jobID string) (*backgroundJob, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if job := r.jobs[parentSession][jobID]; job != nil {
+		return job, false
+	}
+	seq, ok := jobSeq(jobID)
+	return nil, ok && seq > r.seq[parentSession]
+}
+
+// formatJobID is the id of the session's seq-th job.
+func formatJobID(seq int) string {
+	return jobIDPrefix + strconv.Itoa(seq)
+}
+
+// jobSeq is the inverse of formatJobID: the mint position a job id
+// names, and false for anything formatJobID would not have produced.
+func jobSeq(id string) (int, bool) {
+	digits, ok := strings.CutPrefix(id, jobIDPrefix)
+	if !ok {
+		return 0, false
+	}
+	seq, err := strconv.Atoi(digits)
+	if err != nil || seq <= 0 || formatJobID(seq) != id {
+		return 0, false
+	}
+	return seq, true
 }
 
 // collect takes a finished job's result, handing it out at most once.

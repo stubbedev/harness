@@ -12,6 +12,20 @@ import (
 	"github.com/stubbedev/harness/internal/agent/tools"
 )
 
+const (
+	// pendingJobWaitBound is how long a wait holds for a job id it names
+	// before the session has minted it: the shell call that starts the
+	// job may run in the same step, beside the wait, and register it a
+	// moment later. Past the bound the id is unknown; a start held up
+	// longer (on a permission prompt, say) is the next step's to wait on.
+	pendingJobWaitBound = 5 * time.Second
+
+	// sameStepJobHint ends the error for a job id that did not register
+	// within the bound, so the model waits in its next step instead of
+	// retrying blindly.
+	sameStepJobHint = "A job started in this same step may not have been registered yet: tool calls in one step run concurrently, so take the job id from the shell call's result and wait on it in your next step"
+)
+
 // waitTargets is the work one wait call watches, resolved once before it
 // starts: whatever its ids named, or everything the session still has
 // outstanding.
@@ -33,7 +47,12 @@ type waitTargets struct {
 // both the call that started it and this one, and only its session's
 // cancel or the coordinator's shutdown stops it.
 func (c *coordinator) Wait(ctx context.Context, parentSession string, requested []string, timeoutSeconds *int) (response fantasy.ToolResponse) {
-	targets, err := c.resolveWaitTargets(parentSession, requested)
+	timeout := tools.DefaultWaitTimeoutSeconds
+	if timeoutSeconds != nil {
+		timeout = min(max(*timeoutSeconds, 0), tools.MaxWaitTimeoutSeconds)
+	}
+	pendingBound := min(pendingJobWaitBound, time.Duration(timeout)*time.Second)
+	targets, err := c.resolveWaitTargets(ctx, parentSession, requested, pendingBound)
 	if err != nil {
 		return fantasy.NewTextErrorResponse(err.Error())
 	}
@@ -41,10 +60,6 @@ func (c *coordinator) Wait(ctx context.Context, parentSession string, requested 
 		response = withBackgroundMetadata(response, targets.runs)
 	}()
 
-	timeout := tools.DefaultWaitTimeoutSeconds
-	if timeoutSeconds != nil {
-		timeout = min(max(*timeoutSeconds, 0), tools.MaxWaitTimeoutSeconds)
-	}
 	deadline := time.Now().Add(time.Duration(timeout) * time.Second)
 	timer := time.NewTimer(time.Duration(timeout) * time.Second)
 	defer timer.Stop()
@@ -183,16 +198,23 @@ func (c *coordinator) waitSnapshot(targets waitTargets) ([]tools.WaitItem, int) 
 
 // resolveWaitTargets maps ids of any kind to this session's records. With
 // no ids it names every piece of work the session still has outstanding,
-// one whose result an earlier wait has not collected yet; an unknown id
+// one whose result an earlier wait has not collected yet. A job id above
+// every one the session has minted may belong to a start running in the
+// same step, so it is waited for up to pendingBound; any other unknown id
 // fails the call before waiting, naming the ids the session owns.
-func (c *coordinator) resolveWaitTargets(parentSession string, requested []string) (waitTargets, error) {
+func (c *coordinator) resolveWaitTargets(ctx context.Context, parentSession string, requested []string, pendingBound time.Duration) (waitTargets, error) {
 	ids := uniqueHandles(requested)
 	var targets waitTargets
 	if len(ids) > 0 {
-		var unknown []string
+		var unknown, pending []string
 		for _, id := range ids {
-			if job := c.jobs.lookup(parentSession, id); job != nil {
+			job, jobPending := c.jobs.resolve(parentSession, id)
+			if job != nil {
 				targets.jobs = append(targets.jobs, job)
+				continue
+			}
+			if jobPending {
+				pending = append(pending, id)
 				continue
 			}
 			if timer := c.timers.lookup(parentSession, id); timer != nil {
@@ -206,10 +228,14 @@ func (c *coordinator) resolveWaitTargets(parentSession string, requested []strin
 			unknown = append(unknown, id)
 		}
 		if len(unknown) > 0 {
-			return waitTargets{}, fmt.Errorf(
-				"unknown wait target(s): %s. Ids this session owns: %s",
-				strings.Join(unknown, ", "), strings.Join(ownedWaitIDs(c, parentSession), ", "),
-			)
+			return waitTargets{}, unknownWaitTargetsError(c, parentSession, unknown, false)
+		}
+		if len(pending) > 0 {
+			jobs, unregistered := c.awaitPendingJobs(ctx, parentSession, pending, pendingBound)
+			if len(unregistered) > 0 {
+				return waitTargets{}, unknownWaitTargetsError(c, parentSession, unregistered, true)
+			}
+			targets.jobs = append(targets.jobs, jobs...)
 		}
 		return targets, nil
 	}
@@ -242,6 +268,38 @@ func (c *coordinator) resolveWaitTargets(parentSession string, requested []strin
 		)
 	}
 	return targets, nil
+}
+
+// awaitPendingJobs waits, all within one bound, for job ids the session
+// has not minted yet, returning the jobs that registered and the ids that
+// did not.
+func (c *coordinator) awaitPendingJobs(ctx context.Context, parentSession string, ids []string, bound time.Duration) ([]*backgroundJob, []string) {
+	ctx, cancel := context.WithTimeout(ctx, bound)
+	defer cancel()
+	var jobs []*backgroundJob
+	var unregistered []string
+	for _, id := range ids {
+		if job := c.jobs.await(ctx, parentSession, id); job != nil {
+			jobs = append(jobs, job)
+		} else {
+			unregistered = append(unregistered, id)
+		}
+	}
+	return jobs, unregistered
+}
+
+// unknownWaitTargetsError names the ids a wait could not resolve and the
+// ids the session does own; sameStep adds sameStepJobHint for a job id
+// that was still unminted when the bound ran out.
+func unknownWaitTargetsError(c *coordinator, parentSession string, unknown []string, sameStep bool) error {
+	msg := fmt.Sprintf(
+		"unknown wait target(s): %s. Ids this session owns: %s",
+		strings.Join(unknown, ", "), strings.Join(ownedWaitIDs(c, parentSession), ", "),
+	)
+	if sameStep {
+		msg += ". " + sameStepJobHint
+	}
+	return errors.New(msg)
 }
 
 // ownedWaitIDs lists every id this session owns across the three kinds of

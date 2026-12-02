@@ -246,18 +246,84 @@ func TestWaitTool_UnknownIDFailsBeforeWaiting(t *testing.T) {
 	coord := newTestCoordinator(t, testEnv(t), "p", providerCfgP)
 	job := startTestJob(t, coord, "parent-1", "sleep 60")
 
+	start := time.Now()
 	resp := runWait(t, coord, t.Context(), "parent-1", waitInput(t, []string{"job-99", "bg-nope"}, nil))
 	require.True(t, resp.IsError)
-	assert.Contains(t, resp.Content, "unknown wait target(s): job-99, bg-nope")
+	require.Less(t, time.Since(start), pendingJobWaitBound)
+	assert.Contains(t, resp.Content, "unknown wait target(s): bg-nope.")
 	assert.Contains(t, resp.Content, "Ids this session owns: "+job)
+	assert.NotContains(t, resp.Content, sameStepJobHint)
 	assert.False(t, coord.jobs.lookup("parent-1", job).isCollected(), "the call failed before waiting")
+}
+
+// TestWaitTool_WaitsForAJobStartedBesideIt is the same-step race: the
+// wait names job-1 before the start beside it has registered the id, and
+// still returns the job's result.
+func TestWaitTool_WaitsForAJobStartedBesideIt(t *testing.T) {
+	coord := newTestCoordinator(t, testEnv(t), "p", providerCfgP)
+
+	done := make(chan fantasy.ToolResponse, 1)
+	sixty := 60
+	go func() {
+		done <- runWait(t, coord, context.Background(), "parent-1", waitInput(t, []string{"job-1"}, &sixty))
+	}()
+	require.Never(t, func() bool { return len(done) > 0 }, 100*time.Millisecond, 5*time.Millisecond,
+		"the wait holds for job-1 instead of failing on it")
+	job := startTestJob(t, coord, "parent-1", "echo started-beside")
+	require.Equal(t, "job-1", job)
+
+	select {
+	case resp := <-done:
+		require.False(t, resp.IsError, resp.Content)
+		require.Contains(t, resp.Content, "Every waited piece of work finished")
+		require.Contains(t, resp.Content, "started-beside")
+	case <-time.After(30 * time.Second):
+		require.Fail(t, "wait did not return the job started beside it")
+	}
+}
+
+// TestWaitTool_UnregisteredJobFailsWithSameStepHint: a job id that no
+// start registers within the bound fails with the error that tells the
+// model to wait on it in its next step. The wait's own timeout caps the
+// bound, so a snapshot never holds.
+func TestWaitTool_UnregisteredJobFailsWithSameStepHint(t *testing.T) {
+	coord := newTestCoordinator(t, testEnv(t), "p", providerCfgP)
+	job := startTestJob(t, coord, "parent-1", "sleep 60")
+
+	one := 1
+	start := time.Now()
+	resp := runWait(t, coord, t.Context(), "parent-1", waitInput(t, []string{"job-2"}, &one))
+	require.True(t, resp.IsError)
+	require.GreaterOrEqual(t, time.Since(start), 900*time.Millisecond, "the id was held while it could still register")
+	require.Contains(t, resp.Content, "unknown wait target(s): job-2. Ids this session owns: "+job)
+	require.Contains(t, resp.Content, sameStepJobHint)
+
+	zero := 0
+	snapshot := runWait(t, coord, t.Context(), "parent-1", waitInput(t, []string{"job-2"}, &zero))
+	require.True(t, snapshot.IsError)
+	require.Contains(t, snapshot.Content, sameStepJobHint)
+}
+
+// TestWaitTool_PendingJobGivesUpWithItsContext: a cancelled turn ends
+// the hold on an unregistered job id instead of sitting out the bound.
+func TestWaitTool_PendingJobGivesUpWithItsContext(t *testing.T) {
+	coord := newTestCoordinator(t, testEnv(t), "p", providerCfgP)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	start := time.Now()
+	resp := runWait(t, coord, ctx, "parent-1", waitInput(t, []string{"job-1"}, nil))
+	require.True(t, resp.IsError)
+	require.Less(t, time.Since(start), pendingJobWaitBound)
+	require.Contains(t, resp.Content, sameStepJobHint)
 }
 
 func TestWaitTool_IDsAreScopedToTheirSession(t *testing.T) {
 	coord := newTestCoordinator(t, testEnv(t), "p", providerCfgP)
 	startTestJob(t, coord, "other-session", "sleep 60")
 
-	resp := runWait(t, coord, t.Context(), "mine", waitInput(t, []string{"job-1"}, nil))
+	zero := 0
+	resp := runWait(t, coord, t.Context(), "mine", waitInput(t, []string{"job-1"}, &zero))
 	require.True(t, resp.IsError)
 	assert.Contains(t, resp.Content, "unknown wait target(s): job-1")
 	assert.NotContains(t, resp.Content, "other-session")
@@ -564,4 +630,45 @@ func TestWaitTool_ScriptedTurnWaitsOnceForAJob(t *testing.T) {
 	assert.False(t, results["wait"].IsError, results["wait"].Content)
 	assert.Contains(t, results["wait"].Content, "Every waited piece of work finished")
 	assert.Contains(t, results["wait"].Content, "job-done", "the job's output tail comes back with its result")
+}
+
+// TestWaitTool_ScriptedStepStartsAndWaitsOnAJob is issue #139: one step
+// starts a background job and waits on the id it will get. The two calls
+// run concurrently, so the wait may resolve before the job registers; it
+// must hold for the id and hand back the job's result in that same step.
+func TestWaitTool_ScriptedStepStartsAndWaitsOnAJob(t *testing.T) {
+	t.Parallel()
+	requireJobShell(t)
+
+	env := testEnv(t)
+	coord := newTestCoordinator(t, env, "p", providerCfgP)
+	require.True(t, tools.ShellAvailable(), "the test needs a shell to start a job")
+
+	large := newScriptedModel(
+		scriptedTurn{calls: []scriptedCall{
+			{
+				name: "shell",
+				input: map[string]any{
+					"command":           "echo same-step-done",
+					"run_in_background": true,
+				},
+			},
+			{name: "wait", input: map[string]any{"wait_for": []string{"job-1"}}},
+		}},
+		scriptedTurn{text: "the job finished"},
+	)
+	shell := tools.NewShellTool(env.workingDir, "coder", nil, *env.filetracker, coord)
+	agent := testSessionAgent(env, large, textModel("A Session"), "system", shell, tools.NewWaitTool(coord))
+
+	msgs := runScript(t, agent, env, "run it in the background and wait for it")
+
+	require.Len(t, large.sentCalls(), 2, "the job is started and collected in one step")
+	results := toolResults(t, msgs)
+	require.Contains(t, results, "shell")
+	require.False(t, results["shell"].IsError, results["shell"].Content)
+	require.Contains(t, results["shell"].Content, "job-1")
+	require.Contains(t, results, "wait")
+	require.False(t, results["wait"].IsError, results["wait"].Content)
+	require.Contains(t, results["wait"].Content, "Every waited piece of work finished")
+	require.Contains(t, results["wait"].Content, "same-step-done")
 }

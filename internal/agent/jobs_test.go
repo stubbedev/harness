@@ -1,6 +1,8 @@
 package agent
 
 import (
+	"context"
+	"errors"
 	"os"
 	"runtime"
 	"strconv"
@@ -252,40 +254,136 @@ func TestJobTailKeepsTheLastBytes(t *testing.T) {
 	require.Equal(t, string(written[total-jobOutputTailBytes:]), big.String())
 }
 
-// A job's finish wakes everyone waiting on its session, once, on the
-// close-and-replace channel a later wait will select on.
-func TestJobFinishWakesTheSessionOnce(t *testing.T) {
+// requireWoken fails the test unless wake closes within a generous bound.
+func requireWoken(t *testing.T, wake <-chan struct{}, msg string) {
+	t.Helper()
+	select {
+	case <-wake:
+	case <-time.After(30 * time.Second):
+		require.Fail(t, msg)
+	}
+}
+
+// requireNotWoken fails the test if wake has already closed.
+func requireNotWoken(t *testing.T, wake <-chan struct{}, msg string) {
+	t.Helper()
+	select {
+	case <-wake:
+		require.Fail(t, msg)
+	default:
+	}
+}
+
+// A job's registration and its finish each wake everyone waiting on its
+// session, once, on the close-and-replace channel a later wait will
+// select on. The job runs until cancelled, so each wakeup is pinned to
+// the event that caused it.
+func TestJobRegistrationAndFinishWakeTheSession(t *testing.T) {
 	t.Parallel()
 	requireJobShell(t)
 
 	reg, logDir := newTestJobRegistry(t)
-	workDir := t.TempDir()
+
+	registered := reg.signalChan("s")
+	job, err := reg.start("s", "sleep 60", t.TempDir(), logDir)
+	require.NoError(t, err)
+	requireWoken(t, registered, "registering a job did not wake the session")
+
+	finished := reg.signalChan("s")
+	requireNotWoken(t, finished, "the channel fired before the job finished")
+
+	require.NoError(t, reg.cancel("s", job.id))
+	requireWoken(t, finished, "the finish of a job did not wake the session")
+	require.Equal(t, JobCancelled, waitFinished(t, job).State)
+
+	requireNotWoken(t, reg.signalChan("s"), "the channel fired without another event")
+}
+
+// A wait can name a job before the start beside it registers the id:
+// await parks on the registry's signal and returns the job once it is
+// registered.
+func TestJobAwaitReturnsAJobRegisteredAfterIt(t *testing.T) {
+	t.Parallel()
+	requireJobShell(t)
+
+	reg, logDir := newTestJobRegistry(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+
+	awaited := make(chan *backgroundJob, 1)
+	go func() { awaited <- reg.await(ctx, "s", "job-1") }()
+	require.Never(t, func() bool { return len(awaited) > 0 }, 100*time.Millisecond, 5*time.Millisecond,
+		"an unminted job id is held, not failed")
+
+	job, err := reg.start("s", "sleep 60", t.TempDir(), logDir)
+	require.NoError(t, err)
+	t.Cleanup(func() { reg.cancelSession("s") })
+
+	select {
+	case got := <-awaited:
+		require.Same(t, job, got)
+	case <-ctx.Done():
+		require.Fail(t, "await did not return the job registered after it")
+	}
+	require.NoError(t, ctx.Err(), "the job was found on its registration, not on the deadline")
+}
+
+// Only an id above every one the session minted is worth waiting for:
+// anything else resolves, or fails, without waiting, and a pending id
+// gives up when its context ends.
+func TestJobAwaitWaitsOnlyForUnmintedJobIDs(t *testing.T) {
+	t.Parallel()
+
+	reg := newJobRegistry()
+	minted, err := reg.reserve("s", "echo minted", t.TempDir(), func() {})
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	require.Same(t, minted, reg.await(ctx, "s", minted.id))
+	for _, id := range []string{"timer-1", "bg-1", "job-0", "job-01", "job-+2", "job-x"} {
+		require.Nil(t, reg.await(ctx, "s", id), id)
+	}
+	require.NoError(t, ctx.Err(), "ids that cannot be pending fail without waiting")
+
+	done, stop := context.WithCancel(t.Context())
+	stop()
+	require.Nil(t, reg.await(done, "s", "job-2"), "a pending id gives up with its context")
+}
+
+// A job whose start fails after its id was minted is failed and dropped,
+// and the session is woken: a wait holding the record sees it end, and a
+// wait parked on the id finds it minted and gone instead of holding on.
+func TestJobDropFailsTheRecordAndWakesTheSession(t *testing.T) {
+	t.Parallel()
+
+	reg := newJobRegistry()
+	job, err := reg.reserve("s", "echo never", t.TempDir(), func() {})
+	require.NoError(t, err)
 
 	wake := reg.signalChan("s")
-	job, err := reg.start("s", "echo done", workDir, logDir)
-	require.NoError(t, err)
-	select {
-	case <-wake:
-	case <-time.After(30 * time.Second):
-		require.Fail(t, "the finish of a job did not wake the session")
-	}
-	require.Equal(t, JobExited, waitFinished(t, job).State)
+	reg.drop(job, errors.New("no log"))
+	requireWoken(t, wake, "dropping a job did not wake the session")
 
-	// The broadcast replaced the channel rather than leaving a closed one
-	// behind, so the next finish is a distinct wakeup.
-	next := reg.signalChan("s")
-	select {
-	case <-next:
-		require.Fail(t, "the channel fired without a second finish")
-	default:
-	}
+	require.Equal(t, JobFailed, job.info().State)
+	require.Nil(t, reg.lookup("s", job.id))
+	require.Zero(t, reg.runningCount("s"))
+	got, pending := reg.resolve("s", job.id)
+	require.Nil(t, got)
+	require.False(t, pending, "a minted id is never pending again")
+}
 
-	_, err = reg.start("s", "echo again", workDir, logDir)
-	require.NoError(t, err)
-	select {
-	case <-next:
-	case <-time.After(30 * time.Second):
-		require.Fail(t, "the second finish did not wake the session")
+func TestJobSeqRoundTripsFormatJobID(t *testing.T) {
+	t.Parallel()
+
+	for _, seq := range []int{1, 9, 10, 12345} {
+		got, ok := jobSeq(formatJobID(seq))
+		require.True(t, ok)
+		require.Equal(t, seq, got)
+	}
+	for _, id := range []string{"", "job-", "job-0", "job--1", "job-007", "job- 1", "Job-1", "timer-1"} {
+		_, ok := jobSeq(id)
+		require.False(t, ok, id)
 	}
 }
 
