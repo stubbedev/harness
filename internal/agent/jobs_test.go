@@ -97,6 +97,46 @@ func TestJobFailureKeepsExitCodeAndOutput(t *testing.T) {
 	require.Contains(t, info.Output, "about-to-fail")
 }
 
+// The wait that collects a finished job is the only report of what the
+// command printed, so the take that delivers the result carries the
+// output tail; a take that delivers nothing carries none.
+func TestJobTakeDeliversOutputWithTheResult(t *testing.T) {
+	t.Parallel()
+	requireJobShell(t)
+
+	reg, logDir := newTestJobRegistry(t)
+	job, err := reg.start("s", "echo taken-output", t.TempDir(), logDir)
+	require.NoError(t, err)
+	waitFinished(t, job)
+
+	info, delivered := job.take()
+	require.True(t, delivered)
+	require.Equal(t, "taken-output\n", info.Output)
+
+	again, delivered := job.take()
+	require.False(t, delivered)
+	require.Empty(t, again.Output, "a collected result is not handed out twice")
+}
+
+// A running job has no result to deliver, and a snapshot of it carries
+// no output a later collecting wait would then repeat.
+func TestJobTakeOfRunningJobCarriesNoOutput(t *testing.T) {
+	t.Parallel()
+	requireJobShell(t)
+
+	reg, logDir := newTestJobRegistry(t)
+	job, err := reg.start("s", "echo started; sleep 60", t.TempDir(), logDir)
+	require.NoError(t, err)
+	t.Cleanup(func() { reg.cancel("s", job.id) })
+	require.Eventually(t, func() bool {
+		return strings.Contains(job.info().Output, "started")
+	}, 30*time.Second, 10*time.Millisecond)
+
+	info, delivered := job.take()
+	require.False(t, delivered)
+	require.Empty(t, info.Output)
+}
+
 // One session cannot see another's jobs: ids are minted per session, so
 // the same id names a different job in each, and an id no job of the
 // session holds is unknown.

@@ -134,7 +134,8 @@ func (j *backgroundJob) summary() JobInfo {
 // is the call that collected it, and two waits racing on one finished job
 // cannot both be told that. delivered is false for a running job, for a
 // result someone else already collected, and for the caller that finds
-// it collected.
+// it collected. A delivered result carries the job's output tail, since
+// it is the one report of what the command printed.
 func (j *backgroundJob) take() (info JobInfo, delivered bool) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
@@ -143,6 +144,9 @@ func (j *backgroundJob) take() (info JobInfo, delivered bool) {
 	if delivered {
 		j.collected = true
 		info.Collected = true
+		if j.out != nil {
+			info.Output = j.out.output()
+		}
 	}
 	return info, delivered
 }

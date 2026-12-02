@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -47,6 +48,48 @@ func TestShellIntegration_ZshSourcesUserFilesThroughMovedZdotdir(t *testing.T) {
 
 	out := runOne(t, zsh, `echo "$FROM_ENV $FROM_RC $HISTFILE $ZDOTDIR"; alias ls 2>/dev/null; [[ -o zle ]] && echo zle-on; true`)
 	require.Equal(t, "1 1 /dev/null "+conf, out)
+}
+
+// newZshRunnerWithRc starts a zsh session whose only user rc file is rc.
+func newZshRunnerWithRc(t *testing.T, rc string) *ptyRunner {
+	t.Helper()
+	zsh := shellOrSkip(t, "zsh")
+	home := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(home, ".zshrc"), []byte(rc), 0o644))
+	t.Setenv("HOME", home)
+	t.Setenv("ZDOTDIR", "")
+	return newRunnerWithShell(t, zsh)
+}
+
+// precmdBackgroundsSubshellChild is the shape of atuin's precmd hook: a
+// subshell that backgrounds a child outliving it, which leaves the
+// terminal with the subshell's process group.
+const precmdBackgroundsSubshellChild = "autoload -U add-zsh-hook\n" +
+	"__bg_hook() { (sleep 0.5 &) }\n" +
+	"add-zsh-hook precmd __bg_hook\n"
+
+func TestShellIntegration_ZshSurvivesPrecmdHookBackgroundingSubshellChild(t *testing.T) {
+	r := newZshRunnerWithRc(t, precmdBackgroundsSubshellChild)
+	for i := range 3 {
+		res, err := r.Type(t.Context(), fmt.Sprintf("echo round-%d", i), 10)
+		require.NoError(t, err)
+		require.Nil(t, res.ShellExit, "the shell must not exit after round %d", i)
+		require.Equal(t, fmt.Sprintf("round-%d", i), res.Output)
+	}
+}
+
+func TestShellIntegration_ZshKeepsStateAcrossCommandsWithBackgroundingPrecmdHook(t *testing.T) {
+	r := newZshRunnerWithRc(t, precmdBackgroundsSubshellChild)
+	dir := t.TempDir()
+	res, err := r.Type(t.Context(), "cd "+dir+" && kept=yes", 10)
+	require.NoError(t, err)
+	require.NotNil(t, res.ExitCode)
+	require.Equal(t, 0, *res.ExitCode)
+
+	res, err = r.Type(t.Context(), `echo "$PWD $kept"`, 10)
+	require.NoError(t, err)
+	require.Nil(t, res.ShellExit)
+	require.Equal(t, dir+" yes", res.Output)
 }
 
 func TestShellIntegration_BashSourcesBashrc(t *testing.T) {

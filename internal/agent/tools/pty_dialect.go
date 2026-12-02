@@ -89,8 +89,11 @@ const (
 // posixDialect): a command whose completion is read from this file has
 // no sentinel run after it, and the next command must still not inherit
 // aliases or history settings it brought back.
+//
+// In zsh, __harness_ps1 also takes the terminal back (zshTakeTerminal).
 const (
-	posixPromptFunc = `__harness_ps1() { PS1=$'\033]133;A\007'; RPS1=; RPROMPT=; }; ` +
+	posixPromptFunc = `__harness_ps1() { PS1=$'\033]133;A\007'; RPS1=; RPROMPT=; ` +
+		`[ -n "$ZSH_VERSION" ] && eval '` + zshTakeTerminal + `'; }; ` +
 		`__harness_prompt() { __harness_rc=$?; __harness_ps1; [ -n "$HARNESS_PROMPT_STATE" ] || return 0; ` +
 		`__harness_seq=$((__harness_seq+1)); ` +
 		`printf '%s\t%s\t%s\n' "$__harness_seq" "$__harness_rc" "$PWD" > "$HARNESS_PROMPT_STATE" 2>/dev/null; ` +
@@ -98,6 +101,23 @@ const (
 	posixPromptHook = posixPromptFunc + `; precmd() { __harness_prompt; ` +
 		`[ -n "$ZSH_VERSION" ] && eval 'precmd_functions=(${precmd_functions:#__harness_ps1} __harness_ps1)'; }; ` +
 		`PROMPT_COMMAND=__harness_prompt`
+
+	// zshTakeTerminal makes zsh the terminal's foreground process group
+	// again before it reads the next line. A precmd hook that starts a
+	// subshell which backgrounds a child - atuin's `(atuin history end
+	// ... &)` - hands the terminal to the subshell's group, and the
+	// child keeps that group alive after the subshell exits, so zsh
+	// never takes the terminal back. zle reclaims it before every read;
+	// with zle off (see zshNoEditor) zsh reads from the background,
+	// gets EIO, and exits as if at end of input. The shell's own group
+	// and the terminal's foreground group are read from /proc/$$/stat
+	// without a fork; when they differ, or /proc cannot answer, a
+	// foreground subshell runs, and zsh reattaches the terminal to
+	// itself when that job finishes. It runs inside eval, behind the
+	// zsh check, so no other shell parses it.
+	zshTakeTerminal = `local __harness_stat; { __harness_stat=$(</proc/$$/stat) } 2>/dev/null; ` +
+		`local -a __harness_fields; __harness_fields=(${=${__harness_stat##*\)}}); ` +
+		`[[ -n ${__harness_fields[3]} && ${__harness_fields[3]} == ${__harness_fields[6]} ]] || ( : )`
 )
 
 // posixDialect drives bash, zsh and the rest of the Bourne family.
