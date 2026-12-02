@@ -13,7 +13,6 @@ import (
 	"charm.land/glamour/v2/ansi"
 	"charm.land/lipgloss/v2"
 	"github.com/alecthomas/chroma/v2"
-	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/stubbedev/harness/internal/ui/diffview"
 )
 
@@ -144,13 +143,6 @@ type Styles struct {
 	// Diff
 	Diff diffview.Style
 
-	// Buttons
-	Button struct {
-		Focused lipgloss.Style
-		Blurred lipgloss.Style
-		Hovered lipgloss.Style
-	}
-
 	// Editor
 	Editor struct {
 		Textarea textarea.Styles
@@ -168,11 +160,13 @@ type Styles struct {
 		PromptBangDotsFocused lipgloss.Style
 		PromptBangDotsBlurred lipgloss.Style
 
-		// Question mode prompt (" ? " icon + ":::" dots).
+		// Question form glyph ("?") in the title row's gutter.
 		PromptQuestionIconFocused lipgloss.Style
 		PromptQuestionIconBlurred lipgloss.Style
 
-		// Question choice styling.
+		// Question form styling.
+		QuestionTitle      lipgloss.Style // Question text.
+		QuestionWarn       lipgloss.Style // Unanswered questions on the review step.
 		QuestionSelected   lipgloss.Style // Active choice text (Dolly).
 		QuestionUnselected lipgloss.Style // Inactive header text (Sash).
 		QuestionBody       lipgloss.Style // Description/body text.
@@ -187,17 +181,6 @@ type Styles struct {
 		On    lipgloss.Style
 		Off   lipgloss.Style
 		Label lipgloss.Style // Text next to a radio button
-	}
-
-	// Tabs for batch question forms. Uses uv types for direct
-	// screen rendering without lipgloss.
-	Tab struct {
-		ActiveBorder          uv.Border
-		InactiveBorder        uv.Border
-		ActiveBorderBlurred   uv.Border
-		InactiveBorderBlurred uv.Border
-		ActiveStyle           uv.Style
-		InactiveStyle         uv.Style
 	}
 
 	// Background

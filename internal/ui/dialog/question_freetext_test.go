@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
-	"charm.land/lipgloss/v2"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/stretchr/testify/require"
 	"github.com/stubbedev/harness/internal/question"
@@ -54,7 +53,7 @@ func TestQuestionCursorPlacement(t *testing.T) {
 		}
 		cur, rows := drawRows(t, d, 80, 12)
 		require.NotNil(t, cur)
-		require.Equal(t, questionBarCells+len("hello"), cur.X)
+		require.Equal(t, questionEditorTextCells+len("hello"), cur.X)
 		require.Contains(t, rows[cur.Y], "hello")
 	})
 
@@ -70,7 +69,7 @@ func TestQuestionCursorPlacement(t *testing.T) {
 		}
 		cur, _ := drawRows(t, d, 80, 12)
 		require.NotNil(t, cur)
-		require.Equal(t, questionBarCells+len("hel"), cur.X)
+		require.Equal(t, questionEditorTextCells+len("hel"), cur.X)
 	})
 
 	t.Run("free text through form", func(t *testing.T) {
@@ -88,7 +87,7 @@ func TestQuestionCursorPlacement(t *testing.T) {
 		}
 		cur, rows := drawRows(t, f, 80, 14)
 		require.NotNil(t, cur)
-		require.Equal(t, questionBarCells+len("hello"), cur.X)
+		require.Equal(t, questionEditorTextCells+len("hello"), cur.X)
 		require.Contains(t, rows[cur.Y], "hello")
 	})
 
@@ -109,7 +108,7 @@ func TestQuestionCursorPlacement(t *testing.T) {
 		cur, rows := drawRows(t, d, 80, 14)
 		require.NotNil(t, cur)
 		// The fill-in row draws bar + "❯ " prompt + content.
-		require.Equal(t, questionBarCells+lipgloss.Width("❯ ")+len("custom"), cur.X)
+		require.Equal(t, questionEditorTextCells+len("custom"), cur.X)
 		require.Contains(t, rows[cur.Y], "custom")
 	})
 
@@ -123,7 +122,7 @@ func TestQuestionCursorPlacement(t *testing.T) {
 		cur, rows := drawRows(t, d, 80, 12)
 		require.NotNil(t, cur)
 		require.Equal(t, tea.CursorBar, cur.Shape)
-		require.Equal(t, questionBarCells+len("hunter2"), cur.X)
+		require.Equal(t, questionEditorTextCells+len("hunter2"), cur.X)
 		require.Contains(t, rows[cur.Y], "*******")
 	})
 }

@@ -9,7 +9,6 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/glamour/v2/ansi"
 	"charm.land/lipgloss/v2"
-	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/exp/charmtone"
 	"github.com/stubbedev/harness/internal/ui/diffview"
 )
@@ -700,9 +699,6 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Tool.AgentIcon = base.Foreground(o.accent)
 
 	// Buttons
-	s.Button.Focused = lipgloss.NewStyle().Foreground(o.onPrimary).Background(o.secondary)
-	s.Button.Blurred = lipgloss.NewStyle().Foreground(o.fgBase).Background(o.bgLessVisible)
-	s.Button.Hovered = lipgloss.NewStyle().Foreground(o.onPrimary).Background(o.fgMostSubtle)
 
 	// Editor
 	s.Editor.Frame = base.Foreground(o.fgMostSubtle)
@@ -712,8 +708,10 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Editor.PromptBangIconBlurred = s.Editor.PromptBangIconFocused.Foreground(o.bgBase).Background(o.fgMoreSubtle)
 	s.Editor.PromptBangDotsFocused = lipgloss.NewStyle().MarginRight(1).Foreground(o.primary).SetString(":::")
 	s.Editor.PromptBangDotsBlurred = s.Editor.PromptBangDotsFocused.Foreground(o.fgMoreSubtle)
-	s.Editor.PromptQuestionIconFocused = lipgloss.NewStyle().MarginRight(1).Foreground(o.fgBase).Background(o.primary).Bold(true).SetString(" ? ")
-	s.Editor.PromptQuestionIconBlurred = s.Editor.PromptQuestionIconFocused.Foreground(o.bgBase).Background(o.fgMoreSubtle)
+	s.Editor.PromptQuestionIconFocused = lipgloss.NewStyle().Foreground(o.primary).Bold(true)
+	s.Editor.PromptQuestionIconBlurred = s.Editor.PromptQuestionIconFocused.Foreground(o.fgMoreSubtle)
+	s.Editor.QuestionTitle = lipgloss.NewStyle().Foreground(o.fgBase).Bold(true)
+	s.Editor.QuestionWarn = lipgloss.NewStyle().Foreground(o.attention)
 	s.Editor.QuestionSelected = lipgloss.NewStyle().Foreground(o.secondary).Bold(true)
 	s.Editor.QuestionUnselected = lipgloss.NewStyle().Foreground(o.fgBase)
 	s.Editor.QuestionBody = lipgloss.NewStyle().Foreground(o.fgMoreSubtle)
@@ -725,36 +723,6 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Radio.On = lipgloss.NewStyle().Foreground(o.fgSubtle).SetString(RadioOn)
 	s.Radio.Off = lipgloss.NewStyle().Foreground(o.fgSubtle).SetString(RadioOff)
 	s.Radio.Label = lipgloss.NewStyle().Foreground(o.fgSubtle)
-
-	// Tabs for batch question forms. All borders use charple
-	// (primary). Active tab has an open bottom that merges with
-	// the content area; inactive tabs have a closed bottom. First
-	// tab gets a right-angle bottom-left corner at draw time.
-	borderColor := uv.Style{Fg: o.primary}
-	inactiveBorder := uv.RoundedBorder().Style(borderColor)
-	inactiveBorder.BottomLeft = uv.Side{Content: "┴", Style: borderColor}
-	inactiveBorder.BottomRight = uv.Side{Content: "┴", Style: borderColor}
-	activeBorder := uv.RoundedBorder().Style(borderColor)
-	activeBorder.Bottom = uv.Side{Content: " ", Style: borderColor}
-	activeBorder.BottomLeft = uv.Side{Content: "┘", Style: borderColor}
-	activeBorder.BottomRight = uv.Side{Content: "└", Style: borderColor}
-
-	s.Tab.ActiveBorder = activeBorder
-	s.Tab.InactiveBorder = inactiveBorder
-
-	blurredBorderColor := uv.Style{Fg: o.fgMoreSubtle}
-	inactiveBorderBlurred := uv.RoundedBorder().Style(blurredBorderColor)
-	inactiveBorderBlurred.BottomLeft = uv.Side{Content: "┴", Style: blurredBorderColor}
-	inactiveBorderBlurred.BottomRight = uv.Side{Content: "┴", Style: blurredBorderColor}
-	activeBorderBlurred := uv.RoundedBorder().Style(blurredBorderColor)
-	activeBorderBlurred.Bottom = uv.Side{Content: " ", Style: blurredBorderColor}
-	activeBorderBlurred.BottomLeft = uv.Side{Content: "┘", Style: blurredBorderColor}
-	activeBorderBlurred.BottomRight = uv.Side{Content: "└", Style: blurredBorderColor}
-	s.Tab.ActiveBorderBlurred = activeBorderBlurred
-	s.Tab.InactiveBorderBlurred = inactiveBorderBlurred
-
-	s.Tab.ActiveStyle = uv.Style{Fg: o.fgBase}
-	s.Tab.InactiveStyle = uv.Style{Fg: o.fgMoreSubtle}
 
 	// Logo
 	s.Logo.TitleColorA = o.secondary

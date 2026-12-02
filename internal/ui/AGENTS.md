@@ -236,6 +236,35 @@ agents cannot leave the mark on another row.
 - Use `RenderContext` from `dialog/common.go` for consistent layout (title
   gradients, width, gap, cursor offset helpers).
 
+#### Question forms
+
+The question form (`dialog/question_*.go`) is not a dialog: it replaces
+the editor's textarea, so it draws in the editor's content rectangle and
+is bound to it by the same width rules. Every question type shares one
+layout grid (`question_layout.go`), so switching steps does not move the
+text:
+
+    ?    Which stores should the service use?
+         Pick one or more.
+    ┃ ○  PostgreSQL
+    ┃    Relational, mature, what the rest of the stack already runs.
+
+- `questionTextColumn` is where every line of prose starts: the title, a
+  description, an option's label and an option's description. The `?`
+  glyph hangs in the gutter; the cursor bar and the option marker fill
+  the columns before it.
+- A component only builds rows (`questionBodyBuilder`) and hands them to
+  `questionViewport.draw`, which caps the width, reserves a scrollbar
+  column when the body overflows, scrolls to keep the focused editor's
+  cursor in view and answers hit tests from the frame it last drew. Never
+  draw a question row by row and compute its height separately: the two
+  drift.
+- A batch renders its questions as a step line of names (the current one
+  lit, answered ones plain), not as bordered tabs, and ends with a review
+  step summarising the answers and flagging the unanswered ones.
+- The form owns the close key and cancels the whole batch; the question
+  components only use it to leave a textarea or a note.
+
 #### Dialog rendering rules
 
 These prevent the wrapping/overflow bugs that recur whenever a new dialog

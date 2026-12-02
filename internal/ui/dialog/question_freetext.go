@@ -1,92 +1,74 @@
 package dialog
 
 import (
-	"image"
 	"strings"
 	"unicode/utf8"
 
 	"charm.land/bubbles/v2/key"
 	"charm.land/bubbles/v2/textarea"
 	tea "charm.land/bubbletea/v2"
-	"charm.land/lipgloss/v2"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/stubbedev/harness/internal/question"
-	"github.com/stubbedev/harness/internal/ui/common"
 	"github.com/stubbedev/harness/internal/ui/keys"
 	"github.com/stubbedev/harness/internal/ui/styles"
 )
 
-// FreeText is an open-ended text input component for questions
-// that need a narrative answer rather than a selection.
+// FreeText is an open-ended text input for questions that need a
+// narrative answer rather than a selection.
 type FreeText struct {
 	Styles  *styles.Styles
 	Request question.Question
 	focused bool
 
-	editor       textarea.Model
-	scrollOffset int  // lines scrolled past the top of the textarea viewport
-	wheelActive  bool // wheel-scroll mode: skip cursor-follow until next key press
-	keyEnter     key.Binding
-	keyNewline   key.Binding
-	keyClose     key.Binding
+	editor   textarea.Model
+	viewport questionViewport
+	keyEnter key.Binding
+	keyNew   key.Binding
 
-	// secret holds the raw answer for Secret questions; it is never
-	// rendered, only masked length is shown.
+	// secret holds the raw answer for a Secret question; only its
+	// masked length is ever rendered.
 	secret string
 
 	lastResponse question.Answer
-	lastWidth    int
 }
 
-// freeTextMinEditorHeight and freeTextMaxEditorHeight bound the
-// answer textarea. It starts at the minimum and, when the form has
-// taller sibling tabs, grows at draw time to fill the shared form
-// height, capped at the maximum.
-const (
-	freeTextMinEditorHeight = 3
-	freeTextMaxEditorHeight = 6
-)
+// freeTextEditorHeight is the number of rows the answer textarea
+// occupies. Longer answers scroll.
+const freeTextEditorHeight = 3
 
 // NewFreeText creates a new free-text question component.
 func NewFreeText(sty *styles.Styles, req question.Question) *FreeText {
 	ta := newQuestionTextarea(sty, "Type your answer...", 1000)
-	ta.DynamicHeight = false
-	ta.MinHeight = freeTextMinEditorHeight
-	ta.MaxHeight = freeTextMaxEditorHeight
-	ta.SetHeight(freeTextMinEditorHeight)
+	ta.DynamicHeight = true
+	ta.MinHeight = 1
+	ta.MaxHeight = freeTextEditorHeight
+	ta.SetHeight(1)
 
 	return &FreeText{
-		Styles:     sty,
-		Request:    req,
-		editor:     ta,
-		keyEnter:   keys.WithDesc(dialogKeys().Question.Confirm, "submit"),
-		keyNewline: dialogKeys().Question.Newline,
-		keyClose:   CloseKey(),
+		Styles:       sty,
+		Request:      req,
+		editor:       ta,
+		keyEnter:     keys.WithDesc(dialogKeys().Question.Confirm, "submit"),
+		keyNew:       dialogKeys().Question.Newline,
+		lastResponse: question.Answer{QuestionID: req.ID},
 	}
 }
 
 // HandleKey processes a key press. Returns true when the user has
-// submitted or dismissed the question.
+// submitted the answer.
 func (d *FreeText) HandleKey(msg tea.KeyPressMsg) (bool, tea.Cmd) {
-	d.wheelActive = false
 	switch {
-	case key.Matches(msg, d.keyClose):
-		d.answer(question.Answer{QuestionID: d.Request.ID})
-		return true, nil
 	case key.Matches(msg, d.keyEnter):
 		val := strings.TrimSpace(d.editor.Value())
 		if d.Request.Secret {
 			val = d.secret
 		}
-		if val != "" {
-			d.answer(question.Answer{
-				QuestionID: d.Request.ID,
-				FillInText: val,
-			})
-			return true, nil
+		if val == "" {
+			return false, nil
 		}
-		return false, nil
-	case key.Matches(msg, d.keyNewline):
+		d.lastResponse = question.Answer{QuestionID: d.Request.ID, FillInText: val}
+		return true, nil
+	case key.Matches(msg, d.keyNew):
 		if !d.Request.Secret {
 			d.editor.InsertRune('\n')
 		}
@@ -121,18 +103,14 @@ func (d *FreeText) handleSecretKey(msg tea.KeyPressMsg) {
 	}
 }
 
-func (d *FreeText) answer(resp question.Answer) {
-	d.lastResponse = resp
-}
-
-// Response returns the current answer, including any unsaved
-// editor content so that tabbing away preserves typed text.
+// Response returns the current answer, including unsaved editor
+// content, so that tabbing away preserves typed text.
 func (d *FreeText) Response() question.Answer {
 	if d.Request.Secret {
-		if d.secret != "" {
-			return question.Answer{QuestionID: d.Request.ID, FillInText: d.secret}
+		if d.secret == "" {
+			return d.lastResponse
 		}
-		return d.lastResponse
+		return question.Answer{QuestionID: d.Request.ID, FillInText: d.secret}
 	}
 	if val := strings.TrimSpace(d.editor.Value()); val != "" {
 		return question.Answer{QuestionID: d.Request.ID, FillInText: val}
@@ -145,147 +123,47 @@ func (d *FreeText) GetRequest() question.Question { return d.Request }
 
 // ShortHelp returns key bindings for the status bar.
 func (d *FreeText) ShortHelp() []key.Binding {
-	return []key.Binding{d.keyEnter, d.keyNewline, d.keyClose}
+	return []key.Binding{d.keyEnter, d.keyNew, CloseKey()}
 }
 
-// Height returns the visual height at the default max width.
+// Height returns the number of rows the question occupies at width.
 func (d *FreeText) Height(width int) int {
-	w := width
-	if w <= 0 {
-		w = d.lastWidth
+	if width <= 0 {
+		return 0
 	}
-	if w <= 0 {
-		w = choiceListMaxWidth
-	}
-	h := len(questionHeaderLines(d.Styles, d.focused, d.Request.Text, d.Request.Description, w))
-	h += freeTextMinEditorHeight // textarea (minimum; grows to fill at draw time)
+	return questionHeightAt(d.body, width)
+}
+
+// body builds the question's rows and the answer editor's cursor.
+func (d *FreeText) body(width int) ([]questionRow, *tea.Cursor) {
+	l := newQuestionLines(d.Styles, width)
+	l.header(d.Request.Text, d.Request.Description, d.focused)
+
+	textWidth := max(width-questionEditorTextCells, 1)
+	var lines []string
+	cursor := &tea.Cursor{Shape: tea.CursorBar, Blink: true}
 	if d.Request.Secret {
-		h = h - freeTextMinEditorHeight + 1 // single masked line
+		// Secret rows draw bar + prompt + asterisks, with the cursor
+		// at the end of the mask.
+		mask := strings.Repeat("*", utf8.RuneCountInString(d.secret))
+		lines = []string{mask}
+		cursor.X = questionEditorTextCells + utf8.RuneCountInString(d.secret)
+	} else {
+		d.editor.SetWidth(textWidth)
+		lines = strings.Split(d.editor.View(), "\n")
+		cur := d.editor.Cursor()
+		if cur == nil {
+			cur = &tea.Cursor{}
+		}
+		cursor.X = questionEditorTextCells + cur.X
+		cursor.Y = cur.Y
 	}
-	h++ // trailing blank for bottom padding
-	return h
+	first := l.editor(lines, -1, d.focused)
+	cursor.Y += first
+	return l.result(), cursor
 }
 
-// Draw renders the free-text question directly to screen.
-// Returns the cursor position, or nil.
-//
-// The question header, description, and textarea share a single
-// scroll buffer so the title scrolls away as the answer grows,
-// matching the choice and confirm components. This keeps the
-// textarea from being permanently squeezed by fixed header rows.
-func (d *FreeText) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
-	d.lastWidth = area.Dx()
-	viewport := area.Dy()
-
-	barActive := d.Styles.Editor.QuestionCursorBar.Render("┃ ")
-	const barInactive = "  "
-	bar := barInactive
-	if d.focused {
-		bar = barActive
-	}
-	prefixWidth := lipgloss.Width(bar)
-
-	// ftLine is a single buffer row.
-	type ftLine struct {
-		text string
-	}
-
-	// build renders the full content (header, description, textarea)
-	// into a flat line buffer at the given content width. Returns the
-	// buffer, the buffer row of the editor's first line, and the
-	// textarea's cursor (or a fabricated one for the masked secret
-	// input). The cursor row is firstEditorRow + tc.Y.
-	build := func(contentWidth int) ([]ftLine, int, *tea.Cursor) {
-		var lines []ftLine
-
-		for _, l := range questionHeaderLines(d.Styles, d.focused, d.Request.Text, d.Request.Description, contentWidth) {
-			lines = append(lines, ftLine{text: l})
-		}
-
-		// Grow the textarea to fill the form height, bounded by the
-		// min and max editor heights.
-		fill := viewport - len(lines) - 1 // -1 for trailing padding
-		available := min(freeTextMaxEditorHeight, max(freeTextMinEditorHeight, fill))
-		d.editor.SetHeight(available)
-		d.editor.SetWidth(questionEditorWidth(contentWidth, prefixWidth, 0))
-		firstEditorRow := len(lines)
-		tc := d.editor.Cursor()
-		editorLines := strings.Split(d.editor.View(), "\n")
-		if d.Request.Secret {
-			// Masked single line; the cursor sits at the end. Secret
-			// rows draw bar + asterisks, so there is no prompt width.
-			editorLines = []string{strings.Repeat("*", len([]rune(d.secret)))}
-			tc = &tea.Cursor{X: len(editorLines[0]), Y: 0, Shape: tea.CursorBar, Blink: true}
-		}
-		for _, ln := range editorLines {
-			lines = append(lines, ftLine{text: bar + ln})
-		}
-		lines = append(lines, ftLine{}) // trailing bottom padding, matches Height()
-		return lines, firstEditorRow, tc
-	}
-
-	// Build at full width; reserve a scrollbar column and rebuild
-	// only if the content overflows the viewport.
-	contentWidth := area.Dx()
-	lines, firstEditorRow, tc := build(contentWidth)
-	cursorRow := -1
-	if tc != nil {
-		cursorRow = firstEditorRow + tc.Y
-	}
-	overflow := viewport > 0 && len(lines) > viewport
-	if overflow {
-		contentWidth--
-		lines, firstEditorRow, tc = build(contentWidth)
-		cursorRow = -1
-		if tc != nil {
-			cursorRow = firstEditorRow + tc.Y
-		}
-	}
-
-	// Clamp scroll, then keep the cursor row visible unless the
-	// user is wheel-scrolling.
-	d.scrollOffset = ClampScroll(d.scrollOffset, len(lines), viewport)
-	if !d.wheelActive && cursorRow >= 0 {
-		if cursorRow < d.scrollOffset {
-			d.scrollOffset = cursorRow
-		} else if cursorRow >= d.scrollOffset+viewport {
-			d.scrollOffset = cursorRow - viewport + 1
-		}
-		d.scrollOffset = ClampScroll(d.scrollOffset, len(lines), viewport)
-	}
-
-	// Blit the visible window, then place the cursor on the editor's
-	// row. The cursor is returned relative to the area's top-left,
-	// matching the InlineEditor contract.
-	for screenRow := range viewport {
-		idx := d.scrollOffset + screenRow
-		if idx >= len(lines) {
-			break
-		}
-		y := area.Min.Y + screenRow
-		drawStyledText(scr, image.Rect(area.Min.X, y, area.Min.X+contentWidth, y+1), lines[idx].text)
-	}
-	var cur *tea.Cursor
-	if tc != nil {
-		cur = placeEditorCursor(tc, firstEditorRow-d.scrollOffset, prefixWidth, 0)
-		if cur.Y < 0 || cur.Y >= viewport || cur.X >= contentWidth {
-			cur = nil
-		}
-	}
-
-	// Scrollbar.
-	if overflow {
-		sb := common.Scrollbar(d.Styles, viewport, len(lines), viewport, d.scrollOffset)
-		if sb != "" {
-			x := area.Max.X - 1
-			uv.NewStyledString(sb).Draw(scr, image.Rect(x, area.Min.Y, x+1, area.Min.Y+viewport))
-		}
-	}
-
-	return cur
-}
-
-// HeightChanged reports whether the textarea height changed.
+// HeightChanged reports false: the height is a pure function of width.
 func (d *FreeText) HeightChanged() bool { return false }
 
 // SetFocused updates focus state.
@@ -298,23 +176,28 @@ func (d *FreeText) SetFocused(focused bool) {
 	}
 }
 
-// SetHover is a no-op for free text questions.
+// SetHover is a no-op: a free-text answer has nothing to hover.
 func (d *FreeText) SetHover(x, y int) {}
 
-// HandleMouseClick is a no-op for free text questions.
+// HandleMouseClick is a no-op: clicking the answer area does not move
+// the answer.
 func (d *FreeText) HandleMouseClick(x, y int) (bool, bool) { return false, false }
 
-// HandleWheel scrolls the textarea viewport.
-func (d *FreeText) HandleWheel(deltaX, deltaY float64) {
+// HandleWheel scrolls the answer.
+func (d *FreeText) HandleWheel(_, deltaY float64) {
 	if deltaY != 0 {
-		d.scrollOffset += int(deltaY)
-		d.wheelActive = true
+		d.viewport.offset += int(deltaY)
 	}
 }
 
-// HandlePaste forwards paste events to the editor textarea.
+// HandlePaste forwards paste events to the answer textarea.
 func (d *FreeText) HandlePaste(msg tea.PasteMsg) tea.Cmd {
 	var cmd tea.Cmd
 	d.editor, cmd = d.editor.Update(msg)
 	return cmd
+}
+
+// Draw renders the free-text question.
+func (d *FreeText) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
+	return d.viewport.draw(scr, area, d.body)
 }

@@ -1,38 +1,42 @@
 package dialog
 
 import (
-	"image"
 	"maps"
 
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
-	"charm.land/lipgloss/v2"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/stubbedev/harness/internal/question"
-	"github.com/stubbedev/harness/internal/ui/common"
 	"github.com/stubbedev/harness/internal/ui/keys"
 	"github.com/stubbedev/harness/internal/ui/styles"
 )
 
-// YesNo is an inline yes/no confirmation component. For open-ended
-// responses, use FreeText instead. Notes can be added via ctrl+n.
+// YesNo is an inline yes/no confirmation. For open-ended responses use
+// FreeText. A note can be attached with the note key.
 type YesNo struct {
 	questionEditor
 	Request    question.Question
 	selectedNo bool
 	focused    bool
-	compositor *lipgloss.Compositor
-	hoverX     int
-	hoverY     int
+	viewport   questionViewport
+	hovered    int // option under the pointer, or -1
 
 	keyLeftRight key.Binding
 	keyEnter     key.Binding
 	keyYes       key.Binding
 	keyNo        key.Binding
-	keyClose     key.Binding
+}
 
-	lastResponse question.Answer
-	lastWidth    int
+// yesNoOption is one of the two buttons, in the order they render.
+type yesNoOption struct {
+	key   string
+	label string
+	yes   bool
+}
+
+var yesNoOptions = []yesNoOption{
+	{key: "y", label: "Yes", yes: true},
+	{key: "n", label: "No"},
 }
 
 // NewYesNo creates a new inline yes/no question component.
@@ -42,60 +46,44 @@ func NewYesNo(sty *styles.Styles, req question.Question) *YesNo {
 		questionEditor: newQuestionEditor(sty),
 		Request:        req,
 		selectedNo:     true, // Default to "No" for safety.
+		hovered:        -1,
 		keyLeftRight:   keys.Merge("switch", q.Left, q.Right),
 		keyEnter:       q.Confirm,
 		keyYes:         q.Yes,
 		keyNo:          q.No,
-		keyClose:       CloseKey(),
 	}
 }
 
-// HandleKey processes a key press. Returns true when the user has
-// made a choice or dismissed the question.
+// HandleKey processes a key press. Returns true when the user has made
+// a choice.
 func (d *YesNo) HandleKey(msg tea.KeyPressMsg) (bool, tea.Cmd) {
-	// Note editor takes priority when active.
-	if d.activeNoteKey != "" && d.noteEditor.Focused() {
-		cmd, handled := d.handleNoteKey(msg, d.keyClose, func() { d.closeNote("_question") })
+	if d.noteOpen(d.activeNoteKey) {
+		cmd, handled := d.handleNoteKey(msg, CloseKey(), func() { d.closeNote(questionNoteKey) })
 		if handled {
 			return false, cmd
 		}
 	}
 
 	switch {
-	case key.Matches(msg, CloseKey()):
-		d.answer(question.Answer{QuestionID: d.Request.ID})
-		return true, nil
 	case key.Matches(msg, d.keyLeftRight):
 		d.selectedNo = !d.selectedNo
 		return false, nil
 	case key.Matches(msg, d.keyEnter):
-		d.answer(d.respond(!d.selectedNo))
 		return true, nil
 	case key.Matches(msg, d.keyYes):
-		// The selection is the answer of record (see Response), so the
-		// shortcut has to move it, the way a click on the button does,
-		// and not just remember what was pressed.
 		d.selectedNo = false
-		d.answer(d.respond(true))
 		return true, nil
 	case key.Matches(msg, d.keyNo):
 		d.selectedNo = true
-		d.answer(d.respond(false))
 		return true, nil
 	case key.Matches(msg, d.keyNote):
-		return false, d.openNote("_question")
+		return false, d.openNote(questionNoteKey)
 	}
 	return false, nil
 }
 
-func (d *YesNo) answer(resp question.Answer) {
-	d.lastResponse = resp
-}
-
-// Response returns the last response. Used by QuestionForm to
-// collect answers from child components.
-// Response returns the current answer, reflecting live selection
-// state so that tabbing away preserves the choice.
+// Response returns the current answer, reflecting the live selection
+// so that tabbing away preserves it.
 func (d *YesNo) Response() question.Answer { return d.respond(!d.selectedNo) }
 
 // GetRequest returns the underlying question request.
@@ -103,10 +91,10 @@ func (d *YesNo) GetRequest() question.Question { return d.Request }
 
 // ShortHelp returns key bindings for the status bar help display.
 func (d *YesNo) ShortHelp() []key.Binding {
-	if d.activeNoteKey != "" && d.noteEditor.Focused() {
-		return []key.Binding{d.keyClose, keys.WithDesc(dialogKeys().Question.Confirm, "save note")}
+	if d.noteOpen(d.activeNoteKey) {
+		return []key.Binding{CloseKey(), keys.WithDesc(dialogKeys().Question.Confirm, "save note")}
 	}
-	return []key.Binding{d.keyLeftRight, d.keyEnter, d.keyYes, d.keyNo, d.keyNote}
+	return []key.Binding{d.keyLeftRight, d.keyEnter, d.keyYes, d.keyNo, d.keyNote, CloseKey()}
 }
 
 func (d *YesNo) respond(yes bool) question.Answer {
@@ -121,75 +109,65 @@ func (d *YesNo) respond(yes bool) question.Answer {
 	return resp
 }
 
-// Height returns the visual height at the default max width.
-// Pure function — no render-time state.
+// Height returns the number of rows the question occupies at width.
 func (d *YesNo) Height(width int) int {
-	w := width
-	if w <= 0 {
-		w = d.lastWidth
+	if width <= 0 {
+		return 0
 	}
-	if w <= 0 {
-		w = choiceListMaxWidth
-	}
-	h := len(questionHeaderLines(d.Styles, d.focused, d.Request.Text, d.Request.Description, w))
-	h++ // buttons
-	// Note height if present.
-	if d.activeNoteKey != "" && d.noteEditor.Focused() {
-		h++ // blank separator before note editor
-		h += d.noteEditor.Height()
-	} else if len(d.notes) > 0 {
-		h++ // blank separator
-		h++ // saved note text (single line)
-	}
-	h++ // trailing blank for bottom padding
-	return h
+	return questionHeightAt(d.body, width)
 }
 
-// Draw renders the yes/no question directly to screen.
-// Returns the cursor position when the note editor is active, or nil.
-func (d *YesNo) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
-	d.lastWidth = area.Dx()
-	y := drawStringLines(scr, area, area.Min.Y, questionHeaderLines(d.Styles, d.focused, d.Request.Text, d.Request.Description, area.Dx()))
+// body builds the question's rows and the note editor's cursor.
+func (d *YesNo) body(width int) ([]questionRow, *tea.Cursor) {
+	l := newQuestionLines(d.Styles, width)
+	l.header(d.Request.Text, d.Request.Description, d.focused)
 
-	// Draw buttons. Build compositor first so hover uses current geometry.
-	buttonOptsList := []common.ButtonOpts{
-		{Text: "Yes", Selected: !d.selectedNo, Padding: 3, UnderlineIndex: 0},
-		{Text: "No", Selected: d.selectedNo, Padding: 3, UnderlineIndex: 0},
+	for i, opt := range yesNoOptions {
+		selected := opt.yes != d.selectedNo
+		labelStyle := d.Styles.Editor.QuestionUnselected
+		switch {
+		case selected:
+			labelStyle = d.Styles.Editor.QuestionSelected
+		case i == d.hovered:
+			labelStyle = labelStyle.Bold(true)
+		}
+		marker := d.Styles.Editor.QuestionNote.Render(opt.key)
+		if selected {
+			marker = d.Styles.Editor.QuestionSelected.Render(opt.key)
+		}
+		l.item(i, marker, labelStyle, opt.label, "", selected)
 	}
-	d.compositor = common.ButtonHitCompositor(d.Styles, buttonOptsList, " ", area.Min.X, y)
-	hoveredBtn := common.HitButtonIndex(d.compositor, d.hoverX, d.hoverY)
-	buttonOptsList[0].Hovered = hoveredBtn == 0
-	buttonOptsList[1].Hovered = hoveredBtn == 1
-	buttons := common.ButtonGroup(d.Styles, buttonOptsList, " ")
-	y += drawStyledText(scr, image.Rect(area.Min.X, y, area.Max.X, area.Max.Y), buttons)
 
-	// Draw note editor or saved note.
-	cur, _ := d.drawStandaloneNote(scr, area, y, "_question")
-	return cur
+	var cursor *tea.Cursor
+	if lines, x, y := d.noteLines(width, questionNoteKey); lines != nil {
+		first := l.note(lines)
+		if d.noteOpen(questionNoteKey) {
+			cursor = &tea.Cursor{X: len(questionEditorPrompt) + x, Y: first + y, Shape: tea.CursorBar, Blink: true}
+		}
+	}
+	return l.result(), cursor
 }
 
-// HeightChanged always returns false — Height is now pure.
+// HeightChanged reports false: the height is a pure function of width.
 func (d *YesNo) HeightChanged() bool { return false }
 
-// SetFocused updates the icon style based on whether the editor
-// area is focused.
+// SetFocused updates focus state.
 func (d *YesNo) SetFocused(focused bool) { d.focused = focused }
 
-// SetHover updates the hover position for button highlighting.
-func (d *YesNo) SetHover(x, y int) { d.hoverX = x; d.hoverY = y }
+// SetHover marks the option under the pointer.
+func (d *YesNo) SetHover(x, y int) { d.hovered = d.viewport.hit(x, y) }
 
-// HandleMouseClick checks if the click landed on a button and
-// triggers the corresponding answer.
+// HandleMouseClick answers with the option that was clicked.
 func (d *YesNo) HandleMouseClick(x, y int) (bool, bool) {
-	switch common.HitButtonIndex(d.compositor, x, y) {
-	case 0: // Yes
-		d.selectedNo = false
-		d.answer(d.respond(true))
-		return true, true
-	case 1: // No
-		d.selectedNo = true
-		d.answer(d.respond(false))
-		return true, true
+	idx := d.viewport.hit(x, y)
+	if idx < 0 || idx >= len(yesNoOptions) {
+		return false, false
 	}
-	return false, false
+	d.selectedNo = !yesNoOptions[idx].yes
+	return true, true
+}
+
+// Draw renders the yes/no question.
+func (d *YesNo) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
+	return d.viewport.draw(scr, area, d.body)
 }

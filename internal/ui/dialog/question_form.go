@@ -7,7 +7,6 @@ import (
 
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
-	"charm.land/lipgloss/v2"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/stubbedev/harness/internal/question"
@@ -15,9 +14,8 @@ import (
 	"github.com/stubbedev/harness/internal/ui/styles"
 )
 
-// questionResponder extends InlineEditor with access to the last
-// response. Used internally by QuestionForm to collect answers
-// from child components.
+// questionResponder is what a question step provides to the form: it
+// renders, reports an answer and handles its own keys.
 type questionResponder interface {
 	InlineEditor
 	Response() question.Answer
@@ -25,38 +23,47 @@ type questionResponder interface {
 	HandleMouseClick(x, y int) (done bool, handled bool)
 }
 
-// QuestionForm presents multiple questions as a tabbed form.
-// Tab/shift+tab switches between questions; each question keeps
-// its own internal keybindings. For multi-question batches, a
-// Confirm tab is appended automatically.
+// QuestionForm presents one or more questions. A batch gets a step
+// line naming the questions and a review step at the end; each
+// question keeps its own keybindings.
 type QuestionForm struct {
 	Styles       *styles.Styles
 	BatchID      string
-	questions    []questionResponder // includes ConfirmComponent as last item for batches
-	labels       []string            // includes "Confirm" for batches
+	questions    []questionResponder // includes the review step as its last item
+	labels       []string            // includes "Review" for batches
 	requestIDs   []string
 	answers      []*question.Answer // nil until answered; only covers real questions
 	activeIdx    int
 	focused      bool
-	hasConfirm   bool              // whether a confirm tab exists
-	showTabs     bool              // whether to render tab chrome
-	numQuestions int               // real question count (excludes confirm tab)
-	confirmComp  *ConfirmComponent // nil when no confirm tab
+	hasConfirm   bool              // whether a review step exists
+	numQuestions int               // real question count (excludes the review step)
+	confirmComp  *ConfirmComponent // nil when there is no review step
 
 	keyPrevTab key.Binding
 	keyNextTab key.Binding
 	keyClose   key.Binding
 
-	// Compositor for tab hit detection. Built during Draw() from
-	// tab layers positioned at their screen coordinates.
-	compositor *lipgloss.Compositor
+	// stepHits maps step-line columns to question indices, built
+	// during Draw so a click on a step switches to it.
+	stepHits []stepHit
 
-	// Hover position for highlighting interactive elements.
+	// stepRect is where Draw put the step line, for hover and clicks.
+	stepRect image.Rectangle
+
+	// hoverX, hoverY is the pointer position, in screen coordinates.
 	hoverX, hoverY int
 
 	// outcome is how the user resolved the batch, nil while the form
 	// is still open.
 	outcome *QuestionOutcome
+}
+
+// stepHit is the column range a question's name occupies on the step
+// line.
+type stepHit struct {
+	idx  int
+	minX int
+	maxX int
 }
 
 // QuestionOutcome is how the user resolved a question batch: answered
@@ -76,10 +83,9 @@ func (f *QuestionForm) Outcome() (QuestionOutcome, bool) {
 	return *f.outcome, true
 }
 
-// NewQuestionForm creates a tabbed multi-question form from a
-// batch request. Each question is wrapped in its existing
-// component type (YesNo, SingleChoice, MultiChoice, FreeText).
-// A Confirm tab is appended for multi-question batches.
+// NewQuestionForm creates a form from a batch request. Each question
+// is wrapped in its component type (YesNo, SingleChoice, MultiChoice,
+// FreeText); a batch gets a review step appended.
 func NewQuestionForm(sty *styles.Styles, batch question.Request) *QuestionForm {
 	comps := make([]questionResponder, len(batch.Questions))
 	labels := make([]string, len(batch.Questions))
@@ -95,39 +101,22 @@ func NewQuestionForm(sty *styles.Styles, batch question.Request) *QuestionForm {
 		case question.TypeFreeText:
 			comps[i] = NewFreeText(sty, req)
 		}
-		if req.Label != "" {
-			labels[i] = req.Label
-		} else {
-			labels[i] = shortLabel(req.Text)
-		}
+		labels[i] = questionLabel(req)
 		ids[i] = req.ID
 	}
 
 	numQuestions := len(comps)
-	// Confirm tab only for multi-question batches.
-	hasConfirm := numQuestions > 1
 	answers := make([]*question.Answer, numQuestions)
 
+	hasConfirm := numQuestions > 1
 	var confirmComp *ConfirmComponent
 	allLabels := labels
 	if hasConfirm {
-		confirmTitle := batch.ConfirmTitle
-		if confirmTitle == "" {
-			confirmTitle = "Confirm"
-		}
-		confirmComp = NewConfirmComponent(
-			sty,
-			confirmTitle,
-			batch.ConfirmDescription,
-			labels,
-			batch.Questions,
-			answers,
-		)
+		confirmComp = NewConfirmComponent(sty, batch.ConfirmTitle, batch.ConfirmDescription, labels, batch.Questions, answers)
 		allLabels = make([]string, len(labels)+1)
 		copy(allLabels, labels)
-		allLabels[len(labels)] = "Confirm"
+		allLabels[len(labels)] = "Review"
 	}
-	showTabs := numQuestions > 1
 
 	f := &QuestionForm{
 		Styles:       sty,
@@ -137,15 +126,14 @@ func NewQuestionForm(sty *styles.Styles, batch question.Request) *QuestionForm {
 		requestIDs:   ids,
 		answers:      answers,
 		hasConfirm:   hasConfirm,
-		showTabs:     showTabs,
 		numQuestions: numQuestions,
 		confirmComp:  confirmComp,
 		keyPrevTab:   dialogKeys().Question.PrevTab,
 		keyNextTab:   dialogKeys().Question.NextTab,
 		keyClose:     CloseKey(),
+		hoverY:       -1,
 	}
 
-	// Wire confirm callbacks.
 	if confirmComp != nil {
 		confirmComp.OnConfirm = f.submit
 		confirmComp.OnReject = func() {
@@ -163,49 +151,57 @@ func NewQuestionForm(sty *styles.Styles, batch question.Request) *QuestionForm {
 	return f
 }
 
-// shortLabel truncates a question to at most three words for use
-// as a tab header.
-func shortLabel(q string) string {
-	q = strings.ReplaceAll(q, "\n", " ")
-	words := strings.Fields(q)
+// questionLabel is the short name a question goes by on the step line:
+// its own label when it has one, else its first few words.
+func questionLabel(req question.Question) string {
+	if req.Label != "" {
+		return req.Label
+	}
+	words := strings.Fields(strings.ReplaceAll(req.Text, "\n", " "))
 	if len(words) > 3 {
 		words = words[:3]
 	}
 	return strings.Join(words, " ")
 }
 
-// isConfirmTab reports whether the active tab is the confirm tab.
-func (f *QuestionForm) isConfirmTab() bool {
+// isConfirmStep reports whether the review step is active.
+func (f *QuestionForm) isConfirmStep() bool {
 	return f.hasConfirm && f.activeIdx == f.numQuestions
 }
 
 // isAnswered reports whether a question has a meaningful answer.
 func (f *QuestionForm) isAnswered(idx int) bool {
-	if idx >= len(f.answers) || f.answers[idx] == nil {
+	if idx >= len(f.answers) {
 		return false
 	}
-	resp := f.answers[idx]
-	return len(resp.SelectedIDs) > 0 || resp.FillInText != "" || resp.Yes != nil
+	return answerPresent(f.answers[idx])
 }
 
-// firstUnanswered returns the index of the first unanswered
-// question, or -1 if all are answered.
+// firstUnanswered returns the index of the first unanswered question,
+// or -1 when all are answered.
 func (f *QuestionForm) firstUnanswered() int {
-	for i, ans := range f.answers {
-		if ans == nil {
-			return i
-		}
-		if len(ans.SelectedIDs) == 0 && ans.FillInText == "" && ans.Yes == nil {
+	for i := range f.numQuestions {
+		if !f.isAnswered(i) {
 			return i
 		}
 	}
 	return -1
 }
 
-// HandleKey routes keys to the active tab. Returns true when the
-// entire batch is submitted.
+// answeredCount returns how many questions have an answer.
+func (f *QuestionForm) answeredCount() int {
+	n := 0
+	for i := range f.numQuestions {
+		if f.isAnswered(i) {
+			n++
+		}
+	}
+	return n
+}
+
+// HandleKey routes keys to the active question. Returns true when the
+// batch is submitted or dismissed.
 func (f *QuestionForm) HandleKey(msg tea.KeyPressMsg) (bool, tea.Cmd) {
-	// Tab navigation works on all tabs including confirm.
 	switch {
 	case key.Matches(msg, f.keyNextTab):
 		f.switchTab(f.activeIdx + 1)
@@ -215,49 +211,47 @@ func (f *QuestionForm) HandleKey(msg tea.KeyPressMsg) (bool, tea.Cmd) {
 		return false, nil
 	}
 
-	// Confirm tab delegates to ConfirmComponent.
-	if f.isConfirmTab() {
-		done, cmd := f.confirmComp.HandleKey(msg)
-		if done {
-			return true, cmd
-		}
-		return false, cmd
+	if f.isConfirmStep() {
+		return f.confirmComp.HandleKey(msg)
 	}
 
-	// Global keys for question tabs.
 	if key.Matches(msg, f.keyClose) {
 		f.cancel()
 		return true, nil
 	}
+	if f.activeIdx >= f.numQuestions {
+		return false, nil
+	}
 
-	// Route to active question.
-	if f.activeIdx < f.numQuestions {
-		done, cmd := f.questions[f.activeIdx].HandleKey(msg)
-		if done {
-			resp := f.questions[f.activeIdx].Response()
-			f.answers[f.activeIdx] = &resp
-			f.syncConfirmAnswers()
-			if f.activeIdx < len(f.labels)-1 {
-				f.switchTab(f.activeIdx + 1)
-			} else if !f.hasConfirm {
-				f.submit()
-				return true, cmd
-			}
-			return false, cmd
-		}
+	done, cmd := f.questions[f.activeIdx].HandleKey(msg)
+	if !done {
 		return false, cmd
 	}
-	return false, nil
+	f.storeAnswer(f.activeIdx)
+	if f.activeIdx < len(f.labels)-1 {
+		f.switchTab(f.activeIdx + 1)
+	} else if !f.hasConfirm {
+		f.submit()
+		return true, cmd
+	}
+	return false, cmd
 }
 
-// HandleWheel scrolls the active choice list vertically, or delegates
-// to the active question if it supports wheel scrolling.
+// storeAnswer snapshots the active question's answer.
+func (f *QuestionForm) storeAnswer(idx int) {
+	if idx < 0 || idx >= f.numQuestions {
+		return
+	}
+	resp := f.questions[idx].Response()
+	f.answers[idx] = &resp
+	f.syncConfirmAnswers()
+}
+
+// HandleWheel scrolls the active question.
 func (f *QuestionForm) HandleWheel(deltaX, deltaY float64) {
-	if f.isConfirmTab() {
-		if deltaY < 0 && f.confirmComp.scrollOffset > 0 {
-			f.confirmComp.scrollOffset--
-		} else if deltaY > 0 {
-			f.confirmComp.scrollOffset++
+	if f.isConfirmStep() {
+		if f.confirmComp != nil {
+			f.confirmComp.HandleWheel(deltaX, deltaY)
 		}
 		return
 	}
@@ -269,30 +263,28 @@ func (f *QuestionForm) HandleWheel(deltaX, deltaY float64) {
 	}
 }
 
-// switchTab moves focus to the given tab index, wrapping around.
-// Snapshots the current question's response before leaving.
+// switchTab moves focus to the given step, wrapping around, and
+// snapshots the answer of the question it leaves.
 func (f *QuestionForm) switchTab(idx int) {
-	totalTabs := len(f.labels)
-	if totalTabs == 0 {
+	total := len(f.labels)
+	if total == 0 {
 		return
 	}
-	// Snapshot and unfocus current.
-	if !f.isConfirmTab() && f.activeIdx < f.numQuestions {
-		resp := f.questions[f.activeIdx].Response()
-		f.answers[f.activeIdx] = &resp
+	if !f.isConfirmStep() && f.activeIdx < f.numQuestions {
+		f.storeAnswer(f.activeIdx)
 		f.questions[f.activeIdx].SetFocused(false)
-	} else if f.isConfirmTab() {
+	} else if f.isConfirmStep() {
 		f.confirmComp.SetFocused(false)
 	}
-	// Wrap.
+
 	if idx < 0 {
-		idx = totalTabs - 1
-	} else if idx >= totalTabs {
+		idx = total - 1
+	} else if idx >= total {
 		idx = 0
 	}
 	f.activeIdx = idx
-	// Focus new.
-	if f.isConfirmTab() {
+
+	if f.isConfirmStep() {
 		f.syncConfirmAnswers()
 		f.confirmComp.SetFocused(f.focused)
 	} else if f.activeIdx < f.numQuestions {
@@ -300,8 +292,8 @@ func (f *QuestionForm) switchTab(idx int) {
 	}
 }
 
-// syncConfirmAnswers pushes the latest answers to the confirm
-// component so its summary stays current.
+// syncConfirmAnswers pushes the latest answers to the review step so
+// its summary stays current.
 func (f *QuestionForm) syncConfirmAnswers() {
 	if f.confirmComp != nil {
 		f.confirmComp.UpdateAnswers(f.answers)
@@ -315,118 +307,77 @@ func (f *QuestionForm) submit() {
 		if ans != nil {
 			responses[i] = *ans
 		} else {
-			responses[i] = question.Answer{
-				QuestionID: f.requestIDs[i],
-			}
+			responses[i] = question.Answer{QuestionID: f.requestIDs[i]}
 		}
 	}
 	f.outcome = &QuestionOutcome{Responses: responses}
 }
 
-// cancel records that the user dismissed the question batch without
-// answering.
+// cancel records that the user dismissed the batch without answering.
 func (f *QuestionForm) cancel() {
 	f.outcome = &QuestionOutcome{Cancelled: true}
 }
 
 // ShortHelp returns key bindings for the status bar.
 func (f *QuestionForm) ShortHelp() []key.Binding {
-	if f.isConfirmTab() {
+	if f.isConfirmStep() {
 		return f.confirmComp.ShortHelp()
 	}
-	bindings := []key.Binding{f.keyPrevTab, f.keyNextTab}
+	var bindings []key.Binding
+	if len(f.labels) > 1 {
+		bindings = append(bindings, f.keyPrevTab, f.keyNextTab)
+	}
 	if f.activeIdx < f.numQuestions {
 		bindings = append(bindings, f.questions[f.activeIdx].ShortHelp()...)
 	}
 	return bindings
 }
 
-// Height returns the total height using the max tab height so
-// switching tabs doesn't cause layout jumps.
-func (f *QuestionForm) Height(width int) int {
-	h := 0
-	if f.showTabs {
-		h = 4 // bordered tab row (top + label + bottom) + blank line
+// stepRows is the height of the step line and the blank under it.
+func (f *QuestionForm) stepRows() int {
+	if len(f.labels) <= 1 {
+		return 0
 	}
-	maxQ := 0
+	return 2
+}
+
+// Height returns the total height using the tallest step, so moving
+// between steps does not resize the editor.
+func (f *QuestionForm) Height(width int) int {
+	h := f.stepRows()
+	inner := min(width, questionMaxWidth)
+	tallest := 0
 	for _, q := range f.questions {
-		if qh := q.Height(width); qh > maxQ {
-			maxQ = qh
-		}
+		tallest = max(tallest, q.Height(inner))
 	}
 	if f.confirmComp != nil {
-		if ch := f.confirmComp.Height(width); ch > maxQ {
-			maxQ = ch
-		}
+		tallest = max(tallest, f.confirmComp.Height(inner))
 	}
-	h += maxQ
-	return h
+	return h + tallest
 }
 
-// CollapsedHeight returns the height of the collapsed summary
-// line shown when the editor area is not focused.
+// CollapsedHeight returns the height of the collapsed summary line
+// shown when the editor area is not focused.
 func (f *QuestionForm) CollapsedHeight() int { return 1 }
 
-// DrawCollapsed renders a compact one-line summary of the form
-// when the user has tabbed away to the chat. For multi-question
-// batches it shows the active question text and answered count;
-// for single questions it shows just the question text.
+// DrawCollapsed renders a one-line summary of the form when the user
+// has tabbed away to the chat.
 func (f *QuestionForm) DrawCollapsed(scr uv.Screen, area uv.Rectangle) {
-	icon := f.Styles.Editor.PromptQuestionIconBlurred.Render()
-	iconWidth := lipgloss.Width(icon)
-	textStyle := f.Styles.Messages.AssistantInfoModel
-	countStyle := f.Styles.Messages.AssistantInfoProvider
-	lineStyle := f.Styles.Section.Line
-
-	var plainText string
-	var confirmRendered string
-	if f.numQuestions > 1 {
-		answered := 0
-		for i := 0; i < f.numQuestions; i++ {
-			if f.isAnswered(i) {
-				answered++
-			}
-		}
-		if f.isConfirmTab() && f.confirmComp != nil {
-			plainText = f.confirmComp.Title
-			confirmRendered = f.Styles.Editor.QuestionUnselected.Render(f.confirmComp.Title)
-		} else if f.activeIdx < len(f.questions) {
-			plainText = f.getQuestionText(f.activeIdx)
-		}
-		count := fmt.Sprintf("(%d/%d answered)", answered, f.numQuestions)
-		plainLabel := plainText + " " + count
-		textWidth := iconWidth + 1 + lipgloss.Width(plainLabel)
-		remaining := area.Dx() - textWidth - 1
-
-		var rendered string
-		if confirmRendered != "" {
-			rendered = fmt.Sprintf("%s%s %s", icon, confirmRendered, countStyle.Render(count))
-		} else {
-			rendered = fmt.Sprintf("%s%s %s", icon, textStyle.Render(plainText), countStyle.Render(count))
-		}
-		if remaining > 0 {
-			rendered = rendered + " " + lineStyle.Render(strings.Repeat(" ", remaining))
-		}
-		drawStyledText(scr, area, rendered)
-	} else if f.numQuestions == 1 {
-		plainText = f.getQuestionText(0)
-		textWidth := iconWidth + 1 + lipgloss.Width(plainText)
-		remaining := area.Dx() - textWidth - 1
-		rendered := fmt.Sprintf("%s%s", icon, textStyle.Render(plainText))
-		if remaining > 0 {
-			rendered = rendered + " " + lineStyle.Render(strings.Repeat(" ", remaining))
-		}
-		drawStyledText(scr, area, rendered)
+	icon := f.Styles.Editor.PromptQuestionIconBlurred.Render("?")
+	text := f.getQuestionText(f.activeIdx)
+	if f.isConfirmStep() {
+		text = "Review"
 	}
+	count := fmt.Sprintf("%d/%d answered", f.answeredCount(), f.numQuestions)
+	line := icon + " " + f.Styles.Editor.QuestionTitle.Render(text) + " " + f.Styles.Editor.QuestionNote.Render(count)
+
+	uv.NewStyledString(line).Draw(scr, image.Rect(area.Min.X, area.Min.Y, area.Max.X, area.Min.Y+1))
 }
 
-// getQuestionText returns the question text for the given index.
+// getQuestionText returns the question text for the given step.
 func (f *QuestionForm) getQuestionText(idx int) string {
-	type hasRequest interface {
-		GetRequest() question.Question
-	}
 	if idx < len(f.questions) {
-		if hr, ok := f.questions[idx].(hasRequest); ok {
+		if hr, ok := f.questions[idx].(interface{ GetRequest() question.Question }); ok {
 			return hr.GetRequest().Text
 		}
 	}
@@ -436,243 +387,18 @@ func (f *QuestionForm) getQuestionText(idx int) string {
 	return ""
 }
 
-// Draw renders the tab bar and the active tab content. When
-// showTabs is false (single question), renders content directly
-// without tab chrome.
+// Draw renders the step line, then the active step's body.
 func (f *QuestionForm) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	contentY := area.Min.Y
-
-	if f.showTabs {
-		const tabPadX = 1
-		tabHeight := 3
-
-		// Compute display labels.
-		labels := make([]string, len(f.labels))
-		copy(labels, f.labels)
-
-		// Truncate if tabs exceed width. Distribute the available
-		// space fairly: short labels keep their natural width and
-		// the deficit is shared proportionally among longer ones,
-		// with remainder cells distributed left-to-right so the
-		// layout resizes smoothly pixel-by-pixel.
-		tabWidths := make([]int, len(labels))
-		naturalWidths := make([]int, len(labels))
-		totalWidth := 0
-		for i, l := range labels {
-			w := ansi.StringWidth(l) + tabPadX*2 + 2
-			tabWidths[i] = w
-			naturalWidths[i] = w
-			totalWidth += w
-		}
-		avail := area.Dx()
-		if totalWidth > avail && len(labels) > 0 {
-			const minLabelW = 1
-			minTabW := minLabelW + tabPadX*2 + 2
-			n := len(labels)
-
-			// Check if there's enough room to show all tabs with
-			// at least a useful label. If each tab can't fit at
-			// least 5 cells of label, switch to single-tab mode
-			// with a "N of M" counter.
-			usefulMinTabW := 5 + tabPadX*2 + 2
-			if avail/n < usefulMinTabW {
-				// Single-tab mode: show only the active tab
-				// label plus a counter.
-				counter := fmt.Sprintf("%d/%d", f.activeIdx+1, n)
-				activeLabel := labels[f.activeIdx]
-				combined := activeLabel + " · " + counter
-				maxLabel := max(avail-tabPadX*2-2, 3)
-				if ansi.StringWidth(combined) > maxLabel {
-					// Truncate the label part to fit.
-					counterPart := " · " + counter
-					labelBudget := max(maxLabel-ansi.StringWidth(counterPart), 1)
-					combined = ansi.Truncate(activeLabel, labelBudget, "…") + counterPart
-				}
-				for i := range labels {
-					if i == f.activeIdx {
-						labels[i] = combined
-					} else {
-						labels[i] = ""
-					}
-				}
-				// Recalculate widths for single visible tab.
-				totalWidth = 0
-				for i := range labels {
-					if labels[i] == "" {
-						tabWidths[i] = 0
-					} else {
-						w := ansi.StringWidth(labels[i]) + tabPadX*2 + 2
-						tabWidths[i] = w
-						totalWidth += w
-					}
-				}
-			} else {
-				// Normal truncation: distribute space fairly.
-				capped := make([]bool, n)
-				for {
-					freeCount := 0
-					freeTotal := 0
-					for i := range n {
-						if capped[i] {
-							continue
-						}
-						freeCount++
-						freeTotal += naturalWidths[i]
-					}
-					if freeCount == 0 {
-						break
-					}
-					budget := avail
-					for i := range n {
-						if capped[i] {
-							budget -= tabWidths[i]
-						}
-					}
-					share := budget / freeCount
-					changed := false
-					for i := range n {
-						if !capped[i] && naturalWidths[i] <= share {
-							capped[i] = true
-							tabWidths[i] = naturalWidths[i]
-							changed = true
-						}
-					}
-					if !changed {
-						for i := range n {
-							if !capped[i] {
-								tabWidths[i] = max(share, minTabW)
-							}
-						}
-						remainder := budget - share*freeCount
-						for i := range n {
-							if remainder <= 0 {
-								break
-							}
-							if !capped[i] && tabWidths[i] < naturalWidths[i] {
-								tabWidths[i]++
-								remainder--
-							}
-						}
-						break
-					}
-				}
-
-				// Apply truncation based on final widths.
-				for i, l := range labels {
-					labelAvail := max(tabWidths[i]-tabPadX*2-2, minLabelW)
-					if ansi.StringWidth(l) > labelAvail {
-						labels[i] = ansi.Truncate(l, labelAvail, "…")
-					}
-				}
-			}
-		}
-
-		// Build tab layers for click hit detection.
-		var layers []*lipgloss.Layer
-		x := area.Min.X
-
-		// Determine hovered tab via simple bounds check.
-		hoveredTab := -1
-		if f.hoverY >= area.Min.Y && f.hoverY < area.Min.Y+tabHeight {
-			tx := area.Min.X
-			for i := range labels {
-				tw := tabWidths[i]
-				if f.hoverX >= tx && f.hoverX < tx+tw {
-					hoveredTab = i
-					break
-				}
-				tx += tw
-			}
-		}
-
-		firstVisible := -1
-		for i := range labels {
-			if tabWidths[i] > 0 {
-				firstVisible = i
-				break
-			}
-		}
-
-		for i, label := range labels {
-			// Skip hidden tabs (single-tab mode).
-			if tabWidths[i] == 0 {
-				continue
-			}
-			isActive := i == f.activeIdx
-			isHovered := i == hoveredTab && !isActive
-			labelWidth := ansi.StringWidth(label)
-			tabWidth := tabWidths[i]
-
-			tabArea := image.Rect(x, area.Min.Y, x+tabWidth, area.Min.Y+tabHeight)
-
-			border := f.Styles.Tab.InactiveBorder
-			textStyle := f.Styles.Tab.InactiveStyle
-			if !f.focused {
-				border = f.Styles.Tab.InactiveBorderBlurred
-			}
-			if isActive {
-				border = f.Styles.Tab.ActiveBorder
-				textStyle = f.Styles.Tab.ActiveStyle
-				if !f.focused {
-					border = f.Styles.Tab.ActiveBorderBlurred
-				}
-			} else if i < f.numQuestions && f.isAnswered(i) {
-				textStyle = f.Styles.Tab.ActiveStyle
-			}
-			if isHovered {
-				hovered := textStyle
-				hovered.Attrs |= uv.AttrBold
-				textStyle = hovered
-			}
-
-			if i == firstVisible {
-				if isActive {
-					border.BottomLeft = uv.Side{Content: "┘", Style: border.BottomLeft.Style}
-				} else {
-					border.BottomLeft = uv.Side{Content: "┴", Style: border.BottomLeft.Style}
-				}
-			}
-
-			border.Draw(scr, tabArea)
-
-			innerWidth := tabWidth - 2
-			xOff := (innerWidth - labelWidth) / 2
-			innerArea := image.Rect(
-				tabArea.Min.X+1+xOff, tabArea.Min.Y+1,
-				tabArea.Max.X-1, tabArea.Max.Y-1,
-			)
-			uv.NewStyledString(textStyle.Styled(label)).Draw(scr, innerArea)
-
-			// Create an invisible hit layer for this tab.
-			hitStr := strings.Repeat(strings.Repeat(" ", tabWidth)+"\n", tabHeight-1) + strings.Repeat(" ", tabWidth)
-			layers = append(layers, lipgloss.NewLayer(hitStr).X(x).Y(area.Min.Y).ID(fmt.Sprintf("tab_%d", i)))
-
-			x += tabWidth
-		}
-
-		f.compositor = lipgloss.NewCompositor(layers...)
-
-		lineY := area.Min.Y + tabHeight - 1
-		lineSide := f.Styles.Tab.InactiveBorder.Bottom
-		if !f.focused {
-			lineSide = f.Styles.Tab.InactiveBorderBlurred.Bottom
-		}
-		for lx := x; lx < area.Max.X; lx++ {
-			c := uv.NewCell(scr.WidthMethod(), lineSide.Content)
-			if c != nil {
-				c.Style = lineSide.Style
-			}
-			scr.SetCell(lx, lineY, c)
-		}
-
-		contentY = area.Min.Y + tabHeight + 1
-	} else {
-		f.compositor = nil
+	f.stepRect = image.Rectangle{}
+	if f.stepRows() > 0 {
+		f.stepRect = image.Rect(area.Min.X, area.Min.Y, area.Max.X, area.Min.Y+1)
+		f.drawSteps(scr, area)
+		contentY += f.stepRows()
 	}
 
 	contentArea := image.Rect(area.Min.X, contentY, area.Max.X, area.Max.Y)
-
-	if f.isConfirmTab() {
+	if f.isConfirmStep() {
 		return f.confirmComp.Draw(scr, contentArea)
 	}
 	if f.activeIdx < f.numQuestions {
@@ -685,94 +411,138 @@ func (f *QuestionForm) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	return nil
 }
 
-// HeightChanged reports whether any component's height changed.
+// drawSteps renders the questions' names on one line, the active one
+// lit and the answered ones plain. When the names do not fit, the
+// active one is shown with its position instead.
+func (f *QuestionForm) drawSteps(scr uv.Screen, area uv.Rectangle) {
+	f.stepHits = nil
+	width := min(area.Dx(), questionMaxWidth)
+	const gap = "   "
+
+	labels := f.labels
+	natural := 0
+	for i, label := range labels {
+		if i > 0 {
+			natural += ansi.StringWidth(gap)
+		}
+		natural += ansi.StringWidth(label)
+	}
+
+	compact := natural > width
+	if compact {
+		counter := fmt.Sprintf("· %d/%d", f.activeIdx+1, len(labels))
+		budget := width - ansi.StringWidth(counter) - 1
+		labels = []string{ansi.Truncate(f.labels[f.activeIdx], max(budget, 1), "…") + " " + counter}
+	}
+
+	var line strings.Builder
+	x := 0
+	for i, label := range labels {
+		idx := i
+		if compact {
+			idx = f.activeIdx
+		}
+		if i > 0 {
+			line.WriteString(gap)
+			x += ansi.StringWidth(gap)
+		}
+		style := f.Styles.Editor.QuestionNote
+		switch {
+		case idx == f.activeIdx:
+			style = f.Styles.Editor.QuestionTitle
+		case f.isAnswered(idx):
+			style = f.Styles.Editor.QuestionUnselected
+		}
+		labelWidth := ansi.StringWidth(label)
+		if f.hoverY == area.Min.Y && f.hoverX >= area.Min.X+x && f.hoverX < area.Min.X+x+labelWidth && idx != f.activeIdx {
+			style = style.Underline(true)
+		}
+		line.WriteString(style.Render(label))
+		f.stepHits = append(f.stepHits, stepHit{idx: idx, minX: area.Min.X + x, maxX: area.Min.X + x + labelWidth})
+		x += labelWidth
+	}
+
+	uv.NewStyledString(line.String()).Draw(scr, image.Rect(area.Min.X, area.Min.Y, area.Min.X+width, area.Min.Y+1))
+}
+
+// HeightChanged reports whether any step's height changed.
 func (f *QuestionForm) HeightChanged() bool {
 	for _, q := range f.questions {
 		if q.HeightChanged() {
 			return true
 		}
 	}
-	if f.confirmComp != nil && f.confirmComp.HeightChanged() {
-		return true
-	}
-	return false
+	return f.confirmComp != nil && f.confirmComp.HeightChanged()
 }
 
-// SetFocused updates focus state for the active tab.
+// SetFocused updates focus state for the active step.
 func (f *QuestionForm) SetFocused(focused bool) {
 	f.focused = focused
-	if f.isConfirmTab() {
+	if f.isConfirmStep() {
 		f.confirmComp.SetFocused(focused)
 	} else if f.activeIdx < f.numQuestions {
 		f.questions[f.activeIdx].SetFocused(focused)
 	}
 }
 
-// SetHover implements MouseClickableEditor. Stores the hover
-// position and propagates it to the active component.
+// SetHover stores the hover position for the step line and the active
+// question.
 func (f *QuestionForm) SetHover(x, y int) {
-	f.hoverX = x
-	f.hoverY = y
-	if f.isConfirmTab() && f.confirmComp != nil {
+	f.hoverX, f.hoverY = x, y
+	if f.isConfirmStep() {
 		f.confirmComp.SetHover(x, y)
 	} else if f.activeIdx < len(f.questions) {
 		f.questions[f.activeIdx].SetHover(x, y)
 	}
 }
 
-// HandlePaste implements PasteableEditor. Forwards paste events
-// to the active question component if it supports pasting.
+// HandlePaste forwards paste events to the active question.
 func (f *QuestionForm) HandlePaste(msg tea.PasteMsg) tea.Cmd {
-	if f.isConfirmTab() {
+	if f.isConfirmStep() || f.activeIdx >= f.numQuestions {
 		return nil
 	}
-	if f.activeIdx < f.numQuestions {
-		if p, ok := f.questions[f.activeIdx].(PasteableEditor); ok {
-			return p.HandlePaste(msg)
-		}
+	if p, ok := f.questions[f.activeIdx].(PasteableEditor); ok {
+		return p.HandlePaste(msg)
 	}
 	return nil
 }
 
-// HandleMouseClick implements MouseClickableEditor. It checks if
-// the click landed on a tab and switches to it, or delegates to
-// the active component for content-area clicks.
+// HandleMouseClick switches to a clicked step, or hands the click to
+// the active question.
 func (f *QuestionForm) HandleMouseClick(x, y int) (bool, bool) {
-	// Check tabs first.
-	if f.showTabs && f.compositor != nil {
-		hit := f.compositor.Hit(x, y)
-		if !hit.Empty() {
-			var idx int
-			if _, err := fmt.Sscanf(hit.ID(), "tab_%d", &idx); err == nil {
-				if idx >= 0 && idx < len(f.labels) && idx != f.activeIdx {
-					f.switchTab(idx)
+	if f.stepRows() > 0 && y == f.stepRect.Min.Y {
+		for _, hit := range f.stepHits {
+			if x >= hit.minX && x < hit.maxX {
+				if hit.idx != f.activeIdx {
+					f.switchTab(hit.idx)
 				}
 				return false, true
 			}
 		}
+		return false, false
 	}
 
-	// Delegate to active component.
-	if f.isConfirmTab() && f.confirmComp != nil {
+	if f.isConfirmStep() && f.confirmComp != nil {
 		return f.confirmComp.HandleMouseClick(x, y)
 	}
-	if f.activeIdx < len(f.questions) {
-		done, handled := f.questions[f.activeIdx].HandleMouseClick(x, y)
-		if handled {
-			resp := f.questions[f.activeIdx].Response()
-			f.answers[f.activeIdx] = &resp
-			f.syncConfirmAnswers()
-			if done {
-				if f.activeIdx < len(f.labels)-1 {
-					f.switchTab(f.activeIdx + 1)
-					return false, true
-				} else if !f.hasConfirm {
-					f.submit()
-					return true, true
-				}
-			}
-			return false, true
-		}
+	if f.activeIdx >= len(f.questions) {
+		return false, false
 	}
-	return false, false
+	done, handled := f.questions[f.activeIdx].HandleMouseClick(x, y)
+	if !handled {
+		return false, false
+	}
+	f.storeAnswer(f.activeIdx)
+	if !done {
+		return false, true
+	}
+	if f.activeIdx < len(f.labels)-1 {
+		f.switchTab(f.activeIdx + 1)
+		return false, true
+	}
+	if !f.hasConfirm {
+		f.submit()
+		return true, true
+	}
+	return false, true
 }

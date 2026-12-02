@@ -181,31 +181,18 @@ func TestMultiChoiceToggleAdoptsHover(t *testing.T) {
 	require.False(t, d.mouseActive, "toggling must exit hover mode")
 }
 
-// placeholderItem is a choiceItemRenderer stub for buildLines tests
-// where only layout (not label content) matters.
-func placeholderItem(int, question.Choice, bool, int) string { return "x" }
-
-// fillInRowText builds the choice list and returns the first fill-in
-// row's rendered text.
-func fillInRowText(t *testing.T, d *SingleChoice, prefix string) string {
+// fillInRowText builds the question and returns the fill-in's
+// rendered text.
+func fillInRowText(t *testing.T, d *SingleChoice) string {
 	t.Helper()
-	lines := d.buildLines(40, prefix, placeholderItem)
-	require.GreaterOrEqual(t, d.fillInTop, 0)
-	require.Less(t, d.fillInTop, len(lines))
-	return lines[d.fillInTop].text
-}
-
-// TestFillInPrefixIsThreadedThrough verifies the prompt string a
-// component supplies actually reaches the fill-in row. Previously
-// buildLines ignored it and recomputed its own, so single-select's
-// pink prompt never rendered.
-func TestFillInPrefixIsThreadedThrough(t *testing.T) {
-	t.Parallel()
-
-	d := newTestSingleChoice(t)
-	d.cursorIdx = len(d.Request.Choices) // on the fill-in
-	got := fillInRowText(t, d, "MARKER> ")
-	require.Contains(t, got, "MARKER>", "buildLines must use the supplied fill-in prompt")
+	rows, _ := d.body(40)
+	for _, row := range rows {
+		if row.item == len(d.Request.Choices) {
+			return row.text
+		}
+	}
+	t.Fatal("the fill-in has no row")
+	return ""
 }
 
 // TestFillInBarFollowsSelection verifies the fill-in gutter bar
@@ -222,7 +209,7 @@ func TestFillInBarFollowsSelection(t *testing.T) {
 		d := newTestSingleChoice(t)
 		d.cursorIdx = fillInIdx
 		d.mouseActive = false
-		require.Contains(t, fillInRowText(t, d, "> "), bar)
+		require.Contains(t, fillInRowText(t, d), bar)
 	})
 
 	t.Run("dark when it holds text but is not selected", func(t *testing.T) {
@@ -231,7 +218,7 @@ func TestFillInBarFollowsSelection(t *testing.T) {
 		d.fillIn.SetValue("custom answer")
 		d.cursorIdx = 0 // a choice, not the fill-in
 		d.mouseActive = false
-		require.NotContains(t, fillInRowText(t, d, "> "), bar,
+		require.NotContains(t, fillInRowText(t, d), bar,
 			"the bar should not stay lit just because the fill-in has text")
 	})
 
@@ -241,7 +228,7 @@ func TestFillInBarFollowsSelection(t *testing.T) {
 		d.cursorIdx = fillInIdx
 		d.mouseActive = true
 		d.hoveredChoice = 0 // mouse over the first choice
-		require.NotContains(t, fillInRowText(t, d, "> "), bar,
+		require.NotContains(t, fillInRowText(t, d), bar,
 			"in hover mode the bar belongs to the hovered choice")
 	})
 }

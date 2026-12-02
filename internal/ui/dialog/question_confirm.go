@@ -2,55 +2,63 @@ package dialog
 
 import (
 	"fmt"
-	"image"
 	"strings"
 
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/stubbedev/harness/internal/question"
-	"github.com/stubbedev/harness/internal/ui/common"
 	"github.com/stubbedev/harness/internal/ui/keys"
 	"github.com/stubbedev/harness/internal/ui/styles"
 )
 
-// ConfirmComponent is the confirmation tab shown at the end of a
-// multi-question batch. It displays an answer summary and lets the
-// user confirm or go back to editing. Implements questionResponder
-// so QuestionForm treats it like any other tab.
+// ConfirmComponent is the review step of a multi-question batch: it
+// lists every answer, flags the ones still missing, and submits or
+// goes back to the questions.
 type ConfirmComponent struct {
-	Styles           *styles.Styles
-	Title            string
-	Description      string
+	Styles      *styles.Styles
+	Title       string
+	Description string
+
 	QuestionLabels   []string
 	QuestionRequests []question.Question
 	Answers          []*question.Answer
-	confirmYes       bool
 
-	keyLeft  key.Binding
-	keyRight key.Binding
-	keyYes   key.Binding
-	keyNo    key.Binding
-	keyEnter key.Binding
-	keyClose key.Binding
-	keyUp    key.Binding
-	keyDown  key.Binding
+	confirmYes bool
+	focused    bool
+	viewport   questionViewport
+	hovered    int
 
-	focused      bool
-	lastWidth    int
-	scrollOffset int
-	compositor   *lipgloss.Compositor
-	hoverX       int
-	hoverY       int
+	keyLeftRight key.Binding
+	keyYes       key.Binding
+	keyNo        key.Binding
+	keyEnter     key.Binding
+	keyClose     key.Binding
+	keyUp        key.Binding
+	keyDown      key.Binding
 
-	// OnConfirm is called when the user confirms.
+	// OnConfirm is called when the user submits.
 	OnConfirm func()
-	// OnReject is called when the user says "not yet".
+	// OnReject is called when the user goes back to the questions.
 	OnReject func()
 }
 
-// NewConfirmComponent creates a new confirmation component.
+// submitOption is one of the review step's two actions, in the order
+// they render.
+type submitOption struct {
+	marker string
+	label  string
+	submit bool
+}
+
+var submitOptions = []submitOption{
+	{marker: "⏎", label: "Submit", submit: true},
+	{marker: "←", label: "Back"},
+}
+
+// NewConfirmComponent creates a review step for a batch.
 func NewConfirmComponent(sty *styles.Styles, title, description string, labels []string, requests []question.Question, answers []*question.Answer) *ConfirmComponent {
 	q := dialogKeys().Question
 	if title == "" || title == "Confirm" {
@@ -64,8 +72,8 @@ func NewConfirmComponent(sty *styles.Styles, title, description string, labels [
 		QuestionRequests: requests,
 		Answers:          answers,
 		confirmYes:       true,
-		keyLeft:          q.Left,
-		keyRight:         q.Right,
+		hovered:          -1,
+		keyLeftRight:     keys.Merge("switch", q.Left, q.Right),
 		keyYes:           q.Yes,
 		keyNo:            q.No,
 		keyEnter:         q.Confirm,
@@ -75,20 +83,17 @@ func NewConfirmComponent(sty *styles.Styles, title, description string, labels [
 	}
 }
 
-// HandleKey processes input on the confirm tab. Returns true when
-// the user has confirmed submission. Tab/shift+tab are NOT handled
-// here; QuestionForm intercepts them for tab navigation.
+// HandleKey processes input on the review step. It returns true when
+// the user submitted; tab and shift+tab are the form's, not ours.
 func (c *ConfirmComponent) HandleKey(msg tea.KeyPressMsg) (bool, tea.Cmd) {
 	switch {
 	case key.Matches(msg, c.keyUp):
-		if c.scrollOffset > 0 {
-			c.scrollOffset--
-		}
+		c.viewport.offset--
 		return false, nil
 	case key.Matches(msg, c.keyDown):
-		c.scrollOffset++
+		c.viewport.offset++
 		return false, nil
-	case key.Matches(msg, c.keyLeft), key.Matches(msg, c.keyRight):
+	case key.Matches(msg, c.keyLeftRight):
 		c.confirmYes = !c.confirmYes
 		return false, nil
 	case key.Matches(msg, c.keyYes):
@@ -97,6 +102,9 @@ func (c *ConfirmComponent) HandleKey(msg tea.KeyPressMsg) (bool, tea.Cmd) {
 	case key.Matches(msg, c.keyNo):
 		c.confirmYes = false
 		return false, nil
+	case key.Matches(msg, c.keyClose):
+		c.reject()
+		return false, nil
 	case key.Matches(msg, c.keyEnter):
 		if c.confirmYes {
 			if c.OnConfirm != nil {
@@ -104,195 +112,159 @@ func (c *ConfirmComponent) HandleKey(msg tea.KeyPressMsg) (bool, tea.Cmd) {
 			}
 			return true, nil
 		}
-		if c.OnReject != nil {
-			c.OnReject()
-		}
-		return false, nil
-	case key.Matches(msg, c.keyClose):
-		if c.OnReject != nil {
-			c.OnReject()
-		}
+		c.reject()
 		return false, nil
 	}
 	return false, nil
 }
 
-// Response returns an empty response. The confirm tab doesn't
-// produce a question answer; it controls form submission.
+// reject asks the form to go back to the first unanswered question.
+func (c *ConfirmComponent) reject() {
+	if c.OnReject != nil {
+		c.OnReject()
+	}
+}
+
+// Response returns an empty answer: the review step submits the batch
+// rather than answering a question of its own.
 func (c *ConfirmComponent) Response() question.Answer {
 	return question.Answer{}
 }
 
 // ShortHelp returns key bindings for the status bar.
 func (c *ConfirmComponent) ShortHelp() []key.Binding {
-	return []key.Binding{c.keyUp, c.keyLeft, c.keyYes, c.keyNo, c.keyEnter, c.keyClose}
+	return []key.Binding{c.keyUp, c.keyLeftRight, c.keyEnter, c.keyClose}
 }
 
-// unansweredCount returns how many questions have no meaningful answer.
+// unansweredCount returns how many questions have no meaningful
+// answer.
 func (c *ConfirmComponent) unansweredCount() int {
 	n := 0
 	for _, ans := range c.Answers {
-		if ans == nil || (len(ans.SelectedIDs) == 0 && ans.FillInText == "" && ans.Yes == nil) {
+		if !answerPresent(ans) {
 			n++
 		}
 	}
 	return n
 }
 
-// Height returns the visual height of the confirm content.
-func (c *ConfirmComponent) Height(width int) int {
-	w := width
-	if w <= 0 {
-		w = c.lastWidth
-	}
-	if w <= 0 {
-		w = choiceListMaxWidth
-	}
-	h := len(questionHeaderLines(c.Styles, c.focused, c.Title, c.Description, w))
-	h += len(c.QuestionLabels) // one bullet per question
-	h++                        // blank
-	if c.unansweredCount() > 0 {
-		h++ // warning line
-		h++ // blank after warning
-	}
-	h++ // buttons
-	h++ // bottom margin
-	return h
+// answerPresent reports whether an answer holds anything the user
+// chose or typed.
+func answerPresent(ans *question.Answer) bool {
+	return ans != nil && (len(ans.SelectedIDs) > 0 || ans.FillInText != "" || ans.Yes != nil)
 }
 
-// Draw renders the confirmation content with scroll support.
-func (c *ConfirmComponent) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
-	c.lastWidth = area.Dx()
-	viewport := area.Dy()
-
-	// Build all content lines into a virtual buffer.
-	type line struct {
-		text    string
-		buttons bool // true for the button row
+// Height returns the number of rows the review occupies at width.
+func (c *ConfirmComponent) Height(width int) int {
+	if width <= 0 {
+		return 0
 	}
-	var lines []line
+	return questionHeightAt(c.body, width)
+}
 
-	// Title and description, shared header layout.
-	for _, l := range questionHeaderLines(c.Styles, c.focused, c.Title, c.Description, area.Dx()) {
-		lines = append(lines, line{text: l})
+// body builds the review rows.
+func (c *ConfirmComponent) body(width int) ([]questionRow, *tea.Cursor) {
+	l := newQuestionLines(c.Styles, width)
+	l.header(c.Title, c.Description, c.focused)
+
+	labelWidth := 0
+	for _, label := range c.QuestionLabels {
+		labelWidth = max(labelWidth, lipgloss.Width(label))
 	}
+	// The answer column starts after the widest label, within a share
+	// of the body that leaves the answers room to be read.
+	answerWidth := l.contentWidth(questionTextColumn)
+	labelWidth = min(labelWidth, answerWidth*2/5)
+	answerColumn := questionTextColumn + labelWidth + 2
 
-	// Answer summary bullets.
-	bulletStyle := c.Styles.Editor.QuestionUnselected
 	for i, label := range c.QuestionLabels {
-		summary := c.answerSummary(i)
-		bullet := bulletStyle.Render("• " + label + ": " + summary)
-		lines = append(lines, line{text: bullet})
+		label = truncateCell(label, labelWidth)
+		answer, answered := c.answerSummary(i)
+		answerStyle := c.Styles.Editor.QuestionUnselected
+		if !answered {
+			answerStyle = c.Styles.Editor.QuestionWarn
+		}
+		gutter := strings.Repeat(" ", questionTextColumn)
+		pad := strings.Repeat(" ", labelWidth-lipgloss.Width(label))
+		l.add(gutter+c.Styles.Editor.QuestionBody.Render(label)+pad+"  "+
+			answerStyle.Render(truncateCell(answer, max(l.width-answerColumn, 1))), -1)
 	}
-	lines = append(lines, line{}) // blank
+	l.blank()
 
-	// Warning if some questions are unanswered.
 	if missed := c.unansweredCount(); missed > 0 {
-		warnStyle := c.Styles.Tool.WarnTag
-		msgStyle := c.Styles.Tool.WarnMessage
 		word := "question"
 		if missed > 1 {
 			word = "questions"
 		}
-		warn := warnStyle.Render("WARN") + " " + msgStyle.Render(fmt.Sprintf("%d %s unanswered", missed, word))
-		lines = append(lines, line{text: warn})
-		lines = append(lines, line{}) // blank
+		l.add(strings.Repeat(" ", questionTextColumn)+
+			c.Styles.Editor.QuestionWarn.Render(fmt.Sprintf("%d %s unanswered", missed, word)), -1)
+		l.blank()
 	}
 
-	// Buttons.
-	lines = append(lines, line{buttons: true})
-	lines = append(lines, line{}) // bottom margin, matches Height()
-
-	totalLines := len(lines)
-	confirmButtonOpts := []common.ButtonOpts{
-		{Text: "Yup!", Selected: c.confirmYes, Padding: 3, UnderlineIndex: 0},
-		{Text: "Not yet", Selected: !c.confirmYes, Padding: 3, UnderlineIndex: 0},
-	}
-	overflow := viewport > 0 && totalLines > viewport
-
-	// Clamp scroll offset.
-	c.scrollOffset = ClampScroll(c.scrollOffset, totalLines, viewport)
-
-	// Determine content width (shrink by 1 for scrollbar if overflowing).
-	contentWidth := area.Dx()
-	if overflow {
-		contentWidth--
-	}
-
-	// Blit visible window.
-	for screenRow := range viewport {
-		idx := c.scrollOffset + screenRow
-		if idx >= totalLines {
-			break
+	for i, opt := range submitOptions {
+		selected := opt.submit == c.confirmYes
+		labelStyle := c.Styles.Editor.QuestionUnselected
+		marker := c.Styles.Editor.QuestionNote.Render(opt.marker)
+		switch {
+		case selected:
+			labelStyle = c.Styles.Editor.QuestionSelected
+			marker = c.Styles.Editor.QuestionSelected.Render(opt.marker)
+		case i == c.hovered:
+			labelStyle = labelStyle.Bold(true)
 		}
-		ln := lines[idx]
-		y := area.Min.Y + screenRow
-		if ln.buttons {
-			// Build compositor for button hit detection.
-			c.compositor = common.ButtonHitCompositor(c.Styles, confirmButtonOpts, " ", area.Min.X, y)
-			hoveredBtn := common.HitButtonIndex(c.compositor, c.hoverX, c.hoverY)
-			confirmButtonOpts[0].Hovered = hoveredBtn == 0
-			confirmButtonOpts[1].Hovered = hoveredBtn == 1
-			buttons := common.ButtonGroup(c.Styles, confirmButtonOpts, " ")
-			drawStyledText(scr, image.Rect(area.Min.X, y, area.Min.X+contentWidth, y+1), buttons)
-		} else if ln.text != "" {
-			drawStyledText(scr, image.Rect(area.Min.X, y, area.Min.X+contentWidth, y+1), ln.text)
-		}
+		l.item(i, marker, labelStyle, opt.label, "", selected)
 	}
-
-	// Scrollbar.
-	if overflow {
-		sb := common.Scrollbar(c.Styles, viewport, totalLines, viewport, c.scrollOffset)
-		if sb != "" {
-			x := area.Max.X - 1
-			uv.NewStyledString(sb).Draw(scr, image.Rect(x, area.Min.Y, x+1, area.Min.Y+viewport))
-		}
-	}
-
-	return nil
+	return l.result(), nil
 }
 
-// HeightChanged always returns false.
+// HandleWheel scrolls the review.
+func (c *ConfirmComponent) HandleWheel(_, deltaY float64) {
+	if deltaY != 0 {
+		c.viewport.offset += int(deltaY)
+	}
+}
+
+// HeightChanged reports false: the height is a pure function of width.
 func (c *ConfirmComponent) HeightChanged() bool { return false }
 
 // SetFocused updates focus state.
 func (c *ConfirmComponent) SetFocused(focused bool) { c.focused = focused }
 
-// SetHover updates the hover position for button highlighting.
-func (c *ConfirmComponent) SetHover(x, y int) { c.hoverX = x; c.hoverY = y }
+// SetHover marks the action under the pointer.
+func (c *ConfirmComponent) SetHover(x, y int) { c.hovered = c.viewport.hit(x, y) }
 
-// HandleMouseClick checks if the click landed on a button and
-// triggers the corresponding action. Returns done=true for Yup!,
-// done=false for Not yet (goes back to editing).
+// HandleMouseClick runs the action that was clicked.
 func (c *ConfirmComponent) HandleMouseClick(x, y int) (bool, bool) {
-	switch common.HitButtonIndex(c.compositor, x, y) {
-	case 0: // Yup!
-		c.confirmYes = true
+	idx := c.viewport.hit(x, y)
+	if idx < 0 || idx >= len(submitOptions) {
+		return false, false
+	}
+	if submitOptions[idx].submit {
 		if c.OnConfirm != nil {
 			c.OnConfirm()
 		}
 		return true, true
-	case 1: // Not yet
-		c.confirmYes = false
-		if c.OnReject != nil {
-			c.OnReject()
-		}
-		return false, true
 	}
-	return false, false
+	c.reject()
+	return false, true
 }
 
-// UpdateAnswers replaces the answer slice. Called by QuestionForm
-// when tabbing away from a question so the summary stays current.
+// Draw renders the review step.
+func (c *ConfirmComponent) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
+	return c.viewport.draw(scr, area, c.body)
+}
+
+// UpdateAnswers replaces the answer slice. Called by the form when
+// tabbing away from a question so the summary stays current.
 func (c *ConfirmComponent) UpdateAnswers(answers []*question.Answer) {
 	c.Answers = answers
 }
 
-// answerSummary returns a human-readable summary of an answer.
-// Choice IDs are resolved to display labels when possible.
-func (c *ConfirmComponent) answerSummary(idx int) string {
-	if idx >= len(c.Answers) || c.Answers[idx] == nil {
-		return "(not answered)"
+// answerSummary returns the answer to question idx and whether it was
+// answered at all.
+func (c *ConfirmComponent) answerSummary(idx int) (string, bool) {
+	if idx >= len(c.Answers) || !answerPresent(c.Answers[idx]) {
+		return "not answered", false
 	}
 	resp := c.Answers[idx]
 	var parts []string
@@ -304,18 +276,15 @@ func (c *ConfirmComponent) answerSummary(idx int) string {
 		parts = append(parts, strings.Join(labels, ", "))
 	}
 	if resp.FillInText != "" {
-		parts = append(parts, resp.FillInText)
+		parts = append(parts, firstLine(resp.FillInText))
 	}
-	if len(parts) > 0 {
-		return strings.Join(parts, "; ")
-	}
-	if resp.Yes != nil {
+	if len(parts) == 0 && resp.Yes != nil {
 		if *resp.Yes {
-			return "Yes"
+			return "Yes", true
 		}
-		return "No"
+		return "No", true
 	}
-	return "(not answered)"
+	return strings.Join(parts, "; "), true
 }
 
 // choiceLabel resolves a choice ID to its display label.
@@ -328,4 +297,20 @@ func (c *ConfirmComponent) choiceLabel(qIdx int, choiceID string) string {
 		}
 	}
 	return choiceID
+}
+
+// firstLine returns the first non-empty line of text, for a summary
+// that has one row to say what was typed.
+func firstLine(text string) string {
+	for ln := range strings.SplitSeq(text, "\n") {
+		if ln = strings.TrimSpace(ln); ln != "" {
+			return ln
+		}
+	}
+	return ""
+}
+
+// truncateCell fits text to width cells, marking what it cut.
+func truncateCell(text string, width int) string {
+	return ansi.Truncate(text, width, "…")
 }
