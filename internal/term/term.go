@@ -251,15 +251,16 @@ func parentShell() string {
 // It fails rather than guessing when no shell can be identified; callers
 // that can avoid offering a terminal at all should check Shell first.
 func Start(cwd string, env ...string) (*Session, error) {
-	return StartShell(cwd, nil, env...)
+	shell, _ := Shell()
+	return StartShell(shell, cwd, nil, env...)
 }
 
-// StartShell is Start with arguments for the shell: the hook a caller
-// uses to have the shell configure itself as it starts (an rc file of
-// its own) instead of being typed at once it is up.
-func StartShell(cwd string, args []string, env ...string) (*Session, error) {
-	shell, ok := Shell()
-	if !ok {
+// StartShell is Start with the shell chosen by the caller and arguments
+// for it: the hook a caller uses to have the shell configure itself as
+// it starts (an rc file of its own) instead of being typed at once it is
+// up. An empty shell is one nobody could identify, and fails.
+func StartShell(shell, cwd string, args []string, env ...string) (*Session, error) {
+	if shell == "" {
 		return nil, errors.New("no shell could be identified for a terminal session")
 	}
 	rows, cols := DefaultSize()

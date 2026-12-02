@@ -27,6 +27,7 @@ func runOne(t *testing.T, shell, command string) string {
 	t.Helper()
 	r := newRunnerWithShell(t, shell)
 	require.Equal(t, ptyPromptRe, r.promptRe, "the startup hook installs the prompt marker")
+	requireSessionShell(t, r, shell)
 	res, err := r.Type(t.Context(), command, 10)
 	require.NoError(t, err)
 	require.NotNil(t, res.ExitCode)
@@ -58,7 +59,9 @@ func newZshRunnerWithRc(t *testing.T, rc string) *ptyRunner {
 	require.NoError(t, os.WriteFile(filepath.Join(home, ".zshrc"), []byte(rc), 0o644))
 	t.Setenv("HOME", home)
 	t.Setenv("ZDOTDIR", "")
-	return newRunnerWithShell(t, zsh)
+	r := newRunnerWithShell(t, zsh)
+	requireSessionShell(t, r, zsh)
+	return r
 }
 
 // precmdBackgroundsSubshellChild is the shape of atuin's precmd hook: a

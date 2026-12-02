@@ -487,6 +487,7 @@ type ptyRunner struct {
 	lastScreen string
 	// sentinel is this session's completion marker.
 	sentinel sentinel
+	shell    string
 	// dialect is the session protocol for the shell this session runs:
 	// it says how to run a command block held in a file (sendSourced).
 	dialect shellDialect
@@ -727,13 +728,14 @@ func shellOwner(agentID, sessionID string) string {
 // agentID running in sessionID, creating (and warm-starting) it on
 // first use. Every session of an owner is an independent terminal; a
 // new one opens in cwd - the directory Harness was spawned from, unless
-// the call asked otherwise. The ask service collects sudo passwords
+// the call asked otherwise - and runs shell, which a runner that already
+// exists keeps from its creation. The ask service collects sudo passwords
 // from the user; nil disables prompting. Runners are reused until they
 // idle out (ptyIdleTimeout) or are evicted at the cap - which is
 // therefore also the bound on concurrent terminals, waves included -
 // so shell state survives across calls without leaking one PTY per
 // session forever.
-func ptyRunnerFor(agentID, sessionID, sessionName, cwd string, ask question.Service) *ptyRunner {
+func ptyRunnerFor(agentID, sessionID, sessionName, cwd, shell string, ask question.Service) *ptyRunner {
 	key := runnerKey(shellOwner(agentID, sessionID), sessionName)
 
 	ptyRunnersMu.Lock()
@@ -762,7 +764,7 @@ func ptyRunnerFor(agentID, sessionID, sessionName, cwd string, ask question.Serv
 		}
 	}
 	r := &ptyRunner{
-		agentID: agentID, sessionID: sessionID, key: key, cwd: cwd, ask: ask, lastUsed: time.Now(),
+		agentID: agentID, sessionID: sessionID, key: key, cwd: cwd, shell: shell, ask: ask, lastUsed: time.Now(),
 	}
 	ptyRunners[key] = r
 	ptyReaperStart()
@@ -956,15 +958,14 @@ func (r *ptyRunner) ensureSessionLocked(ctx context.Context) (ptyTerminal, error
 			time.Sleep(ptyRestartDelay)
 		}
 	}
-	shellPath, _ := term.Shell()
-	dialect := dialectFor(shellPath)
+	dialect := dialectFor(r.shell)
 	var launch shellLaunch
 	native := false
 	if !r.typedSetup {
-		launch, native = launchFor(shellPath, dialect)
+		launch, native = launchFor(r.shell, dialect)
 	}
 	launch.env = append(slices.Clone(launch.env), r.openPromptState()...)
-	s, err := term.StartShell(r.cwd, launch.args, append(slices.Clone(ptySessionEnv), launch.env...)...)
+	s, err := term.StartShell(r.shell, r.cwd, launch.args, append(slices.Clone(ptySessionEnv), launch.env...)...)
 	if err != nil {
 		return nil, err
 	}

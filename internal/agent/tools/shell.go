@@ -292,7 +292,7 @@ func NewShellTool(workingDir, owner string, questions question.Service, tracker 
 			}
 
 			var result PTYResult
-			session := ptyRunnerFor(owner, GetSessionFromContext(ctx), name, execWorkingDir, questions)
+			session := ptyRunnerFor(owner, GetSessionFromContext(ctx), name, execWorkingDir, shellPath, questions)
 			switch {
 			case params.Reset:
 				result, err = session.Reset(ctx)
@@ -572,11 +572,12 @@ func normalizeWorkingDir(path string) string {
 // the first command instead of delaying it. It is a no-op when no shell
 // can be identified.
 func PrewarmShell(workingDir, owner, sessionID string, questions question.Service) {
-	if !ShellAvailable() {
+	shellPath, ok := term.Shell()
+	if !ok {
 		return
 	}
 	name, _ := sessionName("")
-	ptyRunnerFor(owner, sessionID, name, workingDir, questions)
+	ptyRunnerFor(owner, sessionID, name, workingDir, shellPath, questions)
 }
 
 func ShellAvailable() bool {

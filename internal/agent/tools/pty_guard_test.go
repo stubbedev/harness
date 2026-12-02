@@ -30,14 +30,15 @@ func bashGuardRunner(t *testing.T) *ptyRunner {
 	}
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	t.Setenv("SHELL", "bash")
 	require.NoError(t, os.WriteFile(filepath.Join(home, ".bashrc"), []byte(
 		"alias zzhijack='echo HIJACKED'\n"+
 			"HISTFILE=$HOME/.bash_history\n"+
 			"PROMPT_COMMAND='history -a'\n"+
 			"shopt -s histappend\n",
 	), 0o644))
-	return newRunnerWithShell(t, "bash")
+	r := newRunnerWithShell(t, "bash")
+	requireSessionShell(t, r, "bash")
+	return r
 }
 
 // zshGuardRunner is the zsh equivalent: an alias plus share_history and
@@ -51,7 +52,6 @@ func zshGuardRunner(t *testing.T) *ptyRunner {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("ZDOTDIR", home)
-	t.Setenv("SHELL", "zsh")
 	require.NoError(t, os.WriteFile(filepath.Join(home, ".zshrc"), []byte(
 		"alias zzhijack='echo HIJACKED'\n"+
 			"HISTFILE=$HOME/.zsh_history\n"+
@@ -59,7 +59,9 @@ func zshGuardRunner(t *testing.T) *ptyRunner {
 			"SAVEHIST=100\n"+
 			"setopt share_history inc_append_history\n",
 	), 0o644))
-	return newRunnerWithShell(t, "zsh")
+	r := newRunnerWithShell(t, "zsh")
+	requireSessionShell(t, r, "zsh")
+	return r
 }
 
 // historyFree asserts no command the runner executed is in the history

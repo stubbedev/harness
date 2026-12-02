@@ -387,6 +387,7 @@ func TestPtyRunner_PromptFrameworkKeepsMarker(t *testing.T) {
 	t.Setenv("ZDOTDIR", rc)
 	r := newRunnerWithShell(t, zsh)
 	require.Equal(t, ptyPromptRe, r.promptRe, "the setup's own prompt lost the marker")
+	requireSessionShell(t, r, zsh)
 
 	for i := range 3 {
 		start := time.Now()

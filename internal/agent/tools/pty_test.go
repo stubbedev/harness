@@ -84,7 +84,9 @@ func openRunner(t *testing.T, shell string, r *ptyRunner) *ptyRunner {
 	if runtime.GOOS == "windows" {
 		t.Skip("pty sessions are unsupported on windows")
 	}
-	t.Setenv("SHELL", shell)
+	path, err := exec.LookPath(shell)
+	require.NoError(t, err)
+	r.shell = path
 	t.Cleanup(func() {
 		if r.session != nil {
 			r.session.Close()
@@ -93,9 +95,23 @@ func openRunner(t *testing.T, shell string, r *ptyRunner) *ptyRunner {
 	// Open synchronously so tests observe the session directly. Go through
 	// terminal() rather than ensureSessionLocked: the latter needs r.mu,
 	// which the warm-start goroutine in ptyRunnerFor also takes.
-	_, err := r.terminal(t.Context())
+	_, err = r.terminal(t.Context())
 	require.NoError(t, err)
 	return r
+}
+
+func requireSessionShell(t *testing.T, r *ptyRunner, shell string) {
+	t.Helper()
+	res, err := r.Type(t.Context(), `printf '%s:%s:%s' "${0##*/}" "${ZSH_VERSION:+zsh}" "${BASH_VERSION:+bash}"`, 10)
+	require.NoError(t, err)
+	got := strings.Split(res.Output, ":")
+	require.Len(t, got, 3, "unexpected identity output %q", res.Output)
+	name := filepath.Base(shell)
+	require.Equal(t, name, got[0], "the session runs %s, not the shell that launched the test", shell)
+	require.Equal(t, name == "zsh", got[1] == "zsh", "$ZSH_VERSION in a %s session: %q", name, res.Output)
+	if name == "bash" {
+		require.Equal(t, "bash", got[2], "$BASH_VERSION in a bash session")
+	}
 }
 
 func TestPtyRunner_RunEcho(t *testing.T) {
@@ -913,11 +929,8 @@ func TestPtyRunner_ZshUserShell(t *testing.T) {
 	if _, err := exec.LookPath("zsh"); err != nil {
 		t.Skip("zsh not installed")
 	}
-	t.Setenv("SHELL", "zsh")
-	r := &ptyRunner{cwd: t.TempDir()}
-	t.Cleanup(r.Close)
-	_, err := r.terminal(t.Context())
-	require.NoError(t, err)
+	r := newRunnerWithShell(t, "zsh")
+	requireSessionShell(t, r, "zsh")
 
 	res, err := r.Type(t.Context(), "echo hello-zsh", 15)
 	require.NoError(t, err)
@@ -941,11 +954,8 @@ func TestPtyRunner_ZshUserShellHeredoc(t *testing.T) {
 	if _, err := exec.LookPath("zsh"); err != nil {
 		t.Skip("zsh not installed")
 	}
-	t.Setenv("SHELL", "zsh")
-	r := &ptyRunner{cwd: t.TempDir()}
-	t.Cleanup(r.Close)
-	_, err := r.terminal(t.Context())
-	require.NoError(t, err)
+	r := newRunnerWithShell(t, "zsh")
+	requireSessionShell(t, r, "zsh")
 
 	cmd := "cat > file.txt <<'EOF'\npackage main\n\nfunc main() {}\nEOF\ncat file.txt"
 	res, err := r.Type(t.Context(), cmd, 15)
@@ -1081,7 +1091,9 @@ func TestPtyRunner_ZshTabIndentedHeredocsRunFromFile(t *testing.T) {
 	if _, err := exec.LookPath("zsh"); err != nil {
 		t.Skip("zsh not installed")
 	}
-	requireTabIndentedHeredocs(t, newRunnerWithShell(t, "zsh"))
+	r := newRunnerWithShell(t, "zsh")
+	requireSessionShell(t, r, "zsh")
+	requireTabIndentedHeredocs(t, r)
 }
 
 func TestRenderLines(t *testing.T) {
@@ -1172,7 +1184,6 @@ func TestPtyRunnerIdleReapAndCap(t *testing.T) {
 	if _, err := os.Stat("/bin/sh"); err != nil {
 		t.Skip("no /bin/sh on this platform")
 	}
-	t.Setenv("SHELL", "/bin/sh")
 
 	ptyRunnersMu.Lock()
 	saved := ptyRunners
@@ -1190,7 +1201,7 @@ func TestPtyRunnerIdleReapAndCap(t *testing.T) {
 	// Fill to the cap: one runner per session name.
 	for i := range ptyMaxRunners {
 		name := fmt.Sprintf("s%d", i)
-		r := ptyRunnerFor("test", "", name, t.TempDir(), nil)
+		r := ptyRunnerFor("test", "", name, t.TempDir(), "/bin/sh", nil)
 		if _, err := r.terminal(t.Context()); err != nil {
 			t.Fatalf("open %d: %v", i, err)
 		}
@@ -1201,7 +1212,7 @@ func TestPtyRunnerIdleReapAndCap(t *testing.T) {
 
 	// One more evicts the most idle.
 	time.Sleep(10 * time.Millisecond)
-	r := ptyRunnerFor("test", "", "fresh", t.TempDir(), nil)
+	r := ptyRunnerFor("test", "", "fresh", t.TempDir(), "/bin/sh", nil)
 	_, err := r.terminal(t.Context())
 	require.NoError(t, err)
 	ptyRunnersMu.Lock()
@@ -1276,10 +1287,10 @@ func TestPtyRunner_OwnersGetSeparateSessions(t *testing.T) {
 		ptyRunnersMu.Unlock()
 	})
 
-	a := ptyRunnerFor("agent-a", "", "main", t.TempDir(), nil)
-	b := ptyRunnerFor("agent-b", "", "main", a.cwd, nil)
+	a := ptyRunnerFor("agent-a", "", "main", t.TempDir(), "/bin/sh", nil)
+	b := ptyRunnerFor("agent-b", "", "main", a.cwd, "/bin/sh", nil)
 	require.NotSame(t, a, b, "two owners in one directory must not share a session")
-	require.Same(t, a, ptyRunnerFor("agent-a", "", "main", a.cwd, nil), "one owner resolves back to its own runner")
+	require.Same(t, a, ptyRunnerFor("agent-a", "", "main", a.cwd, "/bin/sh", nil), "one owner resolves back to its own runner")
 }
 
 // Concurrent dispatches of one agent type share no terminal: the
@@ -1307,10 +1318,10 @@ func TestPtyRunner_DispatchesGetSeparateSessions(t *testing.T) {
 	})
 
 	cwd := t.TempDir()
-	d1 := ptyRunnerFor("fast", "msg1$$call1", "main", cwd, nil)
-	d2 := ptyRunnerFor("fast", "msg2$$call2", "main", cwd, nil)
+	d1 := ptyRunnerFor("fast", "msg1$$call1", "main", cwd, "/bin/sh", nil)
+	d2 := ptyRunnerFor("fast", "msg2$$call2", "main", cwd, "/bin/sh", nil)
 	require.NotSame(t, d1, d2, "two dispatches of one agent must not share a terminal")
-	require.Same(t, d1, ptyRunnerFor("fast", "msg1$$call1", "main", cwd, nil), "one dispatch resolves back to its own runner")
+	require.Same(t, d1, ptyRunnerFor("fast", "msg1$$call1", "main", cwd, "/bin/sh", nil), "one dispatch resolves back to its own runner")
 
 	ptyRunnersMu.Lock()
 	require.Len(t, ptyRunners, 2)
@@ -1318,7 +1329,7 @@ func TestPtyRunner_DispatchesGetSeparateSessions(t *testing.T) {
 	ptyRunnersMu.Unlock()
 
 	// A same-prefixed sibling agent is untouched by fast's cleanup.
-	other := ptyRunnerFor("fast2", "", "main", cwd, nil)
+	other := ptyRunnerFor("fast2", "", "main", cwd, "/bin/sh", nil)
 	closeOwnerSessions("fast")
 	ptyRunnersMu.Lock()
 	_, d2Gone := ptyRunners[d2key]
@@ -1351,9 +1362,9 @@ func TestCloseTerminalSessionsOfClosesEveryDirectoryOfOneDispatch(t *testing.T) 
 
 	worktree := t.TempDir()
 	source := t.TempDir()
-	inWorktree := ptyRunnerFor("fast", "child-1", "main", worktree, nil)
-	inSource := ptyRunnerFor("fast", "child-1", "source", source, nil)
-	sibling := ptyRunnerFor("fast", "child-2", "main", source, nil)
+	inWorktree := ptyRunnerFor("fast", "child-1", "main", worktree, "/bin/sh", nil)
+	inSource := ptyRunnerFor("fast", "child-1", "source", source, "/bin/sh", nil)
+	sibling := ptyRunnerFor("fast", "child-2", "main", source, "/bin/sh", nil)
 
 	CloseTerminalSessionsUnder(worktree)
 	ptyRunnersMu.Lock()
@@ -1522,7 +1533,6 @@ func TestPtyRunner_ExitedSessionKeptUntilVerdictDelivered(t *testing.T) {
 	if _, err := os.Stat("/bin/sh"); err != nil {
 		t.Skip("no /bin/sh on this platform")
 	}
-	t.Setenv("SHELL", "/bin/sh")
 
 	ptyRunnersMu.Lock()
 	saved := ptyRunners
@@ -1537,7 +1547,7 @@ func TestPtyRunner_ExitedSessionKeptUntilVerdictDelivered(t *testing.T) {
 		ptyRunnersMu.Unlock()
 	})
 
-	r := ptyRunnerFor("test", "", "doomed", t.TempDir(), nil)
+	r := ptyRunnerFor("test", "", "doomed", t.TempDir(), "/bin/sh", nil)
 	if _, err := r.terminal(t.Context()); err != nil {
 		t.Fatalf("open: %v", err)
 	}
@@ -1649,5 +1659,5 @@ func TestPrewarmShellOpensDefaultSession(t *testing.T) {
 	}, 10*time.Second, 10*time.Millisecond, "the prewarmed shell never opened")
 
 	PrewarmShell(cwd, "coder", "session-1", nil)
-	require.Same(t, r, ptyRunnerFor("coder", "session-1", name, cwd, nil), "a second prewarm opened another runner")
+	require.Same(t, r, ptyRunnerFor("coder", "session-1", name, cwd, "/bin/sh", nil), "a second prewarm opened another runner")
 }
