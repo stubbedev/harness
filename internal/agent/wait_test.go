@@ -249,10 +249,10 @@ func TestWaitTool_UnknownIDFailsBeforeWaiting(t *testing.T) {
 	start := time.Now()
 	resp := runWait(t, coord, t.Context(), "parent-1", waitInput(t, []string{"job-99", "bg-nope"}, nil))
 	require.True(t, resp.IsError)
-	require.Less(t, time.Since(start), pendingJobWaitBound)
+	require.Less(t, time.Since(start), pendingWaitBound)
 	assert.Contains(t, resp.Content, "unknown wait target(s): bg-nope.")
 	assert.Contains(t, resp.Content, "Ids this session owns: "+job)
-	assert.NotContains(t, resp.Content, sameStepJobHint)
+	assert.NotContains(t, resp.Content, sameStepWaitHint)
 	assert.False(t, coord.jobs.lookup("parent-1", job).isCollected(), "the call failed before waiting")
 }
 
@@ -296,12 +296,12 @@ func TestWaitTool_UnregisteredJobFailsWithSameStepHint(t *testing.T) {
 	require.True(t, resp.IsError)
 	require.GreaterOrEqual(t, time.Since(start), 900*time.Millisecond, "the id was held while it could still register")
 	require.Contains(t, resp.Content, "unknown wait target(s): job-2. Ids this session owns: "+job)
-	require.Contains(t, resp.Content, sameStepJobHint)
+	require.Contains(t, resp.Content, sameStepWaitHint)
 
 	zero := 0
 	snapshot := runWait(t, coord, t.Context(), "parent-1", waitInput(t, []string{"job-2"}, &zero))
 	require.True(t, snapshot.IsError)
-	require.Contains(t, snapshot.Content, sameStepJobHint)
+	require.Contains(t, snapshot.Content, sameStepWaitHint)
 }
 
 // TestWaitTool_PendingJobGivesUpWithItsContext: a cancelled turn ends
@@ -314,8 +314,74 @@ func TestWaitTool_PendingJobGivesUpWithItsContext(t *testing.T) {
 	start := time.Now()
 	resp := runWait(t, coord, ctx, "parent-1", waitInput(t, []string{"job-1"}, nil))
 	require.True(t, resp.IsError)
-	require.Less(t, time.Since(start), pendingJobWaitBound)
-	require.Contains(t, resp.Content, sameStepJobHint)
+	require.Less(t, time.Since(start), pendingWaitBound)
+	require.Contains(t, resp.Content, sameStepWaitHint)
+}
+
+// TestWaitTool_WaitsForATimerArmedBesideIt is the same-step race for the
+// other sequential kind: the wait names timer-1 before the arm beside it
+// has registered the id, and still returns the timer's fire.
+func TestWaitTool_WaitsForATimerArmedBesideIt(t *testing.T) {
+	coord := newTestCoordinator(t, testEnv(t), "p", providerCfgP)
+	clock := newFakeClock()
+	coord.timers.now = clock.Now
+	coord.timers.after = clock.After
+
+	done := make(chan fantasy.ToolResponse, 1)
+	sixty := 60
+	go func() {
+		done <- runWait(t, coord, context.Background(), "parent-1", waitInput(t, []string{"timer-1"}, &sixty))
+	}()
+	require.Never(t, func() bool { return len(done) > 0 }, 100*time.Millisecond, 5*time.Millisecond,
+		"the wait holds for timer-1 instead of failing on it")
+	timer := armTestTimer(t, coord, "parent-1", 30*time.Second)
+	require.Equal(t, "timer-1", timer)
+
+	clock.Advance(30 * time.Second)
+	select {
+	case resp := <-done:
+		require.False(t, resp.IsError, resp.Content)
+		require.Contains(t, resp.Content, "Every waited piece of work finished")
+		require.Contains(t, resp.Content, "timer timer-1 (30s): fired")
+	case <-time.After(30 * time.Second):
+		require.Fail(t, "wait did not return the timer armed beside it")
+	}
+}
+
+// TestWaitTool_UnregisteredTimerFailsWithSameStepHint: a timer id no arm
+// registers within the bound fails with the error that tells the model to
+// wait on it in its next step, and a snapshot fails at once with it.
+func TestWaitTool_UnregisteredTimerFailsWithSameStepHint(t *testing.T) {
+	coord := newTestCoordinator(t, testEnv(t), "p", providerCfgP)
+	timer := armTestTimer(t, coord, "parent-1", 30*time.Second)
+
+	one := 1
+	start := time.Now()
+	resp := runWait(t, coord, t.Context(), "parent-1", waitInput(t, []string{"timer-2"}, &one))
+	require.True(t, resp.IsError)
+	require.GreaterOrEqual(t, time.Since(start), 900*time.Millisecond, "the id was held while it could still register")
+	require.Contains(t, resp.Content, "unknown wait target(s): timer-2. Ids this session owns: "+timer)
+	require.Contains(t, resp.Content, sameStepWaitHint)
+
+	zero := 0
+	snapshot := runWait(t, coord, t.Context(), "parent-1", waitInput(t, []string{"timer-2"}, &zero))
+	require.True(t, snapshot.IsError)
+	require.Contains(t, snapshot.Content, sameStepWaitHint)
+}
+
+// TestWaitTool_UnownedDispatchHandleFailsAtOnceWithSameStepHint: handles
+// are random, so one this session does not own cannot arrive later; the
+// wait fails immediately but still tells the model to wait on it in its
+// next step.
+func TestWaitTool_UnownedDispatchHandleFailsAtOnceWithSameStepHint(t *testing.T) {
+	coord := newTestCoordinator(t, testEnv(t), "p", providerCfgP)
+
+	start := time.Now()
+	resp := runWait(t, coord, t.Context(), "parent-1", waitInput(t, []string{"bg-0123abcd"}, nil))
+	require.True(t, resp.IsError)
+	require.Less(t, time.Since(start), pendingWaitBound)
+	require.Contains(t, resp.Content, "unknown wait target(s): bg-0123abcd")
+	require.Contains(t, resp.Content, sameStepWaitHint)
 }
 
 func TestWaitTool_IDsAreScopedToTheirSession(t *testing.T) {

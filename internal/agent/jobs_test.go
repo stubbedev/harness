@@ -373,16 +373,16 @@ func TestJobDropFailsTheRecordAndWakesTheSession(t *testing.T) {
 	require.False(t, pending, "a minted id is never pending again")
 }
 
-func TestJobSeqRoundTripsFormatJobID(t *testing.T) {
+func TestMintedIDSeqRoundTripsMintedID(t *testing.T) {
 	t.Parallel()
 
 	for _, seq := range []int{1, 9, 10, 12345} {
-		got, ok := jobSeq(formatJobID(seq))
+		got, ok := mintedIDSeq(jobIDPrefix, mintedID(jobIDPrefix, seq))
 		require.True(t, ok)
 		require.Equal(t, seq, got)
 	}
 	for _, id := range []string{"", "job-", "job-0", "job--1", "job-007", "job- 1", "Job-1", "timer-1"} {
-		_, ok := jobSeq(id)
+		_, ok := mintedIDSeq(jobIDPrefix, id)
 		require.False(t, ok, id)
 	}
 }

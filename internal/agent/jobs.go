@@ -423,7 +423,7 @@ func (r *jobRegistry) reserve(parentSession, command, logDir string, cancel cont
 		)
 	}
 	r.seq[parentSession]++
-	id := formatJobID(r.seq[parentSession])
+	id := mintedID(jobIDPrefix, r.seq[parentSession])
 	job := &backgroundJob{
 		id:            id,
 		seq:           r.seq[parentSession],
@@ -552,23 +552,15 @@ func (r *jobRegistry) lookup(parentSession, jobID string) *backgroundJob {
 
 // await returns the session's job jobID, waiting for it while the id is
 // ahead of every id the session has minted: tool calls in one step run
-// concurrently, so a start beside the caller may be about to register
-// it. It returns nil at once for an id that is not a job id or that the
+// concurrently, so a start beside the caller may be about to register it.
+// It returns nil at once for an id that is not a job id or that the
 // session minted and no longer holds, and when ctx ends before the job
 // registers. The wakeup is the registry's own signal, never a poll.
 func (r *jobRegistry) await(ctx context.Context, parentSession, jobID string) *backgroundJob {
-	for {
-		wake := r.signalChan(parentSession)
-		job, pending := r.resolve(parentSession, jobID)
-		if job != nil || !pending {
-			return job
-		}
-		select {
-		case <-wake:
-		case <-ctx.Done():
-			return nil
-		}
-	}
+	return awaitRegistered(ctx,
+		func() chan struct{} { return r.signalChan(parentSession) },
+		func() (*backgroundJob, bool) { return r.resolve(parentSession, jobID) },
+	)
 }
 
 // resolve returns the session's job jobID, or reports whether the id is
@@ -579,24 +571,27 @@ func (r *jobRegistry) resolve(parentSession, jobID string) (*backgroundJob, bool
 	if job := r.jobs[parentSession][jobID]; job != nil {
 		return job, false
 	}
-	seq, ok := jobSeq(jobID)
+	seq, ok := mintedIDSeq(jobIDPrefix, jobID)
 	return nil, ok && seq > r.seq[parentSession]
 }
 
-// formatJobID is the id of the session's seq-th job.
-func formatJobID(seq int) string {
-	return jobIDPrefix + strconv.Itoa(seq)
+// mintedID is the id of the seq-th piece of work of a kind whose ids are a
+// fixed prefix followed by a decimal mint position (job-1, timer-1). A
+// position, unlike a random handle, tells a wait whether an id it does not
+// own may still be registered.
+func mintedID(prefix string, seq int) string {
+	return prefix + strconv.Itoa(seq)
 }
 
-// jobSeq is the inverse of formatJobID: the mint position a job id
-// names, and false for anything formatJobID would not have produced.
-func jobSeq(id string) (int, bool) {
-	digits, ok := strings.CutPrefix(id, jobIDPrefix)
+// mintedIDSeq is the inverse of mintedID: the mint position an id names,
+// and false for anything mintedID would not have produced.
+func mintedIDSeq(prefix, id string) (int, bool) {
+	digits, ok := strings.CutPrefix(id, prefix)
 	if !ok {
 		return 0, false
 	}
 	seq, err := strconv.Atoi(digits)
-	if err != nil || seq <= 0 || formatJobID(seq) != id {
+	if err != nil || seq <= 0 || mintedID(prefix, seq) != id {
 		return 0, false
 	}
 	return seq, true

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -13,18 +14,40 @@ import (
 )
 
 const (
-	// pendingJobWaitBound is how long a wait holds for a job id it names
-	// before the session has minted it: the shell call that starts the
-	// job may run in the same step, beside the wait, and register it a
-	// moment later. Past the bound the id is unknown; a start held up
-	// longer (on a permission prompt, say) is the next step's to wait on.
-	pendingJobWaitBound = 5 * time.Second
+	// pendingWaitBound is how long a wait holds for an id it names before
+	// the session has minted it: the call that mints it may run in the same
+	// step, beside the wait, and register it a moment later. Past the bound
+	// the id is unknown; a call held up longer (on a permission prompt,
+	// say) is the next step's to wait on.
+	pendingWaitBound = 5 * time.Second
 
-	// sameStepJobHint ends the error for a job id that did not register
+	// sameStepWaitHint ends the error for an id that did not register
 	// within the bound, so the model waits in its next step instead of
 	// retrying blindly.
-	sameStepJobHint = "A job started in this same step may not have been registered yet: tool calls in one step run concurrently, so take the job id from the shell call's result and wait on it in your next step"
+	sameStepWaitHint = "A job, timer or background agent started in this same step may not have been registered yet: tool calls in one step run concurrently, so take the id from that call's result and wait on it in your next step"
 )
+
+// pendingWaits names the ids one wait could not resolve yet, one slice per
+// kind of work whose ids are minted in order: the call that mints one may
+// run beside this wait in the same step.
+type pendingWaits struct {
+	jobs   []string
+	timers []string
+}
+
+// awaitPendingWaits holds every pending id within one bound, across both
+// kinds, and returns what registered together with the ids that did not.
+func (c *coordinator) awaitPendingWaits(ctx context.Context, parentSession string, pending pendingWaits, bound time.Duration) (waitTargets, []string) {
+	ctx, cancel := context.WithTimeout(ctx, bound)
+	defer cancel()
+	jobs, unregisteredJobs := awaitPending(ctx, pending.jobs, func(ctx context.Context, id string) *backgroundJob {
+		return c.jobs.await(ctx, parentSession, id)
+	})
+	timers, unregisteredTimers := awaitPending(ctx, pending.timers, func(ctx context.Context, id string) *sessionTimer {
+		return c.timers.await(ctx, parentSession, id)
+	})
+	return waitTargets{jobs: jobs, timers: timers}, slices.Concat(unregisteredJobs, unregisteredTimers)
+}
 
 // waitTargets is the work one wait call watches, resolved once before it
 // starts: whatever its ids named, or everything the session still has
@@ -51,7 +74,7 @@ func (c *coordinator) Wait(ctx context.Context, parentSession string, requested 
 	if timeoutSeconds != nil {
 		timeout = min(max(*timeoutSeconds, 0), tools.MaxWaitTimeoutSeconds)
 	}
-	pendingBound := min(pendingJobWaitBound, time.Duration(timeout)*time.Second)
+	pendingBound := min(pendingWaitBound, time.Duration(timeout)*time.Second)
 	targets, err := c.resolveWaitTargets(ctx, parentSession, requested, pendingBound)
 	if err != nil {
 		return fantasy.NewTextErrorResponse(err.Error())
@@ -198,45 +221,31 @@ func (c *coordinator) waitSnapshot(targets waitTargets) ([]tools.WaitItem, int) 
 
 // resolveWaitTargets maps ids of any kind to this session's records. With
 // no ids it names every piece of work the session still has outstanding,
-// one whose result an earlier wait has not collected yet. A job id above
-// every one the session has minted may belong to a start running in the
+// one whose result an earlier wait has not collected yet. A job or timer id
+// above every one the session has minted may belong to a call running in the
 // same step, so it is waited for up to pendingBound; any other unknown id
 // fails the call before waiting, naming the ids the session owns.
 func (c *coordinator) resolveWaitTargets(ctx context.Context, parentSession string, requested []string, pendingBound time.Duration) (waitTargets, error) {
 	ids := uniqueHandles(requested)
 	var targets waitTargets
 	if len(ids) > 0 {
-		var unknown, pending []string
+		var unknown []string
+		var pending pendingWaits
 		for _, id := range ids {
-			job, jobPending := c.jobs.resolve(parentSession, id)
-			if job != nil {
-				targets.jobs = append(targets.jobs, job)
-				continue
-			}
-			if jobPending {
-				pending = append(pending, id)
-				continue
-			}
-			if timer := c.timers.lookup(parentSession, id); timer != nil {
-				targets.timers = append(targets.timers, timer)
-				continue
-			}
-			if run, ok := c.subagentRuns.lookupByHandle(parentSession, id); ok {
-				targets.runs = append(targets.runs, run)
+			if c.resolveWaitTarget(parentSession, id, &targets, &pending) {
 				continue
 			}
 			unknown = append(unknown, id)
 		}
 		if len(unknown) > 0 {
-			return waitTargets{}, unknownWaitTargetsError(c, parentSession, unknown, false)
+			return waitTargets{}, unknownWaitTargetsError(c, parentSession, unknown, slices.ContainsFunc(unknown, isSubagentHandle))
 		}
-		if len(pending) > 0 {
-			jobs, unregistered := c.awaitPendingJobs(ctx, parentSession, pending, pendingBound)
-			if len(unregistered) > 0 {
-				return waitTargets{}, unknownWaitTargetsError(c, parentSession, unregistered, true)
-			}
-			targets.jobs = append(targets.jobs, jobs...)
+		registered, unregistered := c.awaitPendingWaits(ctx, parentSession, pending, pendingBound)
+		if len(unregistered) > 0 {
+			return waitTargets{}, unknownWaitTargetsError(c, parentSession, unregistered, true)
 		}
+		targets.jobs = append(targets.jobs, registered.jobs...)
+		targets.timers = append(targets.timers, registered.timers...)
 		return targets, nil
 	}
 
@@ -270,34 +279,45 @@ func (c *coordinator) resolveWaitTargets(ctx context.Context, parentSession stri
 	return targets, nil
 }
 
-// awaitPendingJobs waits, all within one bound, for job ids the session
-// has not minted yet, returning the jobs that registered and the ids that
-// did not.
-func (c *coordinator) awaitPendingJobs(ctx context.Context, parentSession string, ids []string, bound time.Duration) ([]*backgroundJob, []string) {
-	ctx, cancel := context.WithTimeout(ctx, bound)
-	defer cancel()
-	var jobs []*backgroundJob
-	var unregistered []string
-	for _, id := range ids {
-		if job := c.jobs.await(ctx, parentSession, id); job != nil {
-			jobs = append(jobs, job)
-		} else {
-			unregistered = append(unregistered, id)
-		}
+// resolveWaitTarget adds one requested id to targets, or to pending when the
+// registry that mints it may still register it in this same step, and
+// reports false for an id no kind of background work will ever own.
+func (c *coordinator) resolveWaitTarget(parentSession, id string, targets *waitTargets, pending *pendingWaits) bool {
+	job, jobPending := c.jobs.resolve(parentSession, id)
+	if job != nil {
+		targets.jobs = append(targets.jobs, job)
+		return true
 	}
-	return jobs, unregistered
+	timer, timerPending := c.timers.resolve(parentSession, id)
+	if timer != nil {
+		targets.timers = append(targets.timers, timer)
+		return true
+	}
+	if run, ok := c.subagentRuns.lookupByHandle(parentSession, id); ok {
+		targets.runs = append(targets.runs, run)
+		return true
+	}
+	switch {
+	case jobPending:
+		pending.jobs = append(pending.jobs, id)
+	case timerPending:
+		pending.timers = append(pending.timers, id)
+	default:
+		return false
+	}
+	return true
 }
 
 // unknownWaitTargetsError names the ids a wait could not resolve and the
-// ids the session does own; sameStep adds sameStepJobHint for a job id
-// that was still unminted when the bound ran out.
+// ids the session does own; sameStep adds sameStepWaitHint for an id that
+// may have been minted by a call beside the wait.
 func unknownWaitTargetsError(c *coordinator, parentSession string, unknown []string, sameStep bool) error {
 	msg := fmt.Sprintf(
 		"unknown wait target(s): %s. Ids this session owns: %s",
 		strings.Join(unknown, ", "), strings.Join(ownedWaitIDs(c, parentSession), ", "),
 	)
 	if sameStep {
-		msg += ". " + sameStepJobHint
+		msg += ". " + sameStepWaitHint
 	}
 	return errors.New(msg)
 }

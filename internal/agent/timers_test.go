@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"sync"
 	"testing"
 	"time"
@@ -158,9 +159,9 @@ func TestTimerFiresOnceAndIsCollectableOnce(t *testing.T) {
 	t.Parallel()
 
 	reg, clock := newTestTimerRegistry(t)
-	wake := reg.signalChan("s")
 	timer, err := reg.arm("s", 30*time.Second)
 	require.NoError(t, err)
+	wake := reg.signalChan("s")
 
 	clock.Advance(30 * time.Second)
 	waitWoken(t, wake)
@@ -336,19 +337,28 @@ func TestTimerCancelKeepsTheRecord(t *testing.T) {
 	require.ErrorContains(t, reg.cancel("explicit", "timer-99"), "unknown timer")
 }
 
-// A fire wakes the session once, and a cancel wakes it once: each is a
+// A registration, a fire and a cancel each wake the session once: each is a
 // single broadcast on the close-and-replace channel a wait selects on.
-func TestTimerBroadcastsOncePerFireAndOncePerCancel(t *testing.T) {
+func TestTimerBroadcastsOncePerEvent(t *testing.T) {
 	t.Parallel()
 
 	reg, clock := newTestTimerRegistry(t)
 
-	// One fire, one wakeup.
+	// One registration, one wakeup.
 	wake := reg.signalChan("s")
 	_, err := reg.arm("s", 10*time.Second)
 	require.NoError(t, err)
-	clock.Advance(10 * time.Second)
 	waitWoken(t, wake)
+	armed := reg.signalChan("s")
+	select {
+	case <-armed:
+		require.Fail(t, "the channel fired twice for one registration")
+	default:
+	}
+
+	// One fire, one wakeup.
+	clock.Advance(10 * time.Second)
+	waitWoken(t, armed)
 	next := reg.signalChan("s")
 	select {
 	case <-next:
@@ -359,12 +369,9 @@ func TestTimerBroadcastsOncePerFireAndOncePerCancel(t *testing.T) {
 	// One cancel, one wakeup.
 	cancelled, err := reg.arm("s", 10*time.Second)
 	require.NoError(t, err)
+	registered := reg.signalChan("s")
 	require.NoError(t, reg.cancel("s", cancelled.info(clock.Now()).ID))
-	select {
-	case <-next:
-	default:
-		require.Fail(t, "cancelling a timer did not wake the session")
-	}
+	waitWoken(t, registered)
 	after := reg.signalChan("s")
 	select {
 	case <-after:
@@ -372,23 +379,67 @@ func TestTimerBroadcastsOncePerFireAndOncePerCancel(t *testing.T) {
 	default:
 	}
 
-	// A session cancel broadcasts once however many timers it cancels.
+	// A session cancel broadcasts once however many timers it cancels, and
+	// arming beside it is its own wakeup.
 	_, err = reg.arm("s", time.Minute)
 	require.NoError(t, err)
 	_, err = reg.arm("s", time.Minute)
 	require.NoError(t, err)
 	reg.cancelSession("s")
-	select {
-	case <-after:
-	default:
-		require.Fail(t, "cancelling the session did not wake its waiters")
-	}
+	waitWoken(t, after)
 	last := reg.signalChan("s")
 	select {
 	case <-last:
 		require.Fail(t, "the channel fired twice for one session cancel")
 	default:
 	}
+}
+
+func TestTimerAwaitReturnsATimerArmedAfterIt(t *testing.T) {
+	t.Parallel()
+
+	reg, _ := newTestTimerRegistry(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+
+	awaited := make(chan *sessionTimer, 1)
+	go func() { awaited <- reg.await(ctx, "s", "timer-1") }()
+	require.Never(t, func() bool { return len(awaited) > 0 }, 100*time.Millisecond, 5*time.Millisecond,
+		"an unminted timer id is held, not failed")
+
+	timer, err := reg.arm("s", time.Minute)
+	require.NoError(t, err)
+
+	select {
+	case got := <-awaited:
+		require.Same(t, timer, got)
+	case <-ctx.Done():
+		require.Fail(t, "await did not return the timer armed after it")
+	}
+	require.NoError(t, ctx.Err(), "the timer was found on its registration, not on the deadline")
+}
+
+// Only an id above every one the session minted is worth waiting for:
+// anything else resolves, or fails, without waiting, and a pending id gives
+// up when its context ends.
+func TestTimerAwaitWaitsOnlyForUnmintedTimerIDs(t *testing.T) {
+	t.Parallel()
+
+	reg, _ := newTestTimerRegistry(t)
+	minted, err := reg.reserve("s", minTimerDuration)
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	require.Same(t, minted, reg.await(ctx, "s", minted.id))
+	for _, id := range []string{"job-1", "bg-0123abcd", "timer-0", "timer-01", "timer-+2", "timer-x"} {
+		require.Nil(t, reg.await(ctx, "s", id), id)
+	}
+	require.NoError(t, ctx.Err(), "ids that cannot be pending fail without waiting")
+
+	done, stop := context.WithCancel(t.Context())
+	stop()
+	require.Nil(t, reg.await(done, "s", "timer-2"), "a pending id gives up with its context")
 }
 
 func TestTimerCancelEndsItsWaitAtOnce(t *testing.T) {

@@ -177,10 +177,12 @@ type sessionTimers struct {
 //
 // Wakeups use the close-and-replace channels of signalMap (the same
 // pattern as jobRegistry and liveInbox): a waiter fetches the session's
-// channel before reading timer state and selects on it after, so a fire
-// or cancel landing between the read and the wait still wakes it. The
-// channel is broadcast once per fire and once per cancel, which is
-// exactly what a wait needs to re-check every timer's state.
+// channel before reading timer state and selects on it after, so a
+// registration, a fire or a cancel landing between the read and the wait
+// still wakes it. The channel is broadcast once per registration, once per
+// fire and once per cancel, which is exactly what a wait needs to re-check
+// every timer's state, or to find a timer it named before the arm beside it
+// had registered.
 type timerRegistry struct {
 	mu       sync.Mutex
 	sessions map[string]*sessionTimers
@@ -212,6 +214,9 @@ func (r *timerRegistry) arm(parentSession string, d time.Duration) (*sessionTime
 	if err != nil {
 		return nil, err
 	}
+	// Wake the session's waiters: a wait may have named this id before the
+	// arm beside it minted it.
+	r.signals.Broadcast(parentSession)
 	fire := r.after(d)
 	go r.run(timer, fire)
 	return timer, nil
@@ -249,7 +254,7 @@ func (r *timerRegistry) reserve(parentSession string, d time.Duration) (*session
 	session.seq++
 	now := r.now()
 	timer := &sessionTimer{
-		id:            fmt.Sprintf("%s%d", timerIDPrefix, session.seq),
+		id:            mintedID(timerIDPrefix, session.seq),
 		parentSession: parentSession,
 		duration:      d,
 		cancelled:     make(chan struct{}),
@@ -361,6 +366,36 @@ func (r *timerRegistry) cancelAll() {
 func (r *timerRegistry) lookup(parentSession, timerID string) *sessionTimer {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	return r.lookupLocked(parentSession, timerID)
+}
+
+// await returns the session's timer timerID, waiting for it while the id is
+// ahead of every id the session has minted: tool calls in one step run
+// concurrently, so an arm beside the caller may be about to register it.
+// It returns nil at once for an id that is not a timer id or that the
+// session minted and no longer holds, and when ctx ends before the timer
+// registers. The wakeup is the registry's own signal, never a poll.
+func (r *timerRegistry) await(ctx context.Context, parentSession, timerID string) *sessionTimer {
+	return awaitRegistered(ctx,
+		func() chan struct{} { return r.signalChan(parentSession) },
+		func() (*sessionTimer, bool) { return r.resolve(parentSession, timerID) },
+	)
+}
+
+// resolve returns the session's timer timerID, or reports whether the id is
+// still pending: a timer id above every one the session has minted.
+func (r *timerRegistry) resolve(parentSession, timerID string) (*sessionTimer, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if timer := r.lookupLocked(parentSession, timerID); timer != nil {
+		return timer, false
+	}
+	seq, ok := mintedIDSeq(timerIDPrefix, timerID)
+	return nil, ok && seq > r.mintedLocked(parentSession)
+}
+
+// lookupLocked returns the session's timer record. Callers hold mu.
+func (r *timerRegistry) lookupLocked(parentSession, timerID string) *sessionTimer {
 	if session := r.sessions[parentSession]; session != nil {
 		for _, timer := range session.timers {
 			if timer.id == timerID {
@@ -369,6 +404,15 @@ func (r *timerRegistry) lookup(parentSession, timerID string) *sessionTimer {
 		}
 	}
 	return nil
+}
+
+// mintedLocked is the highest timer mint position the session has reached,
+// zero for a session that never armed one. Callers hold mu.
+func (r *timerRegistry) mintedLocked(parentSession string) int {
+	if session := r.sessions[parentSession]; session != nil {
+		return session.seq
+	}
+	return 0
 }
 
 // records returns every timer the session armed so far, oldest first, so

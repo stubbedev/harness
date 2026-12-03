@@ -1,6 +1,9 @@
 package agent
 
-import "sync"
+import (
+	"context"
+	"sync"
+)
 
 // signalMap is a per-key close-and-replace wakeup channel. A waiter
 // fetches the key's channel before reading the state it waits on and
@@ -57,6 +60,42 @@ func (s *signalMap) broadcastLocked(key string) {
 		s.chans = map[string]chan struct{}{}
 	}
 	s.chans[key] = make(chan struct{})
+}
+
+// awaitRegistered blocks until resolve reports the record for an id
+// registered, the id can no longer register, a wakeup arrives or ctx ends,
+// returning nil in the two latter cases. The wakeup channel is fetched
+// before resolving, so a registration landing between the two still ends
+// the hold: tool calls in one step run concurrently, so the call that mints
+// an id may only reach its registry a moment after the wait names it.
+func awaitRegistered[T any](ctx context.Context, wake func() chan struct{}, resolve func() (*T, bool)) *T {
+	for {
+		wakeup := wake()
+		record, pending := resolve()
+		if record != nil || !pending {
+			return record
+		}
+		select {
+		case <-wakeup:
+		case <-ctx.Done():
+			return nil
+		}
+	}
+}
+
+// awaitPending holds every id a registry may still mint, all within one
+// bound, returning the records that registered and the ids that did not.
+func awaitPending[T any](ctx context.Context, ids []string, await func(context.Context, string) *T) ([]*T, []string) {
+	var records []*T
+	var missing []string
+	for _, id := range ids {
+		if record := await(ctx, id); record != nil {
+			records = append(records, record)
+			continue
+		}
+		missing = append(missing, id)
+	}
+	return records, missing
 }
 
 // queueArrivalSignals carries two facts about prompts queued for a busy

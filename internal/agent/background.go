@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -330,14 +331,37 @@ func (r *backgroundRun) isCollected() bool {
 	return r.collected
 }
 
+// subagentHandlePrefix starts every background dispatch handle. What
+// follows it is random, so handles carry no order and a wait recognises one
+// by this shape alone.
+const subagentHandlePrefix = "bg-"
+
 // newSubagentHandle mints a short, model-friendly handle for a background
-// dispatch ("bg-" plus 8 hex chars). Collisions are handled by the caller.
+// dispatch (the prefix plus 8 hex chars). Collisions are handled by the
+// caller.
 func newSubagentHandle() string {
 	var b [4]byte
 	if _, err := rand.Read(b[:]); err != nil {
 		// crypto/rand failing is a broken system; fall back to something
 		// still unique-ish rather than panicking in the dispatch path.
-		return fmt.Sprintf("bg-%x", time.Now().UnixNano())
+		return fmt.Sprintf("%s%x", subagentHandlePrefix, time.Now().UnixNano())
 	}
-	return "bg-" + hex.EncodeToString(b[:])
+	return subagentHandlePrefix + hex.EncodeToString(b[:])
+}
+
+// isSubagentHandle reports whether id has the shape newSubagentHandle
+// mints. Such a handle reaches the model only in the result of the call
+// that registered it, so one this session does not own is either invented
+// or already forgotten, and never arrives later.
+func isSubagentHandle(id string) bool {
+	digits, ok := strings.CutPrefix(id, subagentHandlePrefix)
+	if !ok || digits == "" {
+		return false
+	}
+	for _, digit := range digits {
+		if (digit < '0' || digit > '9') && (digit < 'a' || digit > 'f') {
+			return false
+		}
+	}
+	return true
 }
