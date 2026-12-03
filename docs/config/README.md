@@ -526,11 +526,11 @@ rewind picker. `editor.escape` only leaves prompt-history browsing.
 | `dialog.close` | `esc` |
 | `dialog.commands.shift_tab` | `shift+tab` |
 | `dialog.commands.tab` | `tab` |
-| `dialog.lsp_servers.back` | `esc`, `h`, `backspace` |
+| `dialog.lsp_servers.back` | `esc`, `backspace` |
 | `dialog.lsp_servers.select` | `enter`, `tab`, `ctrl+y` |
 | `dialog.mcp_auth.copy` | `c`, `u` |
 | `dialog.mcp_auth.skip` | `s` |
-| `dialog.mcp_servers.back` | `esc`, `h`, `backspace` |
+| `dialog.mcp_servers.back` | `esc`, `backspace` |
 | `dialog.mcp_servers.select` | `enter`, `tab`, `ctrl+y` |
 | `dialog.models.connect` | `ctrl+g` |
 | `dialog.models.edit` | `ctrl+e` |
@@ -556,7 +556,7 @@ rewind picker. `editor.escape` only leaves prompt-history browsing.
 | `dialog.question.toggle` | ` `, `space` |
 | `dialog.question.up` | `up` |
 | `dialog.question.yes` | `y`, `Y` |
-| `dialog.rewind.back` | `esc`, `h`, `backspace` |
+| `dialog.rewind.back` | `esc`, `backspace` |
 | `dialog.rewind.select` | `enter`, `tab`, `ctrl+y` |
 | `dialog.select` | `enter`, `ctrl+y` |
 | `dialog.sessions.cancel_delete` | `n`, `esc` |
@@ -564,7 +564,7 @@ rewind picker. `editor.escape` only leaves prompt-history browsing.
 | `dialog.sessions.confirm_delete` | `y`, `enter` |
 | `dialog.sessions.confirm_rename` | `enter` |
 | `dialog.sessions.delete` | `ctrl+x` |
-| `dialog.sessions.keep_title` | `space` |
+| `dialog.sessions.keep_title` | `ctrl+k` |
 | `dialog.sessions.rename` | `ctrl+r` |
 | `dialog.sessions.select` | `enter`, `tab`, `ctrl+y` |
 | `dialog.up_down` | `up`, `down` |

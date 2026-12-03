@@ -524,8 +524,8 @@ func DefaultKeyMap() KeyMap {
 		key.WithHelp("esc", "cancel"),
 	)
 	km.Dialog.Sessions.KeepTitle = key.NewBinding(
-		key.WithKeys("space"),
-		key.WithHelp("space", "keep current title"),
+		key.WithKeys("ctrl+k"),
+		key.WithHelp("ctrl+k", "keep current title"),
 	)
 	km.Dialog.Sessions.ConfirmDelete = key.NewBinding(
 		key.WithKeys("y", "enter"),
@@ -562,7 +562,7 @@ func DefaultKeyMap() KeyMap {
 		key.WithHelp("enter", "choose"),
 	)
 	km.Dialog.Rewind.Back = key.NewBinding(
-		key.WithKeys("esc", "h", "backspace"),
+		key.WithKeys("esc", "backspace"),
 		key.WithHelp("esc", "back"),
 	)
 
@@ -571,7 +571,7 @@ func DefaultKeyMap() KeyMap {
 		key.WithHelp("enter", "choose"),
 	)
 	km.Dialog.MCPServers.Back = key.NewBinding(
-		key.WithKeys("esc", "h", "backspace"),
+		key.WithKeys("esc", "backspace"),
 		key.WithHelp("esc", "back"),
 	)
 
@@ -580,7 +580,7 @@ func DefaultKeyMap() KeyMap {
 		key.WithHelp("enter", "choose"),
 	)
 	km.Dialog.LSPServers.Back = key.NewBinding(
-		key.WithKeys("esc", "h", "backspace"),
+		key.WithKeys("esc", "backspace"),
 		key.WithHelp("esc", "back"),
 	)
 

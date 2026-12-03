@@ -2550,8 +2550,8 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 				// once there, where it cannot grow, does it leave the
 				// editor toward the region above. Unlike the shift+tab
 				// cycle it always lands on the transcript's newest entry.
-				// Only the arrow key qualifies: the binding's letter alias
-				// (K) must stay typeable.
+				// Only the arrow key qualifies: a letter alias would be
+				// swallowed instead of typed.
 				if !m.isAtEditorStart() {
 					m.selectToEditorEdge(false)
 					break

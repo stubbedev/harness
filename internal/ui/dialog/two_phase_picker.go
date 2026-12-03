@@ -73,7 +73,7 @@ func (p *twoPhasePicker) handleMsg(msg tea.Msg, owner twoPhaseOwner) Action {
 				return nil
 			}
 			return ActionClose{}
-		case key.Matches(msg, p.keyMap.Back) && p.phase == pickerPhaseDetail:
+		case p.backLeavesDetail(msg):
 			owner.enterListPhase()
 			return nil
 		case key.Matches(msg, p.keyMap.Previous):
@@ -90,6 +90,18 @@ func (p *twoPhasePicker) handleMsg(msg tea.Msg, owner twoPhaseOwner) Action {
 	return nil
 }
 
+// backLeavesDetail reports whether msg steps out of the detail phase.
+// The filter input is focused there, so only a press that types nothing,
+// and finds nothing typed, may navigate: a backspace that deletes a
+// filter stays an edit, and a printable key stays a filter character
+// even where the binding has been rebound to one.
+func (p *twoPhasePicker) backLeavesDetail(msg tea.KeyPressMsg) bool {
+	return p.phase == pickerPhaseDetail &&
+		msg.Text == "" &&
+		p.input.Value() == "" &&
+		key.Matches(msg, p.keyMap.Back)
+}
+
 func (p *twoPhasePicker) draw(scr uv.Screen, area uv.Rectangle, title, header string) *tea.Cursor {
 	return drawPicker(scr, area, p.com.Styles, &p.input, p.list, pickerLayout{
 		title:     title,
@@ -99,12 +111,11 @@ func (p *twoPhasePicker) draw(scr uv.Screen, area uv.Rectangle, title, header st
 }
 
 func (p *twoPhasePicker) ShortHelp() []key.Binding {
-	return []key.Binding{
-		p.keyMap.UpDown,
-		p.keyMap.Select,
-		p.keyMap.Back,
-		p.keyMap.Close,
+	bindings := []key.Binding{p.keyMap.UpDown, p.keyMap.Select}
+	if p.phase == pickerPhaseDetail {
+		bindings = append(bindings, p.keyMap.Back)
 	}
+	return append(bindings, p.keyMap.Close)
 }
 
 func (p *twoPhasePicker) FullHelp() [][]key.Binding {

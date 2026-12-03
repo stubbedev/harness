@@ -232,7 +232,7 @@ func (s *Session) HandleMsg(msg tea.Msg) Action {
 			case key.Matches(msg, s.keyMap.CancelRename):
 				s.sessionsMode = sessionsModeNormal
 				s.list.SetItems(sessionItems(s.com.Styles, sessionsModeNormal, s.sessions...)...)
-			case key.Matches(msg, s.keyMap.KeepTitle) && s.canKeepTitle():
+			case key.Matches(msg, s.keyMap.KeepTitle) && msg.Text == "" && s.canKeepTitle():
 				s.selectedSessionItem().KeepTitle()
 			default:
 				return s.handleRenameInput(msg)

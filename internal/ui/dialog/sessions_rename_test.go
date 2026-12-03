@@ -76,6 +76,20 @@ func TestSessionRenameInputCommandIsAnActionCmd(t *testing.T) {
 	require.NotNil(t, cmd.Cmd, "ctrl+v asks the input to paste from the clipboard")
 }
 
+// TestSessionRenameTypesSpaceFirst pins that the rename field owns the
+// space key: as the keep-title key it swallowed the first character of a
+// name and filled the field with the previous title instead.
+func TestSessionRenameTypesSpaceFirst(t *testing.T) {
+	t.Parallel()
+
+	s, _ := newRenamingSessionsDialog(t)
+	s.HandleMsg(tea.KeyPressMsg{Code: tea.KeySpace, Text: " "})
+
+	require.Equal(t, " ", s.selectedSessionItem().InputValue())
+	require.NotContains(t, helpDescs(s.ShortHelp()), s.keyMap.KeepTitle.Help().Desc,
+		"the first keystroke ends the keep-title window")
+}
+
 // TestSessionRenameKeepTitleHintOnlyBeforeFirstKeystroke pins issue #89:
 // the keep-title hint showed for the whole rename mode although the
 // binding only applies before the first keystroke.
