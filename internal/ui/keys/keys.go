@@ -616,11 +616,11 @@ func DefaultKeyMap() KeyMap {
 	)
 
 	km.Dialog.Question.Up = key.NewBinding(
-		key.WithKeys("up", "k"),
+		key.WithKeys("up"),
 		key.WithHelp("↑", "up"),
 	)
 	km.Dialog.Question.Down = key.NewBinding(
-		key.WithKeys("down", "j"),
+		key.WithKeys("down"),
 		key.WithHelp("↓", "down"),
 	)
 	km.Dialog.Question.Left = key.NewBinding(

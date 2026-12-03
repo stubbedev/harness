@@ -82,6 +82,10 @@ func (d *YesNo) HandleKey(msg tea.KeyPressMsg) (bool, tea.Cmd) {
 	return false, nil
 }
 
+// capturesText reports whether a text field owns the keyboard: the
+// note editor, when it is open.
+func (d *YesNo) capturesText() bool { return d.noteOpen(d.activeNoteKey) }
+
 // Response returns the current answer, reflecting the live selection
 // so that tabbing away preserves it.
 func (d *YesNo) Response() question.Answer { return d.respond(!d.selectedNo) }

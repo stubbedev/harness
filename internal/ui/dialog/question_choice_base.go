@@ -54,6 +54,12 @@ func (c *choiceList) itemCount() int {
 	return len(c.Request.Choices) + 1
 }
 
+// capturesText reports whether a text field owns the keyboard: the
+// fill-in textarea or an open note.
+func (c *choiceList) capturesText() bool {
+	return c.fillIn.Focused() || c.noteOpen(c.activeNoteKey)
+}
+
 // isFillIn reports whether the cursor sits on the fill-in option.
 func (c *choiceList) isFillIn() bool {
 	return c.cursorIdx == len(c.Request.Choices)

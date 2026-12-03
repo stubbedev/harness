@@ -545,7 +545,7 @@ rewind picker. `editor.escape` only leaves prompt-history browsing.
 | `dialog.providers.save` | `ctrl+s` |
 | `dialog.providers.test` | `ctrl+t` |
 | `dialog.question.confirm` | `enter` |
-| `dialog.question.down` | `down`, `j` |
+| `dialog.question.down` | `down` |
 | `dialog.question.left` | `left` |
 | `dialog.question.newline` | `shift+enter`, `ctrl+j` |
 | `dialog.question.next_tab` | `]`, `ctrl+right` |
@@ -554,7 +554,7 @@ rewind picker. `editor.escape` only leaves prompt-history browsing.
 | `dialog.question.prev_tab` | `[`, `ctrl+left` |
 | `dialog.question.right` | `right` |
 | `dialog.question.toggle` | ` `, `space` |
-| `dialog.question.up` | `up`, `k` |
+| `dialog.question.up` | `up` |
 | `dialog.question.yes` | `y`, `Y` |
 | `dialog.rewind.back` | `esc`, `h`, `backspace` |
 | `dialog.rewind.select` | `enter`, `tab`, `ctrl+y` |

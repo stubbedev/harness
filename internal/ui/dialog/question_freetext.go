@@ -103,6 +103,10 @@ func (d *FreeText) handleSecretKey(msg tea.KeyPressMsg) {
 	}
 }
 
+// capturesText reports true: the answer editor takes every printable
+// key, masked or not.
+func (d *FreeText) capturesText() bool { return true }
+
 // Response returns the current answer, including unsaved editor
 // content, so that tabbing away preserves typed text.
 func (d *FreeText) Response() question.Answer {

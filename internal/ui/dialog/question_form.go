@@ -3,7 +3,9 @@ package dialog
 import (
 	"fmt"
 	"image"
+	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
@@ -21,6 +23,9 @@ type questionResponder interface {
 	Response() question.Answer
 	SetHover(x, y int)
 	HandleMouseClick(x, y int) (done bool, handled bool)
+	// capturesText reports whether a text field owns the keyboard, so
+	// the form must not read printable keys as its own shortcuts.
+	capturesText() bool
 }
 
 // QuestionForm presents one or more questions. A batch gets a step
@@ -199,15 +204,35 @@ func (f *QuestionForm) answeredCount() int {
 	return n
 }
 
+// capturesText reports whether the active step routes printable keys
+// into a text field.
+func (f *QuestionForm) capturesText() bool {
+	if f.isConfirmStep() || f.activeIdx >= f.numQuestions {
+		return false
+	}
+	return f.questions[f.activeIdx].capturesText()
+}
+
+// tabKey resolves msg to a step switch. While the active step owns the
+// keyboard for text, only the tab keys that are not a printable
+// character count: "[" and "]" are what the user is typing, not a
+// shortcut.
+func (f *QuestionForm) tabKey(msg tea.KeyPressMsg) (prev, next bool) {
+	if f.capturesText() && msg.Text != "" {
+		return false, false
+	}
+	return key.Matches(msg, f.keyPrevTab), key.Matches(msg, f.keyNextTab)
+}
+
 // HandleKey routes keys to the active question. Returns true when the
 // batch is submitted or dismissed.
 func (f *QuestionForm) HandleKey(msg tea.KeyPressMsg) (bool, tea.Cmd) {
-	switch {
-	case key.Matches(msg, f.keyNextTab):
-		f.switchTab(f.activeIdx + 1)
-		return false, nil
-	case key.Matches(msg, f.keyPrevTab):
+	switch prev, next := f.tabKey(msg); {
+	case prev:
 		f.switchTab(f.activeIdx - 1)
+		return false, nil
+	case next:
+		f.switchTab(f.activeIdx + 1)
 		return false, nil
 	}
 
@@ -325,12 +350,37 @@ func (f *QuestionForm) ShortHelp() []key.Binding {
 	}
 	var bindings []key.Binding
 	if len(f.labels) > 1 {
-		bindings = append(bindings, f.keyPrevTab, f.keyNextTab)
+		bindings = append(bindings, f.tabBindings()...)
 	}
 	if f.activeIdx < f.numQuestions {
 		bindings = append(bindings, f.questions[f.activeIdx].ShortHelp()...)
 	}
 	return bindings
+}
+
+// tabBindings are the step-switch hints. While text is being typed,
+// only the keys that still switch steps are advertised.
+func (f *QuestionForm) tabBindings() []key.Binding {
+	if !f.capturesText() {
+		return []key.Binding{f.keyPrevTab, f.keyNextTab}
+	}
+	return []key.Binding{textSafeBinding(f.keyPrevTab), textSafeBinding(f.keyNextTab)}
+}
+
+// textSafeBinding returns b without its printable single-rune keys,
+// which a focused text field takes as input. The help names the first
+// key the copy still fires on.
+func textSafeBinding(b key.Binding) key.Binding {
+	remaining := slices.DeleteFunc(slices.Clone(b.Keys()), func(k string) bool {
+		return utf8.RuneCountInString(k) == 1
+	})
+	if len(remaining) == len(b.Keys()) || len(remaining) == 0 {
+		return b
+	}
+	return key.NewBinding(
+		key.WithKeys(remaining...),
+		key.WithHelp(remaining[0], b.Help().Desc),
+	)
 }
 
 // stepRows is the height of the step line and the blank under it.
