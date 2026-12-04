@@ -246,6 +246,9 @@ type backgroundRun struct {
 	childSession  string
 	parentSession string
 	agentName     string
+	// spec is what a resume needs to run this dispatch again in its own
+	// child session, and whether that is possible at all.
+	spec dispatchSpec
 
 	mu sync.Mutex
 	// status is the run's lifecycle; the run has finished exactly when
@@ -256,6 +259,66 @@ type backgroundRun struct {
 	worktree  *WorktreeResult
 	queued    bool
 	collected bool
+	// noAutoResume marks a run harness must not restart on its own: it
+	// already was, or the orchestrator stopped it deliberately. An
+	// explicit resume still works.
+	noAutoResume bool
+}
+
+// setSpec records what continuing this dispatch needs. It is called once, as
+// the dispatch starts.
+func (r *backgroundRun) setSpec(spec dispatchSpec) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.spec = spec
+}
+
+// resumable reports whether the run stopped without finishing and can be
+// continued in its child session.
+func (r *backgroundRun) resumable() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.spec.resumable && r.status.IsResumable()
+}
+
+// finished reports whether the run is over, without taking anything.
+func (r *backgroundRun) finished() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.status.IsTerminal()
+}
+
+// reactivate prepares a finished run to be resumed: the result it collected
+// last time is dropped, and its status goes back to running. It reports false
+// when the run is still live, which no resume may interrupt.
+func (r *backgroundRun) reactivate() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.status.IsTerminal() {
+		return false
+	}
+	r.status = subagents.StatusRunning
+	r.result = ""
+	r.resultErr = false
+	r.collected = false
+	r.queued = true
+	return true
+}
+
+// suppressAutoResume records that harness must not restart this run on its
+// own: it already did once, or the run was stopped deliberately.
+func (r *backgroundRun) suppressAutoResume() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.noAutoResume = true
+}
+
+// autoResumeSuppressed reports whether harness must leave the run alone until
+// something asks for it explicitly.
+func (r *backgroundRun) autoResumeSuppressed() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.noAutoResume
 }
 
 // finish records the terminal state exactly once. Later calls are no-ops so

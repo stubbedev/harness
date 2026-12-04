@@ -475,6 +475,14 @@ func (w *AppWorkspace) RunningSubagents(parentSessionID string) []RunningSubagen
 	if w.app.SubagentRuntime == nil {
 		return nil
 	}
+	// A process that starts after sub-agents died has no record of them;
+	// the session's transcript does. Registering the interrupted ones first
+	// is what puts their rows (and their handles) back.
+	if w.app.AgentCoordinator != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), runningSubagentsEnrichTimeout)
+		w.app.AgentCoordinator.RecoverSubagents(ctx, parentSessionID)
+		cancel()
+	}
 	entries := w.app.SubagentRuntime.List(parentSessionID)
 	if len(entries) == 0 {
 		return nil
@@ -558,6 +566,14 @@ func (w *AppWorkspace) SteerAgent(ctx context.Context, childSessionID, text stri
 		return fmt.Errorf("agent is not initialized")
 	}
 	return w.app.AgentCoordinator.SteerSubagent(ctx, childSessionID, text)
+}
+
+// ResumeAgent continues an interrupted sub-agent in its own session.
+func (w *AppWorkspace) ResumeAgent(ctx context.Context, childSessionID string) error {
+	if w.app.AgentCoordinator == nil {
+		return fmt.Errorf("agent is not initialized")
+	}
+	return w.app.AgentCoordinator.ResumeSubagent(ctx, childSessionID, "you asked to continue it")
 }
 
 // AllSubagents returns all discovered subagent definitions projected to the

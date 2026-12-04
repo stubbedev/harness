@@ -173,6 +173,9 @@ func (c *coordinator) cancelSubagents(parentSession string, requested []string) 
 			gone = append(gone, fmt.Sprintf("%s (%s)", run.agentName, run.handle))
 			continue
 		}
+		// A deliberate stop is not something to restart on its own; the
+		// model can still ask for it explicitly with resume.
+		run.suppressAutoResume()
 		cancelled = append(cancelled, run)
 	}
 	var lines []string

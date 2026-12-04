@@ -509,6 +509,11 @@ type UI struct {
 	// cleared on the next sign of progress (message, new turn,
 	// session switch) so a stale backoff note never lingers.
 	retryNotice bool
+	// retryNoticeSession is the session whose provider request is backing
+	// off. A sub-agent's retry pins the same notice, so progress is judged
+	// against that session rather than the one on screen: the main turn
+	// may already be idle.
+	retryNoticeSession string
 
 	// mouse highlighting related state
 	lastClickTime time.Time
@@ -1196,6 +1201,18 @@ func (m *UI) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		isMain := msg.Payload.SessionID == m.session.ID
 		isViewed := m.agentView.shown != "" && msg.Payload.SessionID == m.agentView.shown
+		// Any message traffic on the session whose request is backing off
+		// means that run moved past the backoff: drop the retry notice. A
+		// sub-agent's retry is cleared by its own session's traffic, which
+		// otherwise takes the early return below and left the note pinned
+		// forever.
+		m.clearRetryNoticeFor(msg.Payload.SessionID)
+		// Any message traffic on the session whose request is backing off
+		// means that run moved past the backoff: drop the retry notice. A
+		// sub-agent's retry is cleared by its own session's traffic, which
+		// never reaches the transcript below and so used to leave the note
+		// pinned forever.
+		m.clearRetryNoticeFor(msg.Payload.SessionID)
 		if !isMain && !isViewed {
 			// Other sessions' traffic (unviewed subagents, unrelated
 			// sessions) never touches the transcript; child traffic
@@ -1242,11 +1259,6 @@ func (m *UI) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.chat.RemoveMessage(msg.Payload.ID)
 			}
 		}
-		// Any message traffic on the current session means the turn
-		// moved past the backoff: drop a lingering retry notice.
-		if isMain {
-			m.clearRetryNotice()
-		}
 	case pubsub.Event[history.File]:
 		cmds = append(cmds, m.handleFileEvent(msg.Payload))
 	case pubsub.Event[lsp.Event]:
@@ -1276,15 +1288,23 @@ func (m *UI) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.knownChildSessionIDs[e.ChildSessionID] = true
 				m.applyRunningSubagentInfo(childSessionInfo{
 					ChildSessionID: e.ChildSessionID,
+					Name:           e.Name,
 					Status:         e.Status,
+					StartedAt:      e.StartedAt,
 				})
 			}
 			if f := msg.Payload.Finished; f != nil {
 				m.knownChildSessionIDs[f.ChildSessionID] = true
 				m.applyRunningSubagentInfo(childSessionInfo{
 					ChildSessionID: f.ChildSessionID,
+					Name:           f.Name,
 					Status:         f.Status,
+					StartedAt:      f.StartedAt,
 				})
+				// A run that ended while backing off takes its retry notice
+				// with it: no later message of a failed child arrives to
+				// clear it.
+				m.clearRetryNoticeFor(f.ChildSessionID)
 			}
 		}
 		m.updateLayoutAndSize()
@@ -1309,7 +1329,9 @@ func (m *UI) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			for _, info := range msg.list {
 				m.applyRunningSubagentInfo(childSessionInfo{
 					ChildSessionID: info.ChildSessionID,
+					Name:           info.Name,
 					Status:         info.Status,
+					StartedAt:      info.StartedAt,
 				})
 			}
 			// Seed the child-session set from the fetch as well. On a session
@@ -3063,6 +3085,7 @@ func (m *UI) ShortHelp() []key.Binding {
 				binds,
 				k.Chat.UpDown,
 				k.Chat.Expand,
+				k.Chat.ResumeAgent,
 				k.Chat.ClearHighlight,
 			)
 		default:
@@ -3188,6 +3211,7 @@ func (m *UI) FullHelp() [][]key.Binding {
 				[]key.Binding{
 					k.Chat.UpDown,
 					k.Chat.Expand,
+					k.Chat.ResumeAgent,
 				},
 				[]key.Binding{
 					k.Chat.ClearHighlight,
@@ -4406,7 +4430,17 @@ func (m *UI) clearRetryNotice() {
 		return
 	}
 	m.retryNotice = false
+	m.retryNoticeSession = ""
 	m.status.ClearInfoMsg()
+}
+
+// clearRetryNoticeFor drops the retry notice when it belongs to sessionID:
+// that run made progress or ended, so its backoff is over. Other sessions'
+// traffic says nothing about it.
+func (m *UI) clearRetryNoticeFor(sessionID string) {
+	if m.retryNoticeSession == sessionID {
+		m.clearRetryNotice()
+	}
 }
 
 func (m *UI) handleAgentNotification(n notify.Notification) tea.Cmd {
@@ -4436,6 +4470,7 @@ func (m *UI) handleAgentNotification(n notify.Notification) tea.Cmd {
 		// are routine and would spam the desktop; the single toast
 		// fires on terminal failure (TypeAgentError) instead.
 		m.retryNotice = true
+		m.retryNoticeSession = n.SessionID
 		m.status.SetInfoMsg(util.InfoMsg{
 			Type: util.InfoTypeWarn,
 			Msg:  "Retrying provider request: " + n.Message,
@@ -4454,6 +4489,7 @@ func (m *UI) handleAgentNotification(n notify.Notification) tea.Cmd {
 	// clears its active request before publishing precisely so observers
 	// can re-probe. Drop the memoized busy state and re-fetch it and the
 	// prompt queue off-thread.
+	m.clearRetryNoticeFor(n.SessionID)
 	m.invalidateBusyCaches()
 	m.invalidatePromptQueue()
 	if cmd := m.dispatchBusyRefresh(); cmd != nil {

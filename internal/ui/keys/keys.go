@@ -91,6 +91,7 @@ type KeyMap struct {
 		ScrollLeft      key.Binding
 		ScrollRight     key.Binding
 		BackgroundTasks key.Binding
+		ResumeAgent     key.Binding
 	}
 
 	// Dialog holds the bindings every dialog consults.
@@ -459,6 +460,10 @@ func DefaultKeyMap() KeyMap {
 		key.WithKeys("ctrl+b"),
 		key.WithHelp("ctrl+b", "background tasks"),
 	)
+	km.Chat.ResumeAgent = key.NewBinding(
+		key.WithKeys("r"),
+		key.WithHelp("r", "resume agent"),
+	)
 
 	km.Dialog.Select = key.NewBinding(
 		key.WithKeys("enter", "ctrl+y"),
@@ -802,6 +807,7 @@ func (km *KeyMap) keybindActions() map[string]*key.Binding {
 		"chat.scroll_left":            &km.Chat.ScrollLeft,
 		"chat.scroll_right":           &km.Chat.ScrollRight,
 		"chat.background_tasks":       &km.Chat.BackgroundTasks,
+		"chat.resume_agent":           &km.Chat.ResumeAgent,
 
 		"dialog.select":                   &km.Dialog.Select,
 		"dialog.next":                     &km.Dialog.Next,

@@ -132,6 +132,8 @@ type testWorkspace struct {
 	// steeredSession/steeredText record the last SteerAgent call.
 	steeredSession string
 	steeredText    string
+	// resumedSession records the last ResumeAgent call.
+	resumedSession string
 	// jobs backs RunningJobs for the tasks strip's job rows.
 	jobs []workspace.RunningJobInfo
 }
@@ -163,6 +165,12 @@ func (w *testWorkspace) ListMessages(_ context.Context, sessionID string) ([]mes
 func (w *testWorkspace) SteerAgent(_ context.Context, childSessionID, text string) error {
 	w.steeredSession = childSessionID
 	w.steeredText = text
+	return nil
+}
+
+// ResumeAgent records the resume request so tests can assert on it.
+func (w *testWorkspace) ResumeAgent(_ context.Context, childSessionID string) error {
+	w.resumedSession = childSessionID
 	return nil
 }
 

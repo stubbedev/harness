@@ -595,9 +595,11 @@ func (m *UI) focusTranscript() {
 	m.chat.Focus()
 }
 
-// applyRunningSubagentInfo merges live runtime info (name, color, model,
-// status, tokens) into the matching task. A terminal status reaps the
-// task: the strip shows ongoing work only.
+// applyRunningSubagentInfo merges live runtime info (name, start time,
+// status, tokens) into the matching task, registering a row for an interrupted
+// run the session's own history did not surface. A terminal status reaps the
+// task, except an interrupted one: that run keeps its row because it can be
+// continued, and its row is how the user gets back to it.
 func (m *UI) applyRunningSubagentInfo(info childSessionInfo) {
 	if m.com == nil || m.com.Workspace == nil {
 		return
@@ -608,17 +610,61 @@ func (m *UI) applyRunningSubagentInfo(info childSessionInfo) {
 	}
 	task := m.agentTaskByToolCall(toolCallID)
 	if task == nil {
-		return
+		if !info.Status.IsResumable() {
+			return
+		}
+		startedAt := info.StartedAt
+		if startedAt.IsZero() {
+			startedAt = time.Now()
+		}
+		task = &agentTask{
+			toolCallID:     toolCallID,
+			childSessionID: info.ChildSessionID,
+			agentType:      info.Name,
+			status:         info.Status,
+			startedAt:      startedAt,
+			dispatched:     true,
+			background:     true,
+		}
+		m.agentTasks = append(m.agentTasks, task)
+		m.clampTaskCursor()
+		m.updateLayoutAndSize()
 	}
 	if task.childSessionID == "" {
 		task.childSessionID = info.ChildSessionID
 	}
-	if info.Status.IsTerminal() {
+	if info.Status.IsTerminal() && !info.Status.IsResumable() {
 		m.reapAgentTask(toolCallID)
 		return
 	}
 	if info.Status != "" {
 		task.status = info.Status
+	}
+}
+
+// resumeTaskAtCursor continues the interrupted agent under the strip cursor in
+// its own session. It reports an error for a row that has nothing to resume.
+func (m *UI) resumeTaskAtCursor() tea.Cmd {
+	if m.taskRowCount() == 0 {
+		return nil
+	}
+	m.clampTaskCursor()
+	row := m.taskRowAt(m.taskCursor)
+	if row.task == nil {
+		return nil
+	}
+	task := row.task
+	if task.status != subagents.StatusInterrupted || task.childSessionID == "" {
+		return util.ReportWarn("This agent cannot be resumed")
+	}
+	workspace, childSessionID := m.com.Workspace, task.childSessionID
+	return func() tea.Msg {
+		ctx, cancel := common.WorkspaceCallContext()
+		defer cancel()
+		if err := workspace.ResumeAgent(ctx, childSessionID); err != nil {
+			return util.InfoMsg{Type: util.InfoTypeError, Msg: fmt.Sprintf("Failed to resume agent: %v", err)}
+		}
+		return nil
 	}
 }
 
@@ -742,7 +788,9 @@ func (m *UI) reconcileBackgroundTasks(list []workspace.RunningSubagentInfo) {
 // feed it.
 type childSessionInfo struct {
 	ChildSessionID string
+	Name           string
 	Status         subagents.RunStatus
+	StartedAt      time.Time
 }
 
 // mainRowCount is the number of pinned rows ahead of the task rows:
@@ -918,6 +966,8 @@ func (m *UI) handleTaskKey(msg tea.KeyPressMsg) (bool, tea.Cmd) {
 		return true, nil
 	case key.Matches(msg, m.keyMap.Chat.DigIn), key.Matches(msg, m.keyMap.Chat.Expand):
 		return true, m.activateTaskAtCursor()
+	case key.Matches(msg, m.keyMap.Chat.ResumeAgent):
+		return true, m.resumeTaskAtCursor()
 	case key.Matches(msg, m.keyMap.Chat.ClearHighlight):
 		// Escape is the fast way back: from an agent's transcript it
 		// returns to main without hunting for the Main row.
@@ -1062,13 +1112,15 @@ func (m *UI) renderTasks(width int, now time.Time) string {
 // by the agents when there are any and by the jobs when they are all
 // the strip holds.
 func tasksHeader(t *styles.Styles, tasks []*agentTask, jobs, indent int) string {
-	running, retrying := 0, 0
+	running, retrying, interrupted := 0, 0, 0
 	for _, task := range tasks {
 		switch task.status {
 		case subagents.StatusRunning:
 			running++
 		case subagents.StatusRetrying:
 			retrying++
+		case subagents.StatusInterrupted:
+			interrupted++
 		default:
 		}
 	}
@@ -1083,6 +1135,9 @@ func tasksHeader(t *styles.Styles, tasks []*agentTask, jobs, indent int) string 
 	}
 	if retrying > 0 {
 		header += dim.Render(fmt.Sprintf(" · %d retrying", retrying))
+	}
+	if interrupted > 0 {
+		header += dim.Render(fmt.Sprintf(" · %d interrupted", interrupted))
 	}
 	switch {
 	case jobs == 1:
@@ -1153,6 +1208,9 @@ func (m *UI) visibleTaskCells(start, end int, now time.Time) []taskCells {
 		}
 		if task.status == subagents.StatusRetrying {
 			c.activity = "retrying"
+		}
+		if task.status == subagents.StatusInterrupted {
+			c.activity = "interrupted"
 		}
 		if !startedAt.IsZero() {
 			c.elapsed = common.FormatDuration(max(now.Sub(startedAt), 0))

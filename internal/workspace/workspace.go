@@ -223,6 +223,11 @@ type Workspace interface {
 	// step. It errors when the child is not running or (in client mode)
 	// steering is not wired for the remote protocol yet.
 	SteerAgent(ctx context.Context, childSessionID, text string) error
+	// ResumeAgent continues an interrupted sub-agent in its own session,
+	// which keeps the provider's cached prefix for that conversation. It
+	// errors when the agent finished cleanly or (in client mode) resuming
+	// is not wired for the remote protocol yet.
+	ResumeAgent(ctx context.Context, childSessionID string) error
 	AllSubagents() []SubagentDefInfo
 	DeleteUserSubagent(name string) error
 	SetSubagentDisabled(name string, disabled bool) error

@@ -36,20 +36,22 @@ func (c *errorCoordinator) RunAccepted(ctx context.Context, accept *agent.Accept
 	return nil, c.err
 }
 
-func (c *errorCoordinator) Warmup(context.Context) error                        { return nil }
-func (c *errorCoordinator) BeginAccepted(sessionID string) *agent.AcceptedRun   { return nil }
-func (c *errorCoordinator) Cancel(string)                                       {}
-func (c *errorCoordinator) CancelAll()                                          {}
-func (c *errorCoordinator) IsBusy() bool                                        { return false }
-func (c *errorCoordinator) IsSessionBusy(string) bool                           { return false }
-func (c *errorCoordinator) QueuedPrompts(string) int                            { return 0 }
-func (c *errorCoordinator) QueuedPromptsList(string) []string                   { return nil }
-func (c *errorCoordinator) ClearQueue(string)                                   {}
-func (c *errorCoordinator) Summarize(context.Context, string, string) error     { return nil }
-func (c *errorCoordinator) Model() agent.Model                                  { return agent.Model{} }
-func (c *errorCoordinator) UpdateModels(context.Context) error                  { return nil }
-func (c *errorCoordinator) GenerateTitle(context.Context, string, string)       {}
-func (c *errorCoordinator) SteerSubagent(context.Context, string, string) error { return nil }
+func (c *errorCoordinator) Warmup(context.Context) error                         { return nil }
+func (c *errorCoordinator) BeginAccepted(sessionID string) *agent.AcceptedRun    { return nil }
+func (c *errorCoordinator) Cancel(string)                                        {}
+func (c *errorCoordinator) CancelAll()                                           {}
+func (c *errorCoordinator) IsBusy() bool                                         { return false }
+func (c *errorCoordinator) IsSessionBusy(string) bool                            { return false }
+func (c *errorCoordinator) QueuedPrompts(string) int                             { return 0 }
+func (c *errorCoordinator) QueuedPromptsList(string) []string                    { return nil }
+func (c *errorCoordinator) ClearQueue(string)                                    {}
+func (c *errorCoordinator) Summarize(context.Context, string, string) error      { return nil }
+func (c *errorCoordinator) Model() agent.Model                                   { return agent.Model{} }
+func (c *errorCoordinator) UpdateModels(context.Context) error                   { return nil }
+func (c *errorCoordinator) GenerateTitle(context.Context, string, string)        {}
+func (c *errorCoordinator) SteerSubagent(context.Context, string, string) error  { return nil }
+func (c *errorCoordinator) ResumeSubagent(context.Context, string, string) error { return nil }
+func (c *errorCoordinator) RecoverSubagents(context.Context, string)             {}
 
 // insertRunCompleteWorkspace installs a workspace backed by a real
 // app.App (so the runCompletions broker exists) with the given

@@ -23,6 +23,10 @@ func (a *AgentControlToolRenderContext) label(running bool) string {
 		return "Cancelling agents"
 	case a.kind == agent.AgentCallCancel:
 		return "Cancelled agents"
+	case a.kind == agent.AgentCallResume && running:
+		return "Resuming agents"
+	case a.kind == agent.AgentCallResume:
+		return "Resumed agents"
 	case running:
 		return "Messaging agents"
 	default:
@@ -38,11 +42,16 @@ func (a *AgentControlToolRenderContext) RenderTool(sty *styles.Styles, width int
 			return nil, false
 		}
 		targets := "all running"
+		if a.kind == agent.AgentCallResume {
+			targets = "every interrupted agent"
+		}
 		if len(params.Handles) > 0 {
 			targets = strings.Join(params.Handles, ", ")
 		}
-		if a.kind == agent.AgentCallCancel {
+		switch a.kind {
+		case agent.AgentCallCancel, agent.AgentCallResume:
 			return []string{targets}, true
+		case agent.AgentCallDispatch, agent.AgentCallWait, agent.AgentCallMessage:
 		}
 		return []string{params.Message, "to", targets}, true
 	}, nil)

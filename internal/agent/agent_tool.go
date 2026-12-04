@@ -19,7 +19,6 @@ import (
 	"github.com/stubbedev/harness/internal/agent/tools"
 	"github.com/stubbedev/harness/internal/config"
 	"github.com/stubbedev/harness/internal/message"
-	"github.com/stubbedev/harness/internal/skills"
 	"github.com/stubbedev/harness/internal/subagents"
 )
 
@@ -56,6 +55,9 @@ type AgentDispatchParams struct {
 	Message string `json:"message,omitempty"`
 	// Cancel stops the running background agents named in Handles.
 	Cancel bool `json:"cancel,omitempty"`
+	// Resume continues the agents named in Handles in their own sessions,
+	// or every interrupted agent of the session when Handles is empty.
+	Resume bool `json:"resume,omitempty"`
 }
 
 // AgentType names the subagent a dispatch runs. Dispatch leans light: an
@@ -77,6 +79,7 @@ const (
 	AgentCallWait
 	AgentCallMessage
 	AgentCallCancel
+	AgentCallResume
 )
 
 // Kind classifies complete params.
@@ -88,22 +91,24 @@ func (p AgentDispatchParams) Kind() AgentCallKind {
 		return AgentCallMessage
 	case p.Cancel:
 		return AgentCallCancel
+	case p.Resume:
+		return AgentCallResume
 	default:
 		return AgentCallWait
 	}
 }
 
 // validateForm rejects a call that sets more than one of prompt,
-// message and cancel, which would leave its intent ambiguous.
+// message, cancel and resume, which would leave its intent ambiguous.
 func (p AgentDispatchParams) validateForm() error {
 	set := 0
-	for _, isSet := range []bool{p.Prompt != "", p.Message != "", p.Cancel} {
+	for _, isSet := range []bool{p.Prompt != "", p.Message != "", p.Cancel, p.Resume} {
 		if isSet {
 			set++
 		}
 	}
 	if set > 1 {
-		return errors.New(`set at most one of "prompt" (dispatch), "message" (message running agents) and "cancel" (cancel running agents)`)
+		return errors.New(`set at most one of "prompt" (dispatch), "message" (message running agents), "cancel" (cancel running agents) and "resume" (continue interrupted agents)`)
 	}
 	return nil
 }
@@ -239,7 +244,7 @@ func buildAgentDispatchInfo(activeSubagents []*subagents.Subagent) fantasy.ToolI
 			"handles": map[string]any{
 				"type":        "array",
 				"items":       map[string]any{"type": "string"},
-				"description": "Handles returned by earlier calls, for `message` or `cancel`.",
+				"description": "Handles returned by earlier calls, for `message`, `cancel` or `resume`.",
 			},
 			"message": map[string]any{
 				"type":        "string",
@@ -248,6 +253,10 @@ func buildAgentDispatchInfo(activeSubagents []*subagents.Subagent) fantasy.ToolI
 			"cancel": map[string]any{
 				"type":        "boolean",
 				"description": "Instead of dispatching, cancel the running or queued background agents in `handles`. Their results are still collected by the wait tool.",
+			},
+			"resume": map[string]any{
+				"type":        "boolean",
+				"description": "Instead of dispatching, continue the agents in `handles` (or every interrupted agent of this session when `handles` is empty) in the conversations they already had. Harness also does this on its own as a session's next turn starts.",
 			},
 		},
 		// Every field is optional -- the dispatching form needs a prompt,
@@ -317,26 +326,6 @@ func (l *lazyAgent) get(ctx context.Context) (SessionAgent, error) {
 // call-site symmetry with the other buildTools helpers; the task agent is now
 // built from the dispatch context instead, so nothing here consumes it.
 func (c *coordinator) agentTool(_ context.Context) (fantasy.AgentTool, error) {
-	taskCfg, ok := c.cfg.Config().Agents[config.AgentTask]
-	if !ok {
-		return nil, errors.New("task agent not configured")
-	}
-	coderCfg, ok := c.cfg.Config().Agents[config.AgentCoder]
-	if !ok {
-		return nil, errors.New("coder agent not configured")
-	}
-	fastCfg, ok := c.cfg.Config().Agents[config.AgentFast]
-	if !ok {
-		return nil, errors.New("fast agent not configured")
-	}
-	taskPr, err := taskPrompt(prompt.WithWorkingDir(c.cfg.WorkingDir()))
-	if err != nil {
-		return nil, err
-	}
-	fastPr, err := fastPrompt(prompt.WithWorkingDir(c.cfg.WorkingDir()))
-	if err != nil {
-		return nil, err
-	}
 	// The built-in agents are built on first dispatch, not here. Two reasons
 	// they do not go on c.readyWg: UpdateModels rebuilds this tool at the
 	// start of every turn — after that turn's readyWg.Wait — so a
@@ -351,12 +340,13 @@ func (c *coordinator) agentTool(_ context.Context) (fantasy.AgentTool, error) {
 	// away, with no backpressure across a burst of turns. Building on demand
 	// makes an unused tool free and matches the subagent dispatch path below,
 	// which also builds at dispatch time.
-	builtins := map[string]*lazyAgent{
-		config.AgentTask: {coord: c, prompt: taskPr, cfg: taskCfg},
-		// The fast agent is the task agent on the small model: the `small`
-		// alias routes buildAgent to the globally selected small model, the
-		// same one the coordinator already builds for summarization.
-		config.AgentFast: {coord: c, prompt: fastPr, cfg: fastCfg, model: subagentModel{Model: subagents.ModelAliasSmall}},
+	builtins := make(map[string]*lazyAgent, 2)
+	for _, agentType := range []string{config.AgentTask, config.AgentFast} {
+		lazy, err := c.builtinLazyAgent(agentType)
+		if err != nil {
+			return nil, err
+		}
+		builtins[agentType] = lazy
 	}
 
 	// The subagent_type enum is a point-in-time snapshot baked into the tool
@@ -387,6 +377,8 @@ func (c *coordinator) agentTool(_ context.Context) (fantasy.AgentTool, error) {
 				return c.messageSubagents(ctx, sessionID, params.Handles, params.Message), nil
 			case AgentCallCancel:
 				return c.cancelSubagents(sessionID, params.Handles), nil
+			case AgentCallResume:
+				return c.resumeSubagents(ctx, sessionID, params.Handles), nil
 			case AgentCallDispatch:
 			}
 			agentMessageID := tools.GetMessageFromContext(ctx)
@@ -484,38 +476,13 @@ func (c *coordinator) agentTool(_ context.Context) (fantasy.AgentTool, error) {
 				workingDir = isolated.workspace.store.WorkingDir()
 				workspace = isolated.workspace
 			}
-			agentCfg := sa.ToConfigAgent(coderCfg)
 			// Config-driven setup failures (prompt build, model/provider that
 			// passed discovery but fails at build) are surfaced as tool-error
 			// responses so the parent agent can report them and continue; a
 			// bare error would abort the whole turn.
-			activeSkills := c.activeSkillsList()
-			subPr, err := subagentPrompt(
-				sa,
-				activeSkills,
-				prompt.WithWorkingDir(workingDir),
-				// Reuse the skills the coordinator already holds instead of
-				// letting prompt.Build re-walk every configured skills path.
-				// This tool is Parallel, so N concurrent dispatches would
-				// otherwise each pay a full recursive walk before their first
-				// token.
-				prompt.WithAvailableSkillsXML(skills.ToPromptXML(activeSkills)),
-			)
+			agent, models, err := c.buildNamedSubagent(ctx, sa, workingDir, workspace)
 			if err != nil {
-				return fantasy.NewTextErrorResponse(fmt.Sprintf("build subagent prompt %q: %v", sa.Name, err)), nil
-			}
-			// Build on a local group and wait before running: the agent must
-			// not start promptless/toolless, and a build failure must land
-			// here as a tool error rather than in the coordinator-wide
-			// readyWg, whose sticky error would fail every subsequent turn.
-			var buildWg errgroup.Group
-			models := subagentModel{Effort: sa.Effort, Model: sa.Model, Provider: sa.Provider}
-			agent, err := c.buildAgent(ctx, subPr, agentCfg, true, models, &buildWg, workspace)
-			if err != nil {
-				return fantasy.NewTextErrorResponse(fmt.Sprintf("build subagent %q: %v", sa.Name, err)), nil
-			}
-			if err := buildWg.Wait(); err != nil {
-				return fantasy.NewTextErrorResponse(fmt.Sprintf("build subagent %q: %v", sa.Name, err)), nil
+				return fantasy.NewTextErrorResponse(err.Error()), nil
 			}
 
 			return dispatchRun(agent, models, sa.Name+" Agent Session", sa.Name, sa.ResolvedColor(), agent.Model().ModelCfg.Model)

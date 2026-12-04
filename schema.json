@@ -1092,6 +1092,7 @@
               "chat.new_session",
               "chat.page_down",
               "chat.page_up",
+              "chat.resume_agent",
               "chat.scroll_left",
               "chat.scroll_right",
               "chat.up",

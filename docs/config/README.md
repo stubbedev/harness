@@ -507,6 +507,7 @@ rewind picker. `editor.escape` only leaves prompt-history browsing.
 | `chat.new_session` | `ctrl+n` |
 | `chat.page_down` | `pgdown`, ` `, `f` |
 | `chat.page_up` | `pgup`, `b` |
+| `chat.resume_agent` | `r` |
 | `chat.scroll_left` | `shift+left`, `H` |
 | `chat.scroll_right` | `shift+right`, `L` |
 | `chat.up` | `up`, `ctrl+k`, `k` |

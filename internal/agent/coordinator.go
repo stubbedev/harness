@@ -104,6 +104,14 @@ type Coordinator interface {
 	// not running — a finished run never takes another step, so the
 	// message could not be delivered.
 	SteerSubagent(ctx context.Context, childSessionID, text string) error
+	// ResumeSubagent continues an interrupted sub-agent in its own child
+	// session, which keeps the provider's cached prefix for that
+	// conversation. It errors when nothing can be continued there.
+	ResumeSubagent(ctx context.Context, childSessionID, reason string) error
+	// RecoverSubagents registers the interrupted dispatches a session's
+	// transcript records, so a process that starts after they died can
+	// still show and continue them.
+	RecoverSubagents(ctx context.Context, sessionID string)
 	// RunningJobs reports a session's background shell jobs oldest
 	// first, terminal ones included: a status viewer keeps a row only
 	// while the job runs and needs the terminal state to reap it.
@@ -269,6 +277,11 @@ type coordinator struct {
 	// caller wired no database (some tests). A nil service disables the
 	// feature regardless of config.
 	memory memory.Service
+
+	// buildSubagent builds the agent a resumed dispatch runs. Nil means
+	// buildDispatchAgent, the real builder; tests install a stub so a
+	// resume can be driven without a full agent build.
+	buildSubagent func(context.Context, string) (SessionAgent, subagentModel, error)
 
 	// checkpoints records per-turn working-tree snapshots for rewind,
 	// or nil when disabled. Only the top-level coder agent uses it.
@@ -480,6 +493,12 @@ func (c *coordinator) run(ctx context.Context, accept *AcceptedRun, sessionID st
 	if prewarm := c.shellPrewarm.Load(); prewarm != nil {
 		(*prewarm)(sessionID)
 	}
+
+	// Whatever a previous turn or process left running is picked up here,
+	// before this turn reads the transcript: each interrupted child is
+	// continued in its own session, so the prefix the provider already
+	// cached for it is still the prefix it is sent.
+	c.autoResumeInterrupted(ctx, sessionID)
 
 	model := c.currentAgent.Model()
 	providerCfg, ok := c.cfg.Config().Providers.Get(model.ModelCfg.Provider)
@@ -2410,6 +2429,10 @@ type subAgentParams struct {
 	AgentModel      string
 	WorkspaceRoot   string
 	FinishWorkspace func(*fantasy.ToolResponse)
+	// Resume marks a run that continues a child session instead of starting
+	// one: Prompt is harness's own note, and the child's persisted
+	// conversation is what gives the provider's cache something to hit.
+	Resume bool
 	// Background runs the child detached from the dispatching turn: the
 	// dispatch tool call returns a handle immediately while the child runs
 	// to completion on its own goroutine (see runSubAgentBackground).
@@ -2512,6 +2535,10 @@ func (c *coordinator) executeSubAgentRun(runCtx, parentCtx context.Context, sess
 		defer func() { params.FinishWorkspace(&response) }()
 	}
 	defer tools.CloseTerminalSessionsOf(session.ID)
+	// A child session is a conversation of its own: whatever it left
+	// running when it died is picked up the same way a top-level
+	// session's work is.
+	c.autoResumeInterrupted(parentCtx, session.ID)
 	// Get model configuration
 	model := params.Agent.Model()
 	providerCfg, ok := c.cfg.Config().Providers.Get(model.ModelCfg.Provider)
@@ -2551,6 +2578,12 @@ func (c *coordinator) executeSubAgentRun(runCtx, parentCtx context.Context, sess
 	call := newModelCall(model, providerCfg, c.cfg.Config().Options.GetToolStepReasoningEffort())
 	call.SessionID = session.ID
 	call.Prompt = params.Prompt
+	if params.Resume {
+		// The resume note is harness context, not something the user
+		// typed: stored as a note row so it has a fixed place in the
+		// history the provider caches, and never rendered.
+		call.noteKind = message.ContextNoteResume
+	}
 	call.NonInteractive = true
 	call.OnAuthRefresh = authRefresh
 	result, err := params.Agent.Run(runCtx, call)
@@ -2596,7 +2629,19 @@ func (c *coordinator) executeSubAgentRun(runCtx, parentCtx context.Context, sess
 func (c *coordinator) runSubAgentBackground(ctx context.Context, session session.Session, params subAgentParams) (fantasy.ToolResponse, error) {
 	runCtx, cancelRun := context.WithCancel(context.WithoutCancel(ctx))
 	run, unregister := c.subagentRuns.registerBackground(params.SessionID, session.ID, params.AgentName, cancelRun)
-	c.runtime.Register(params.SessionID, session.ID, params.AgentName, params.AgentColor, params.AgentModel)
+	run.setSpec(params.spec(dispatchResumable(params)))
+	c.launchBackgroundRun(runCtx, cancelRun, unregister, session, params, run)
+
+	return withBackgroundMetadata(fantasy.NewTextResponse(fmt.Sprintf(
+		"Started background agent %q with handle %s. It runs independently of this tool call (queued until a concurrency slot frees): messages it sends you arrive as new user messages between your steps, and its result is collected by the %s tool, which returns as soon as any waited work finishes (wait_for: [%s]).",
+		params.AgentName, run.handle, toolname.Wait, run.handle)), []*backgroundRun{run}), nil
+}
+
+// launchBackgroundRun runs a registered child on its own goroutine and
+// returns at once. The caller owns the run's registration and passes the
+// matching cleanup funcs.
+func (c *coordinator) launchBackgroundRun(runCtx context.Context, cancelRun context.CancelFunc, unregister func(), child session.Session, params subAgentParams, run *backgroundRun) {
+	c.runtime.Register(params.SessionID, child.ID, params.AgentName, params.AgentColor, params.AgentModel)
 
 	c.background.add()
 	go func() {
@@ -2609,7 +2654,7 @@ func (c *coordinator) runSubAgentBackground(ctx context.Context, session session
 		defer func() {
 			unregister()
 			cancelRun()
-			c.runtime.Finish(session.ID, finalStatus)
+			c.runtime.Finish(child.ID, finalStatus)
 		}()
 		// A panic in the run or the hooks below must not kill the process
 		// or strand the wait tool on this handle: recover, record a failed
@@ -2618,27 +2663,41 @@ func (c *coordinator) runSubAgentBackground(ctx context.Context, session session
 			run.finish(subagents.StatusFailed, fantasy.NewTextErrorResponse(
 				fmt.Sprintf("Background subagent %s panicked; see the panic log", params.AgentName)))
 		})
-		resp, status := c.runQueuedSubAgent(runCtx, context.WithoutCancel(ctx), session, params, run)
+		resp, status := c.runQueuedSubAgent(runCtx, context.WithoutCancel(runCtx), child, params, run)
 		finalStatus = status
-		c.closeSubagentSteering(session.ID, &resp)
+		c.closeSubagentSteering(child.ID, &resp)
 
 		// A background child's send_message output goes to the live inbox
 		// directly; forward anything that nonetheless landed in the
 		// completion inbox so no message is stranded by a routing race.
-		for _, msg := range c.drainSubagentMessages(session.ID) {
+		for _, msg := range c.drainSubagentMessages(child.ID) {
 			if err := c.recordLiveSubagentMessage(run, msg); err != nil {
-				slog.Warn("Dropping stranded subagent message", "child_session", session.ID, "error", err)
+				slog.Warn("Dropping stranded subagent message", "child_session", child.ID, "error", err)
 			}
 		}
 		c.warnOnFabricatedPaths(params, &resp)
-		c.fireSubagentStopHooks(context.WithoutCancel(ctx), session.ID, params.AgentName, finalStatus, &resp)
+		c.fireSubagentStopHooks(context.WithoutCancel(runCtx), child.ID, params.AgentName, finalStatus, &resp)
 		run.finish(finalStatus, resp)
 		c.notifySubagentInbox(params.SessionID)
 	}()
+}
 
-	return withBackgroundMetadata(fantasy.NewTextResponse(fmt.Sprintf(
-		"Started background agent %q with handle %s. It runs independently of this tool call (queued until a concurrency slot frees): messages it sends you arrive as new user messages between your steps, and its result is collected by the %s tool, which returns as soon as any waited work finishes (wait_for: [%s]).",
-		params.AgentName, run.handle, toolname.Wait, run.handle)), []*backgroundRun{run}), nil
+// dispatchResumable reports whether a fresh dispatch's child session can be
+// continued in place. A worktree dispatch cannot: its tree is discarded with
+// the run.
+func dispatchResumable(params subAgentParams) bool {
+	return params.WorkspaceRoot == ""
+}
+
+// spec describes a dispatch to a resume: which agent runs it, what the strip
+// shows for it, and whether continuing it is possible at all.
+func (params subAgentParams) spec(resumable bool) dispatchSpec {
+	return dispatchSpec{
+		agentType: params.AgentName,
+		color:     params.AgentColor,
+		model:     params.AgentModel,
+		resumable: resumable,
+	}
 }
 
 func (c *coordinator) runQueuedSubAgent(runCtx, parentCtx context.Context, session session.Session, params subAgentParams, run *backgroundRun) (fantasy.ToolResponse, subagents.RunStatus) {
@@ -2963,6 +3022,11 @@ func (c *coordinator) forgetDeletedSessions(ctx context.Context) {
 
 // forgetSession drops everything the coordinator keeps for a session.
 func (c *coordinator) forgetSession(sessionID string) {
+	// Interrupted runs of a deleted session have no goroutine to clear their
+	// runtime entry, so drop it here.
+	for _, run := range c.subagentRuns.runsOf(sessionID) {
+		c.runtime.Forget(run.childSession)
+	}
 	c.subagentRuns.forgetSession(sessionID)
 	c.timers.forgetSession(sessionID)
 	c.jobs.forgetSession(sessionID)

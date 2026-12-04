@@ -297,3 +297,26 @@ func TestRuntime_ListOrderIsDeterministic(t *testing.T) {
 		require.Equal(t, first, rt.List("parent"))
 	}
 }
+
+// TestRuntime_InterruptedEntriesStayUntilPickedUp pins the row contract for
+// work that stopped without finishing: an interrupted run is announced as
+// such, stays in the list (unlike a finished one, which Finish removes) so
+// the user can still reach it, and is dropped when its session goes away.
+func TestRuntime_InterruptedEntriesStayUntilPickedUp(t *testing.T) {
+	t.Parallel()
+
+	rt := NewRuntime()
+	t.Cleanup(rt.Shutdown)
+
+	rt.RegisterInterrupted("parent", "child", "fast", "blue", "model-a", time.Unix(100, 0))
+
+	entries := rt.List("parent")
+	require.Len(t, entries, 1)
+	require.Equal(t, StatusInterrupted, entries[0].Status)
+	require.True(t, entries[0].Status.IsTerminal(), "nothing is running for an interrupted run")
+	require.True(t, entries[0].Status.IsResumable(), "an interrupted run can be continued")
+	require.False(t, StatusCompleted.IsResumable(), "a finished run has nothing to continue")
+
+	rt.Forget("child")
+	require.Empty(t, rt.List("parent"), "a dropped run takes its row with it")
+}

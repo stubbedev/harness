@@ -1382,3 +1382,77 @@ func TestReapedDispatchesAreScopedToTheirSession(t *testing.T) {
 	require.False(t, u.reapedAgentTasks.has("s1", "a1"))
 	require.Len(t, u.reapedAgentTasks.toolCallIDs, 1, "the set holds one session's dispatches")
 }
+
+// TestInterruptedAgentKeepsItsRow pins the strip contract for a run that
+// stopped without finishing: the runtime entry registers a row even though
+// the session's history holds no live dispatch for it, its status reads
+// interrupted, and the backstop reconciliation (which reaps anything not
+// running) leaves it alone because it can be resumed.
+func TestInterruptedAgentKeepsItsRow(t *testing.T) {
+	t.Parallel()
+
+	u := newTestUI()
+	u.state = uiChat
+	u.width = 120
+	u.com.Workspace = &testWorkspace{cfg: &config.Config{}}
+	u.session = &session.Session{ID: "parent"}
+
+	child := u.childSessionIDFor("m1", "a1")
+	u.applyRunningSubagentInfo(childSessionInfo{
+		ChildSessionID: child,
+		Name:           "fast",
+		Status:         subagents.StatusInterrupted,
+	})
+
+	task := u.agentTaskByToolCall("a1")
+	require.NotNil(t, task, "an interrupted run needs a row to be reachable from")
+	assert.Equal(t, child, task.childSessionID)
+	assert.Equal(t, subagents.StatusInterrupted, task.status)
+	assert.False(t, task.spinning(), "nothing is running for it")
+
+	u.reconcileBackgroundTasks(nil)
+	require.NotNil(t, u.agentTaskByToolCall("a1"),
+		"reconciliation reaps running work that vanished, not work that can be resumed")
+
+	out := ansi.Strip(u.renderTasks(u.width, time.Now()))
+	assert.Contains(t, out, "1 interrupted")
+}
+
+// TestResumeKeyContinuesTheInterruptedAgent pins the strip's resume key:
+// on an interrupted row it asks the workspace to continue that agent in
+// its own session, and on any other row it does nothing.
+func TestResumeKeyContinuesTheInterruptedAgent(t *testing.T) {
+	t.Parallel()
+
+	u := newTestUI()
+	u.state = uiChat
+	u.width = 120
+	ws := &testWorkspace{cfg: &config.Config{}}
+	u.com.Workspace = ws
+	u.session = &session.Session{ID: "parent"}
+	u.keyMap = DefaultKeyMap()
+
+	child := u.childSessionIDFor("m1", "a1")
+	u.applyRunningSubagentInfo(childSessionInfo{
+		ChildSessionID: child,
+		Name:           "fast",
+		Status:         subagents.StatusInterrupted,
+	})
+	u.focusTasks()
+	require.Equal(t, 0, u.taskCursor)
+
+	consumed, cmd := u.handleTaskKey(tea.KeyPressMsg{Code: 'r', Text: "r"})
+	require.True(t, consumed)
+	require.NotNil(t, cmd)
+	cmd()
+	assert.Equal(t, child, ws.resumedSession)
+
+	// A running row has nothing to resume.
+	ws.resumedSession = ""
+	u.agentTasks[0].status = subagents.StatusRunning
+	_, cmd = u.handleTaskKey(tea.KeyPressMsg{Code: 'r', Text: "r"})
+	if cmd != nil {
+		cmd()
+	}
+	assert.Empty(t, ws.resumedSession)
+}

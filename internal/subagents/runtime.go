@@ -31,12 +31,28 @@ const (
 	StatusCompleted RunStatus = "completed"
 	StatusCancelled RunStatus = "cancelled"
 	StatusFailed    RunStatus = "failed"
+	// StatusInterrupted is a run whose process or turn ended before it
+	// finished. Nothing is running for it, but it is not over: its child
+	// session holds work that can be continued, so it keeps its row and its
+	// handle and can be resumed.
+	StatusInterrupted RunStatus = "interrupted"
 )
 
 // IsTerminal reports whether a run in status s has ended.
 func (s RunStatus) IsTerminal() bool {
 	switch s {
-	case StatusCompleted, StatusCancelled, StatusFailed:
+	case StatusCompleted, StatusCancelled, StatusFailed, StatusInterrupted:
+		return true
+	default:
+		return false
+	}
+}
+
+// IsResumable reports whether a run in status s stopped without finishing and
+// can be continued in its own child session.
+func (s RunStatus) IsResumable() bool {
+	switch s {
+	case StatusCancelled, StatusFailed, StatusInterrupted:
 		return true
 	default:
 		return false
@@ -71,6 +87,19 @@ func NewRuntime() *Runtime {
 // Register records a new running sub-agent and publishes a RuntimeEvent.
 // It is a no-op when r is nil.
 func (r *Runtime) Register(parentSessionID, childSessionID, name, color, model string) RunningEntry {
+	return r.register(parentSessionID, childSessionID, name, color, model, StatusRunning, time.Now())
+}
+
+// RegisterInterrupted records a sub-agent that is not running but can be
+// resumed, so it keeps a row and the user can get back to it. startedAt is
+// when the interrupted run began, which may be long before this process. It
+// is a no-op when r is nil.
+func (r *Runtime) RegisterInterrupted(parentSessionID, childSessionID, name, color, model string, startedAt time.Time) RunningEntry {
+	return r.register(parentSessionID, childSessionID, name, color, model, StatusInterrupted, startedAt)
+}
+
+// register stores entry and publishes a RuntimeEvent.
+func (r *Runtime) register(parentSessionID, childSessionID, name, color, model string, status RunStatus, startedAt time.Time) RunningEntry {
 	if r == nil {
 		return RunningEntry{}
 	}
@@ -80,8 +109,8 @@ func (r *Runtime) Register(parentSessionID, childSessionID, name, color, model s
 		Name:            name,
 		Color:           color,
 		Model:           model,
-		Status:          StatusRunning,
-		StartedAt:       time.Now(),
+		Status:          status,
+		StartedAt:       startedAt,
 	}
 	r.mu.Lock()
 	r.entries[childSessionID] = entry
@@ -120,6 +149,24 @@ func (r *Runtime) Finish(childSessionID string, finalStatus RunStatus) {
 		Entries:         r.entriesFor(entry.ParentSessionID),
 		Finished:        &entry,
 	})
+}
+
+// Forget drops a sub-agent entry without announcing a terminal state, for a
+// run whose session no longer exists. It is a no-op when r is nil or the entry
+// is unknown.
+func (r *Runtime) Forget(childSessionID string) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	entry, ok := r.entries[childSessionID]
+	if ok {
+		delete(r.entries, childSessionID)
+	}
+	r.mu.Unlock()
+	if ok {
+		r.publish(entry.ParentSessionID)
+	}
 }
 
 // SetStatus updates the Status field of a running sub-agent and publishes a

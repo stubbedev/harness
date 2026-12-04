@@ -16,6 +16,7 @@ import (
 	"github.com/stubbedev/harness/internal/message"
 	"github.com/stubbedev/harness/internal/pubsub"
 	"github.com/stubbedev/harness/internal/session"
+	"github.com/stubbedev/harness/internal/subagents"
 	"github.com/stubbedev/harness/internal/ui/common"
 	"github.com/stubbedev/harness/internal/ui/dialog"
 	"github.com/stubbedev/harness/internal/ui/notification"
@@ -999,4 +1000,75 @@ func TestSessionSwitchTakesTheNewSessionsBusyState(t *testing.T) {
 	m.sessionLoadRequested = "s2"
 	m.Update(loadSessionMsg{session: &session.Session{ID: "s2"}, busy: false})
 	require.False(t, m.isAgentBusy())
+}
+
+// TestSubagentRetryNoticeClearsOnItsOwnSession pins the fix for a
+// sub-agent's retry notice pinning the status bar forever: the notice
+// remembers which session is backing off, and only that session's
+// progress clears it. Main-session traffic used to be the only clear
+// signal, and a child's run produces none of it after the dispatch call
+// returned.
+func TestSubagentRetryNoticeClearsOnItsOwnSession(t *testing.T) {
+	pinTTLs(t)
+
+	ws := &countingWorkspace{ready: true}
+	m := newBusyUI(ws)
+	warmCaches(m, true)
+
+	m.handleAgentNotification(notify.Notification{
+		SessionID: "child",
+		Type:      notify.TypeAgentRetrying,
+		Message:   "overloaded; retrying in 5s (attempt 1)",
+	})
+	require.True(t, m.retryNotice, "a sub-agent's retry pins the notice too")
+	require.Equal(t, "child", m.retryNoticeSession)
+
+	// Another session's traffic says nothing about this backoff.
+	_, cmd := m.Update(pubsub.Event[message.Message]{
+		Type:    pubsub.UpdatedEvent,
+		Payload: message.Message{ID: "m1", SessionID: "other", Role: message.Assistant},
+	})
+	runCmds(m, cmd)
+	require.True(t, m.retryNotice, "an unrelated session must not clear the notice")
+
+	// The retrying session's own traffic does.
+	_, cmd = m.Update(pubsub.Event[message.Message]{
+		Type:    pubsub.UpdatedEvent,
+		Payload: message.Message{ID: "m2", SessionID: "child", Role: message.Assistant},
+	})
+	runCmds(m, cmd)
+	require.False(t, m.retryNotice, "the retrying session's progress must clear it")
+	require.True(t, m.status.msg.IsEmpty())
+}
+
+// TestSubagentRetryNoticeClearsWhenItsRunEnds pins the other edge: a
+// child that fails or is cancelled while backing off takes the notice
+// with it, since no later message of a finished child arrives.
+func TestSubagentRetryNoticeClearsWhenItsRunEnds(t *testing.T) {
+	pinTTLs(t)
+
+	ws := &countingWorkspace{ready: true}
+	m := newBusyUI(ws)
+	warmCaches(m, true)
+
+	m.handleAgentNotification(notify.Notification{
+		SessionID: "child",
+		Type:      notify.TypeAgentRetrying,
+		Message:   "overloaded; retrying in 5s (attempt 1)",
+	})
+	require.True(t, m.retryNotice)
+
+	_, cmd := m.Update(pubsub.Event[subagents.RuntimeEvent]{
+		Type: pubsub.UpdatedEvent,
+		Payload: subagents.RuntimeEvent{
+			ParentSessionID: m.session.ID,
+			Finished: &subagents.RunningEntry{
+				ChildSessionID:  "child",
+				ParentSessionID: m.session.ID,
+				Status:          subagents.StatusFailed,
+			},
+		},
+	})
+	runCmds(m, cmd)
+	require.False(t, m.retryNotice, "a run that ended cannot still be backing off")
 }

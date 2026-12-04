@@ -83,10 +83,12 @@ func (s *runCoordinator) Summarize(context.Context, string, string) error {
 	return nil
 }
 
-func (s *runCoordinator) Model() agent.Model                                  { return agent.Model{} }
-func (s *runCoordinator) UpdateModels(context.Context) error                  { return nil }
-func (s *runCoordinator) GenerateTitle(context.Context, string, string)       {}
-func (s *runCoordinator) SteerSubagent(context.Context, string, string) error { return nil }
+func (s *runCoordinator) Model() agent.Model                                   { return agent.Model{} }
+func (s *runCoordinator) UpdateModels(context.Context) error                   { return nil }
+func (s *runCoordinator) GenerateTitle(context.Context, string, string)        {}
+func (s *runCoordinator) SteerSubagent(context.Context, string, string) error  { return nil }
+func (s *runCoordinator) ResumeSubagent(context.Context, string, string) error { return nil }
+func (s *runCoordinator) RecoverSubagents(context.Context, string)             {}
 
 func (s *runCoordinator) capturedCtx() context.Context {
 	s.mu.Lock()

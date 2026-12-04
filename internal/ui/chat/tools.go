@@ -296,7 +296,7 @@ func toolRendererFor(toolCall message.ToolCall) ToolRenderer {
 		switch _, kind, _ := agent.DecodeAgentCall(toolCall); kind {
 		case agent.AgentCallWait:
 			return &DispatcherWaitRenderContext{}
-		case agent.AgentCallMessage, agent.AgentCallCancel:
+		case agent.AgentCallMessage, agent.AgentCallCancel, agent.AgentCallResume:
 			return &AgentControlToolRenderContext{kind: kind}
 		case agent.AgentCallDispatch:
 		}

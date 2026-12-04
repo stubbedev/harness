@@ -57,8 +57,9 @@ func TestSubagentRegistryBackgroundRun(t *testing.T) {
 	require.True(t, r.inbox.isSteerable("child"))
 
 	unregister()
-	_, ok = r.lookupByChild("child")
-	require.False(t, ok, "unregister must drop the live route")
+	keptRoute, ok := r.lookupByChild("child")
+	require.True(t, ok, "the record stays reachable by child so it can be resumed")
+	require.Same(t, run, keptRoute)
 	require.False(t, r.isRunning("child"), "unregister must drop the cancel")
 	require.False(t, r.inbox.isSteerable("child"), "unregister must close steering")
 	require.False(t, r.cancel("child"))

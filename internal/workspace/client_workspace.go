@@ -587,6 +587,12 @@ func (w *ClientWorkspace) SteerAgent(_ context.Context, _, _ string) error {
 	return fmt.Errorf("steering a subagent is not supported in client/server mode")
 }
 
+// ResumeAgent returns an error in client mode: like steering, the remote
+// protocol does not carry subagent resumption yet.
+func (w *ClientWorkspace) ResumeAgent(_ context.Context, _ string) error {
+	return fmt.Errorf("resuming a subagent is not supported in client/server mode")
+}
+
 // AllSubagents returns nil in client mode.
 func (w *ClientWorkspace) AllSubagents() []SubagentDefInfo {
 	return nil

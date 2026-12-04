@@ -71,6 +71,12 @@ func (c *blockingCoordinator) SteerSubagent(context.Context, string, string) err
 	return nil
 }
 
+func (c *blockingCoordinator) ResumeSubagent(context.Context, string, string) error {
+	return nil
+}
+
+func (c *blockingCoordinator) RecoverSubagents(context.Context, string) {}
+
 func (c *blockingCoordinator) RunningJobs(string) []agent.JobInfo { return nil }
 
 // insertAgentWorkspace installs a synthetic workspace with the given
