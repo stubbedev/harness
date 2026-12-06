@@ -61,21 +61,28 @@ func (r *Registry) Has(event string) bool {
 // registry's working directory. Nil-safe: a nil registry reports "no
 // hooks ran".
 func (r *Registry) Run(ctx context.Context, ec EventContext) (AggregateResult, error) {
-	if !r.Has(ec.Event) {
+	if r == nil {
+		return AggregateResult{Decision: DecisionNone}, nil
+	}
+	// Failures that happened outside an event (an extension that never
+	// loaded) ride along with the next event, so they reach the turn's
+	// tool result instead of only the log.
+	pending := r.takePendingFailures()
+	if !r.Has(ec.Event) && len(pending) == 0 {
 		return AggregateResult{Decision: DecisionNone}, nil
 	}
 	if ec.CWD == "" {
 		ec.CWD = r.cwd
 	}
 
-	var dispatched []DispatchResult
+	dispatched := pending
 	// One payload per event: the shell hooks pipe it to their commands
 	// and the dispatchers hand it to their handlers, so it is marshalled
 	// here once rather than once per source.
 	payload := BuildEventPayload(ec)
 	if r.cfg != nil && len(r.cfg.Config().Hooks[ec.Event]) > 0 {
 		runner := NewRunner(r.cfg.Config().Hooks[ec.Event], r.cwd, r.projectDir)
-		dispatched = runner.resultsWithPayload(ctx, ec, payload)
+		dispatched = append(dispatched, runner.resultsWithPayload(ctx, ec, payload)...)
 	}
 	for _, d := range r.dispatchers {
 		if !d.Has(ec.Event) {
@@ -85,4 +92,24 @@ func (r *Registry) Run(ctx context.Context, ec EventContext) (AggregateResult, e
 	}
 
 	return finalizeAggregation(ec, dispatched)
+}
+
+// takePendingFailures drains the failures every attached dispatcher
+// reports outside an event. Draining rather than copying keeps a broken
+// extension one warning, not one per tool call.
+func (r *Registry) takePendingFailures() []DispatchResult {
+	var pending []DispatchResult
+	for _, d := range r.dispatchers {
+		reporter, ok := d.(FailureReporter)
+		if !ok {
+			continue
+		}
+		for _, failure := range reporter.TakeFailures() {
+			pending = append(pending, DispatchResult{
+				Name:   failure.Hook,
+				Result: HookResult{Decision: DecisionNone, Failure: &failure},
+			})
+		}
+	}
+	return pending
 }

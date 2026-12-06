@@ -71,7 +71,7 @@ func (in *instance) runHook(ctx context.Context, handler *hookHandler, payload [
 	event, err := jsonToLua(in.L, payload)
 	if err != nil {
 		slog.Warn("Failed to build hook payload for extension", "extension", in.ext.Name, "error", err)
-		return hooks.HookResult{Decision: hooks.DecisionNone}
+		return handlerFailure(err)
 	}
 
 	value, err := in.call(withDispatchGuard(ctx), handler.fn, event)
@@ -82,7 +82,7 @@ func (in *instance) runHook(ctx context.Context, handler *hookHandler, payload [
 			"event", handler.event,
 			"error", err,
 		)
-		return hooks.HookResult{Decision: hooks.DecisionNone}
+		return handlerFailure(err)
 	}
 	result, err := hookResult(value)
 	if err != nil {
@@ -95,6 +95,15 @@ func (in *instance) runHook(ctx context.Context, handler *hookHandler, payload [
 		return hooks.InvalidResult(err)
 	}
 	return result
+}
+
+// handlerFailure is a handler that raised: it has no opinion, but the
+// user has to know the policy did not actually run.
+func handlerFailure(err error) hooks.HookResult {
+	return hooks.HookResult{
+		Decision: hooks.DecisionNone,
+		Failure:  &hooks.Failure{Kind: hooks.FailureHandler, Reason: err.Error()},
+	}
 }
 
 // hookResult renders a handler's return value as a hook decision. A

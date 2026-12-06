@@ -179,6 +179,47 @@ end)
 	require.Equal(t, `unknown hook decision "reject"`, results[0].Result.Reason)
 }
 
+// A handler that raises answers nothing, so the verdict stands - but the
+// failure must travel with the result, not just to the log.
+func TestHookHandlerFailureIsReported(t *testing.T) {
+	t.Parallel()
+
+	root := writeExtension(t, "raiser", `
+harness.on("PreToolUse", function(event)
+  error("handler exploded")
+end)
+`)
+
+	results := dispatch(t, newHost(t, []string{root}), hooks.EventContext{
+		Event:     hooks.EventPreToolUse,
+		ToolName:  "shell",
+		ToolInput: `{"command":"ls"}`,
+	})
+	require.Len(t, results, 1)
+	require.Equal(t, hooks.DecisionNone, results[0].Result.Decision)
+	require.NotNil(t, results[0].Result.Failure)
+	require.Equal(t, hooks.FailureHandler, results[0].Result.Failure.Kind)
+	require.Contains(t, results[0].Result.Failure.Reason, "handler exploded")
+}
+
+// An extension that never loaded is invisible in the transcript unless
+// the host hands the failure to the next hook event.
+func TestHostReportsLoadFailuresOnce(t *testing.T) {
+	t.Parallel()
+
+	root := writeExtension(t, "broken", `this is not lua`)
+	host := newHost(t, []string{root})
+
+	failures := host.TakeFailures()
+	require.Len(t, failures, 1)
+	require.Equal(t, hooks.FailureLoad, failures[0].Kind)
+	require.Equal(t, "broken", failures[0].Hook)
+	require.NotEmpty(t, failures[0].Reason)
+
+	// Drained: one broken extension is one warning, not one per turn.
+	require.Empty(t, host.TakeFailures())
+}
+
 func TestHookHandlerRewritesPrompt(t *testing.T) {
 	t.Parallel()
 

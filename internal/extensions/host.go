@@ -65,6 +65,9 @@ type Host struct {
 	mu        sync.RWMutex
 	instances []*instance
 	states    []*State
+	// loadFailures holds the extensions that never loaded, waiting for
+	// the next hook event to carry them to the transcript.
+	loadFailures []hooks.Failure
 
 	httpOnce sync.Once
 	client   *http.Client
@@ -126,6 +129,11 @@ func New(ctx context.Context, opts Options) *Host {
 		if err := fails[i]; err != nil {
 			slog.Warn("Failed to load extension", "extension", ext.Name, "path", ext.EntryFile, "error", err)
 			states = append(states, &State{Name: ext.Name, Path: ext.EntryFile, State: StateError, Err: err})
+			h.loadFailures = append(h.loadFailures, hooks.Failure{
+				Hook:   ext.Name,
+				Kind:   hooks.FailureLoad,
+				Reason: err.Error(),
+			})
 			continue
 		}
 		in := loaded[i]
@@ -164,6 +172,21 @@ func (h *Host) Close() {
 		in.close()
 	}
 	h.instances = nil
+}
+
+// TakeFailures implements hooks.FailureReporter: it hands over the
+// extensions that failed to load so the next hook event's aggregate
+// carries them to the transcript. Draining keeps a broken extension one
+// warning rather than one per turn.
+func (h *Host) TakeFailures() []hooks.Failure {
+	if h == nil {
+		return nil
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	failures := h.loadFailures
+	h.loadFailures = nil
+	return failures
 }
 
 // States returns the per-extension load outcome, for diagnostics.

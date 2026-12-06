@@ -18,7 +18,7 @@ func TestHookDetailReportsInvalidDecision(t *testing.T) {
 
 	detail := ansi.Strip(hookDetail(&sty, hooks.HookInfo{
 		Name:     "fmt",
-		Decision: "invalid",
+		Decision: hooks.DecisionInvalid,
 		Reason:   "hook output unusable",
 	}))
 	require.Contains(t, detail, "WARN")

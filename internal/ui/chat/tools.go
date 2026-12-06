@@ -858,7 +858,6 @@ func toolPlainBody(sty *styles.Styles, opts *ToolRenderOpts, width int) string {
 	return sty.Tool.Body.Render(toolOutputPlainContent(sty, opts.Result.Content, width, opts.ExpandedContent))
 }
 
-
 // waitingForToolMessage builds the "Waiting for tool response..." label,
 // including how long the tool has been running and, when a turn is
 // active, the total elapsed turn time.
@@ -879,6 +878,16 @@ func toolEarlyStateContent(sty *styles.Styles, opts *ToolRenderOpts, width int) 
 	var msg string
 	switch opts.Status {
 	case ToolStatusError:
+		// A call a hook blocked never ran, so its failure is the policy's
+		// decision and reads as one, not as an ordinary tool error.
+		if opts.Result != nil {
+			if meta := hookMetadataFrom(opts.Result.Metadata); meta != nil {
+				if denial, blocked := meta.Blocked(); blocked {
+					msg = toolHookDecisionContent(sty, meta, denial, width, opts.ExpandedContent)
+					break
+				}
+			}
+		}
 		msg = toolErrorStateContent(sty, opts.Result, width, opts.ExpandedContent)
 	case ToolStatusCanceled:
 		msg = sty.Tool.StateCancelled.Render("Canceled.")
@@ -894,6 +903,30 @@ func toolEarlyStateContent(sty *styles.Styles, opts *ToolRenderOpts, width int) 
 		return "", false
 	}
 	return msg, true
+}
+
+// toolHookDecisionContent renders a call a hook blocked: the decision
+// and its reason in the hook indicator's own vocabulary, instead of the
+// ERROR row a tool failure gets. Approvals do not exist in this fork, so
+// the hook is the whole policy and its decisions have to read as such.
+func toolHookDecisionContent(sty *styles.Styles, meta *hooks.HookMetadata, denial hooks.HookInfo, width int, expanded bool) string {
+	verdict := "Denied"
+	if meta.Halt {
+		verdict = "Halted the turn"
+	}
+	head := sty.Tool.HookDeniedLabel.Render("Hook") + " " + sty.Tool.HookDenied.Render(verdict)
+	if denial.Reason == "" {
+		return head
+	}
+	if !expanded {
+		reason := ansi.Truncate(oneLine(denial.Reason), max(width-lipgloss.Width(head)-1, 1), "…")
+		return head + " " + sty.Tool.HookDeniedReason.Render(reason)
+	}
+	var out []string
+	for ln := range strings.SplitSeq(denial.Reason, "\n") {
+		out = append(out, sty.Tool.HookDeniedReason.Render(ln))
+	}
+	return head + "\n" + strings.Join(out, "\n")
 }
 
 // toolErrorStateContent renders a failed call: one line while the call is
@@ -1176,17 +1209,8 @@ func toolOutputSkillContent(sty *styles.Styles, name, description string) string
 // sanitized (newlines replaced with ¶) and truncated to fit the available
 // horizontal space.
 func toolOutputHookIndicator(sty *styles.Styles, metadata string, width int) string {
-	if metadata == "" {
-		return ""
-	}
-	var meta struct {
-		Hook *hooks.HookMetadata `json:"hook"`
-	}
-	if err := json.Unmarshal([]byte(metadata), &meta); err != nil || meta.Hook == nil {
-		return ""
-	}
-	h := meta.Hook
-	if len(h.Hooks) == 0 {
+	h := hookMetadataFrom(metadata)
+	if h == nil || len(h.Hooks) == 0 {
 		return ""
 	}
 
@@ -1237,11 +1261,52 @@ func toolOutputHookIndicator(sty *styles.Styles, metadata string, width int) str
 	}
 
 	var lines []string
+	// One line for the call's failures, above the per-hook detail, so
+	// the failures a turn ran into cannot be mistaken for healthy hooks.
+	if failures := h.Failures(); failures.Len() > 0 {
+		lines = append(lines, hookFailureSummary(sty, failures, width))
+	}
 	for i, hi := range h.Hooks {
 		name := truncateHookName(sanitizedNames[i], maxNameWidth)
 		lines = append(lines, renderHookLine(sty, hi, name, details[i], maxNameWidth, maxMatcherWidth))
 	}
 	return strings.Join(lines, "\n")
+}
+
+// hookMetadataFrom decodes the hook block of a tool result's metadata,
+// or nil when the call carried none. Every hook-aware renderer reads the
+// metadata through here.
+func hookMetadataFrom(metadata string) *hooks.HookMetadata {
+	if metadata == "" {
+		return nil
+	}
+	var meta struct {
+		Hook *hooks.HookMetadata `json:"hook"`
+	}
+	if err := json.Unmarshal([]byte(metadata), &meta); err != nil {
+		return nil
+	}
+	return meta.Hook
+}
+
+// hookFailureSummary renders a run's failures as one line: how many
+// there were and the first reason, with the hook lines below as the
+// detail it points at. The count and reason come from the typed
+// [hooks.Failures], never from the failure's prose.
+func hookFailureSummary(sty *styles.Styles, failures hooks.Failures, width int) string {
+	tag := sty.Tool.WarnTag.Render("WARN")
+	summary := common.Plural(failures.Len(), "hook failure")
+	if first, ok := failures.First(); ok {
+		if first.Reason != "" {
+			summary += " · " + oneLine(first.Reason)
+		} else if first.Hook != "" {
+			summary += " · " + first.Hook
+		}
+	}
+	if width > 0 {
+		summary = ansi.Truncate(summary, max(width-lipgloss.Width(tag)-1, 1), "…")
+	}
+	return tag + " " + sty.Tool.WarnMessage.Render(summary)
 }
 
 // truncateHookName truncates a hook name to fit within maxWidth cells,
@@ -1293,7 +1358,7 @@ func renderHookLine(sty *styles.Styles, hi hooks.HookInfo, rawName, detail strin
 
 	labelStyle := sty.Tool.HookLabel
 	arrowStyle := sty.Tool.HookArrow
-	if hi.Decision == "deny" {
+	if hi.Decision == hooks.DecisionDeny {
 		labelStyle = sty.Tool.HookDeniedLabel
 		arrowStyle = sty.Tool.HookDeniedLabel
 	}
@@ -1316,13 +1381,22 @@ func hookDetail(sty *styles.Styles, hi hooks.HookInfo) string {
 		denialMessage  = "Denied"
 		rewroteMessage = "Rewrote Output"
 	)
+	// A hook that failed delivered no verdict, whatever its decision
+	// reads as: say what went wrong instead of reporting OK.
+	if hi.Failure != nil {
+		failed := sty.Tool.WarnTag.Render("WARN")
+		if hi.Failure.Reason != "" {
+			return failed + " " + sty.Tool.WarnMessage.Render(hi.Failure.Reason)
+		}
+		return failed
+	}
 	switch hi.Decision {
-	case "deny":
+	case hooks.DecisionDeny:
 		if hi.Reason != "" {
 			return sty.Tool.HookDenied.Render(denialMessage) + " " + sty.Tool.HookDeniedReason.Render(hi.Reason)
 		}
 		return sty.Tool.HookDenied.Render(denialMessage)
-	case "invalid":
+	case hooks.DecisionInvalid:
 		// The hook ran but said something unusable, so it is not
 		// guarding anything: say so instead of reporting OK.
 		failed := sty.Tool.WarnTag.Render("WARN")
@@ -1330,7 +1404,7 @@ func hookDetail(sty *styles.Styles, hi hooks.HookInfo) string {
 			return failed + " " + sty.Tool.WarnMessage.Render(hi.Reason)
 		}
 		return failed
-	case "allow":
+	case hooks.DecisionAllow:
 		result := sty.Tool.HookOK.Render(okMessage)
 		if hi.InputRewrite {
 			result += " " + sty.Tool.HookRewrote.Render(rewroteMessage)
@@ -1396,7 +1470,7 @@ func toolOutputDiffContent(sty *styles.Styles, file, oldContent, newContent stri
 	if len(lines) > maxLines && !expanded {
 		truncMsg := sty.Tool.DiffTruncation.
 			Width(width).
-			Render(hiddenLinesHint(len(lines) - maxLines, false))
+			Render(hiddenLinesHint(len(lines)-maxLines, false))
 		formatted = strings.Join(lines[:maxLines], "\n") + "\n" + truncMsg
 	}
 
@@ -1438,8 +1512,10 @@ func toolOutputEditDiffContent(sty *styles.Styles, file string, meta tools.EditR
 	if len(lines) > maxLines && !expanded {
 		truncMsg := sty.Tool.DiffTruncation.
 			Width(width).
-			Render(hiddenLinesHint(len(lines) - maxLines, false))
-		formatted = truncMsg + "\n" + strings.Join(lines[:maxLines], "\n")
+			Render(hiddenLinesHint(len(lines)-maxLines, false))
+		// The hint closes the folded block, as it does for every other
+		// truncated body.
+		formatted = strings.Join(lines[:maxLines], "\n") + "\n" + truncMsg
 	}
 
 	// Add failed edits note if any exist.

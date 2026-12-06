@@ -229,7 +229,13 @@ func (r *Runner) runOne(parentCtx context.Context, hook config.HookConfig, envVa
 			)
 			// The goroutine may still be writing to stdout/stderr; do
 			// not read either buffer below this point.
-			return HookResult{Decision: DecisionNone}
+			return HookResult{
+				Decision: DecisionNone,
+				Failure: &Failure{
+					Kind:   FailureAbandoned,
+					Reason: fmt.Sprintf("still running %s after its deadline; abandoned", abandonGrace),
+				},
+			}
 		}
 	}
 
@@ -240,7 +246,13 @@ func (r *Runner) runOne(parentCtx context.Context, hook config.HookConfig, envVa
 		} else {
 			slog.Warn("Hook timed out", "command", hook.Command, "timeout", timeout)
 		}
-		return HookResult{Decision: DecisionNone}
+		return HookResult{
+			Decision: DecisionNone,
+			Failure: &Failure{
+				Kind:   FailureTimeout,
+				Reason: fmt.Sprintf("timed out after %s", timeout),
+			},
+		}
 	}
 
 	if err != nil {
@@ -268,15 +280,25 @@ func (r *Runner) runOne(parentCtx context.Context, hook config.HookConfig, envVa
 				Reason:   reason,
 			}
 		default:
-			// Other non-zero exits are non-blocking errors.
+			// Other non-zero exits are non-blocking errors, but the hook
+			// did not answer, so the failure travels with the result
+			// instead of only reaching the log.
+			stderrText := strings.TrimSpace(stderr.String())
 			slog.Warn(
 				"Hook failed with non-blocking error",
 				"command", hook.Command,
 				"exit_code", exitCode,
-				"stderr", strings.TrimSpace(stderr.String()),
+				"stderr", stderrText,
 				"error", err,
 			)
-			return HookResult{Decision: DecisionNone}
+			reason := fmt.Sprintf("exit %d", exitCode)
+			if stderrText != "" {
+				reason += ": " + stderrText
+			}
+			return HookResult{
+				Decision: DecisionNone,
+				Failure:  &Failure{Kind: FailureExit, Reason: reason},
+			}
 		}
 	}
 

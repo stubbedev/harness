@@ -298,7 +298,7 @@ func TestRunnerReportsUnusableOutputAsInvalid(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, DecisionNone, result.Decision, stdout)
 		require.Len(t, result.Hooks, 1)
-		require.Equal(t, "invalid", result.Hooks[0].Decision, stdout)
+		require.Equal(t, DecisionInvalid, result.Hooks[0].Decision, stdout)
 		require.NotEmpty(t, result.Hooks[0].Reason, stdout)
 		require.Empty(t, result.Reason, stdout)
 	}
@@ -698,9 +698,9 @@ func TestAggregationUpdatedInput(t *testing.T) {
 		}, `{"command":"orig"}`)
 		require.Equal(t, DecisionDeny, agg.Decision)
 		require.Equal(t, "hook input rewrite rejected: updated_input is not a JSON object", agg.Reason)
-		require.Equal(t, "deny", agg.Hooks[0].Decision)
+		require.Equal(t, DecisionDeny, agg.Hooks[0].Decision)
 		require.False(t, agg.Hooks[0].InputRewrite)
-		require.Equal(t, "allow", agg.Hooks[1].Decision)
+		require.Equal(t, DecisionAllow, agg.Hooks[1].Decision)
 	})
 
 	t.Run("malformed patch JSON denies the call", func(t *testing.T) {
@@ -826,6 +826,11 @@ func TestRunnerAbandonRaceSafety(t *testing.T) {
 
 	require.NoError(t, err)
 	require.Equal(t, DecisionNone, result.Decision)
+	require.Len(t, result.Hooks, 1)
+	abandoned := result.Hooks[0].Failure
+	require.NotNil(t, abandoned, "an abandoned hook is a failure, not no-opinion silence")
+	require.Equal(t, FailureAbandoned, abandoned.Kind)
+	require.Equal(t, EventPreToolUse, abandoned.Event)
 	// Abandon must happen at ~timeout + abandonGrace. Allow generous
 	// slack so CI noise doesn't flake the test.
 	require.Less(t, elapsed, 3500*time.Millisecond,

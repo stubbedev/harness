@@ -43,14 +43,37 @@ type HookMetadata struct {
 	Hooks        []HookInfo `json:"hooks,omitempty"`
 }
 
+// Failures returns the failures the hooks this metadata records ran
+// into, as the typed value the transcript renders as one line.
+func (m HookMetadata) Failures() Failures { return collectFailures(m.Hooks) }
+
+// Blocked returns the PreToolUse denial that stopped the call before it
+// ran, if a hook blocked it. PostToolUse denials are feedback on a call
+// that already ran, so they never count as blocking.
+func (m HookMetadata) Blocked() (HookInfo, bool) {
+	for _, hi := range m.Hooks {
+		if hi.Decision == DecisionDeny && hi.Event == EventPreToolUse {
+			return hi, true
+		}
+	}
+	return HookInfo{}, false
+}
+
 // HookInfo identifies a single hook that ran and its individual result.
 type HookInfo struct {
-	Name         string `json:"name"`
-	Matcher      string `json:"matcher,omitempty"`
-	Decision     string `json:"decision"`
-	Halt         bool   `json:"halt,omitempty"`
-	Reason       string `json:"reason,omitempty"`
-	InputRewrite bool   `json:"input_rewrite,omitempty"`
+	Name string `json:"name"`
+	// Event is the event the hook answered, so a renderer can tell the
+	// events' effects apart (a PreToolUse deny blocks, a PostToolUse one
+	// is feedback) without reading prose.
+	Event        string   `json:"event,omitempty"`
+	Matcher      string   `json:"matcher,omitempty"`
+	Decision     Decision `json:"decision"`
+	Halt         bool     `json:"halt,omitempty"`
+	Reason       string   `json:"reason,omitempty"`
+	InputRewrite bool     `json:"input_rewrite,omitempty"`
+	// Failure is set when the hook failed to deliver a verdict rather
+	// than deciding; the decision then carries no opinion.
+	Failure *Failure `json:"failure,omitempty"`
 }
 
 // Decision represents the outcome of a single hook execution.
@@ -79,6 +102,34 @@ func (d Decision) String() string {
 	}
 }
 
+// MarshalJSON writes the decision by name, the wire form hook metadata
+// has always carried.
+func (d Decision) MarshalJSON() ([]byte, error) { return json.Marshal(d.String()) }
+
+// UnmarshalJSON reads a decision name back into the typed value, so no
+// consumer has to compare strings. A name harness never writes maps to
+// DecisionInvalid rather than failing the whole metadata blob.
+func (d *Decision) UnmarshalJSON(data []byte) error {
+	var name string
+	if err := json.Unmarshal(data, &name); err != nil {
+		return err
+	}
+	switch name {
+	case "", "none":
+		*d = DecisionNone
+	case "invalid":
+		*d = DecisionInvalid
+	default:
+		parsed, err := ParseDecision(name)
+		if err != nil {
+			*d = DecisionInvalid
+			return nil
+		}
+		*d = parsed
+	}
+	return nil
+}
+
 func InvalidResult(err error) HookResult {
 	return HookResult{Decision: DecisionInvalid, Reason: err.Error()}
 }
@@ -91,13 +142,17 @@ type HookResult struct {
 	Context       string
 	UpdatedInput  string // Shallow-merge patch against tool_input (opaque JSON).
 	UpdatedPrompt string // Full replacement for the user prompt (UserPromptSubmit).
+	// Failure records why the hook produced no verdict, if it failed.
+	// The decision still reads as "no opinion": a hook that could not
+	// run must not block anything, but it must not vanish either.
+	Failure *Failure
 }
 
 // AggregateResult holds the combined outcome of all hooks for an event.
 type AggregateResult struct {
 	Decision      Decision
 	Halt          bool       // Any hook requested halt.
-	HookCount     int        // Number of hooks that ran.
+	HookCount     int        // Entries in Hooks: the hooks that ran, plus failures reported outside an event.
 	Hooks         []HookInfo // Info about each hook that ran (config order).
 	Reason        string     // Concatenated deny/halt reasons (newline-separated).
 	Context       string     // Concatenated context from all hooks.
@@ -140,7 +195,7 @@ func aggregate(event string, dispatched []DispatchResult, origToolInput string) 
 				anyPatch = true
 			}
 		}
-		infos[i] = DispatchResult{Name: d.Name, Matcher: d.Matcher, Result: r}.info()
+		infos[i] = DispatchResult{Name: d.Name, Matcher: d.Matcher, Result: r}.info(event)
 		switch r.Decision {
 		case DecisionDeny:
 			decision = DecisionDeny
@@ -260,6 +315,14 @@ type Dispatcher interface {
 	Dispatch(ctx context.Context, ec EventContext, payload []byte) []DispatchResult
 }
 
+// FailureReporter is implemented by a dispatcher with failures that are
+// not tied to one event - an extension that failed to load, so none of
+// its handlers exist. The registry drains them into the next event's
+// aggregate, which is how they reach the transcript.
+type FailureReporter interface {
+	TakeFailures() []Failure
+}
+
 // DispatchResult is one in-process handler's outcome, named for the
 // hook indicator the UI draws.
 type DispatchResult struct {
@@ -269,13 +332,28 @@ type DispatchResult struct {
 }
 
 // info renders a dispatch result the way runner results are rendered.
-func (d DispatchResult) info() HookInfo {
-	return HookInfo{
+// A failure is completed here rather than at its source: the event and
+// the hook's display name are what the aggregation knows and a single
+// runner invocation does not.
+func (d DispatchResult) info(event string) HookInfo {
+	info := HookInfo{
 		Name:         d.Name,
+		Event:        event,
 		Matcher:      d.Matcher,
-		Decision:     d.Result.Decision.String(),
+		Decision:     d.Result.Decision,
 		Halt:         d.Result.Halt,
 		Reason:       d.Result.Reason,
 		InputRewrite: d.Result.UpdatedInput != "",
 	}
+	if d.Result.Failure != nil {
+		failure := *d.Result.Failure
+		if failure.Hook == "" {
+			failure.Hook = d.Name
+		}
+		if failure.Event == "" {
+			failure.Event = event
+		}
+		info.Failure = &failure
+	}
+	return info
 }
