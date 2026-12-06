@@ -229,6 +229,10 @@ type highlightableMessageItem struct {
 	endLine     int
 	endCol      int
 	highlighter list.Highlighter
+
+	// cache holds the parsed content so a drag repaints instead of
+	// re-parsing this item on every mouse event.
+	cache list.HighlightCache
 }
 
 var _ list.Highlightable = (*highlightableMessageItem)(nil)
@@ -244,7 +248,7 @@ func (h *highlightableMessageItem) renderHighlighted(content string, width, heig
 		return content
 	}
 	area := image.Rect(0, 0, width, height)
-	return list.Highlight(content, area, h.startLine, h.startCol, h.endLine, h.endCol, h.highlighter)
+	return h.cache.Highlight(content, area, h.startLine, h.startCol, h.endLine, h.endCol, h.highlighter)
 }
 
 // SetHighlight implements [list.Highlightable]. Columns are in item

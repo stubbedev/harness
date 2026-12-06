@@ -46,10 +46,11 @@ func BenchmarkStringWarmRerender(b *testing.B) {
 		After("a.go", body+"one changed line\n").
 		Width(120)
 
-	dv.String()
+	_ = dv.String()
 	b.ReportAllocs()
-	b.ResetTimer()
-	for range b.N {
-		_ = dv.String()
+	for b.Loop() {
+		benchSink = dv.String()
 	}
 }
+
+var benchSink string

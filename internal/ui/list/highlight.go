@@ -213,6 +213,39 @@ func Highlight(content string, area image.Rectangle, startLine, startCol, endLin
 	return buf.Render()
 }
 
+// HighlightCache memoizes the ANSI parse of one piece of rendered content,
+// so a selection drag repaints a parsed buffer instead of re-parsing every
+// item in the drag range on every mouse event. The cached parse is never
+// mutated: each highlight works on a copy.
+type HighlightCache struct {
+	content string
+	width   int
+	height  int
+	parsed  *uv.Buffer
+}
+
+// Highlight highlights a region of content at the given area, reusing the
+// parse from a previous call when the content and area are unchanged.
+func (c *HighlightCache) Highlight(content string, area image.Rectangle, startLine, startCol, endLine, endCol int, highlighter Highlighter) string {
+	content = stringext.NormalizeSpace(content)
+	if startLine < 0 || startCol < 0 {
+		return content
+	}
+	if highlighter == nil {
+		highlighter = DefaultHighlighter
+	}
+
+	width, height := area.Dx(), area.Dy()
+	if c.parsed == nil || c.content != content || c.width != width || c.height != height {
+		c.content, c.width, c.height = content, width, height
+		c.parsed = parseBuffer(content, width, height, area)
+	}
+
+	buf := c.parsed.Clone()
+	paintHighlight(buf, area, startLine, startCol, endLine, endCol, highlighter)
+	return buf.Render()
+}
+
 // HighlightBuffer highlights a region of text within the given content and
 // region, returning a [uv.ScreenBuffer].
 func HighlightBuffer(content string, area image.Rectangle, startLine, startCol, endLine, endCol int, highlighter Highlighter) *uv.ScreenBuffer {
@@ -228,8 +261,22 @@ func HighlightBuffer(content string, area image.Rectangle, startLine, startCol, 
 
 	width, height := area.Dx(), area.Dy()
 	buf := uv.NewScreenBuffer(width, height)
-	styled := uv.NewStyledString(content)
-	styled.Draw(&buf, area)
+	buf.Buffer = parseBuffer(content, width, height, area)
+	paintHighlight(buf.Buffer, area, startLine, startCol, endLine, endCol, highlighter)
+	return &buf
+}
+
+// parseBuffer renders content into a new buffer of the given size.
+func parseBuffer(content string, width, height int, area image.Rectangle) *uv.Buffer {
+	buf := uv.NewScreenBuffer(width, height)
+	uv.NewStyledString(content).Draw(&buf, area)
+	return buf.Buffer
+}
+
+// paintHighlight applies the highlighter to the cells of an already parsed
+// buffer, in place.
+func paintHighlight(buf *uv.Buffer, area image.Rectangle, startLine, startCol, endLine, endCol int, highlighter Highlighter) {
+	width, height := area.Dx(), area.Dy()
 
 	// Treat -1 as "end of content"
 	if endLine < 0 {
@@ -301,8 +348,6 @@ func HighlightBuffer(content string, area image.Rectangle, startLine, startCol, 
 			}
 		}
 	}
-
-	return &buf
 }
 
 // ToHighlighter converts a [lipgloss.Style] to a [Highlighter].
