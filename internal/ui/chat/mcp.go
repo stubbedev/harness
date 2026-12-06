@@ -17,9 +17,12 @@ func (b *MCPToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *T
 		return toolErrorContent(sty, &message.ToolResult{Content: "Invalid tool name"}, width)
 	}
 	name := fmt.Sprintf("%s %s %s", sty.Tool.MCPName.Render(server), sty.Tool.MCPArrow.String(), sty.Tool.MCPToolName.Render(tool))
-	return renderStandardTool(sty, width, opts, name, func() ([]string, bool) {
-		return jsonToolParams(opts.ToolCall.Input)
+	return renderStandardTool(sty, width, opts, name, ToolOutcome{Duration: opts.Elapsed}, func() ([]string, bool) {
+		summary := ToolCallSummary(opts.ToolCall, opts.WorkingDir)
+		return []string{summary}, true
 	}, func() string {
-		return renderToolResultTextContent(sty, opts.Result.Content, toolResultContentWidths{Body: width, Diff: width}, opts.ExpandedContent)
+		args := expandedToolInputRows(sty, opts.ToolCall.Input, width, opts.ExpandedContent)
+		body := renderToolResultTextContent(sty, opts.Result.Content, toolResultContentWidths{Body: width, Diff: width}, opts.ExpandedContent)
+		return joinToolParts(args, body)
 	})
 }

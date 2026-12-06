@@ -60,7 +60,17 @@ func TestRenderToolResultTextContent(t *testing.T) {
 	styPtr := &sty
 	widths := toolResultContentWidths{Body: 80, Diff: 82}
 
-	t.Run("json branch", func(t *testing.T) {
+	t.Run("json body folds to a plain preview", func(t *testing.T) {
+		t.Parallel()
+		content := `{"a":1}`
+		expected := styPtr.Tool.Body.Render(toolOutputPlainContent(styPtr, content, widths.Body, false))
+		got := renderToolResultTextContent(styPtr, content, widths, false)
+		if got != expected {
+			t.Fatal("a folded JSON result must not be pretty-printed")
+		}
+	})
+
+	t.Run("json body pretty-prints when expanded", func(t *testing.T) {
 		t.Parallel()
 		content := `{"a":1}`
 		var result json.RawMessage
@@ -71,10 +81,10 @@ func TestRenderToolResultTextContent(t *testing.T) {
 		if err != nil {
 			t.Fatalf("json.MarshalIndent() error = %v", err)
 		}
-		expected := styPtr.Tool.Body.Render(toolOutputCodeContent(styPtr, "result.json", string(prettyResult), 0, widths.Body, false))
-		got := renderToolResultTextContent(styPtr, content, widths, false)
+		expected := styPtr.Tool.Body.Render(toolOutputCodeContent(styPtr, "result.json", string(prettyResult), 0, widths.Body, true))
+		got := renderToolResultTextContent(styPtr, content, widths, true)
 		if got != expected {
-			t.Fatal("renderToolResultTextContent() did not choose JSON rendering")
+			t.Fatal("an expanded JSON result must be pretty-printed")
 		}
 	})
 

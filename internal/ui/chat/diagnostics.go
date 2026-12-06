@@ -2,8 +2,10 @@ package chat
 
 import (
 	"encoding/json"
+	"fmt"
 	"maps"
 	"strconv"
+	"strings"
 
 	"github.com/stubbedev/harness/internal/agent/tools"
 	"github.com/stubbedev/harness/internal/lsp"
@@ -107,13 +109,25 @@ type DiagnosticsToolRenderContext struct {
 // RenderTool implements the [ToolRenderer] interface.
 func (d *DiagnosticsToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *ToolRenderOpts) string {
 	var params tools.LSPParams
-	return renderStandardTool(sty, width, opts, opts.Name, func() ([]string, bool) {
-		_ = json.Unmarshal([]byte(opts.ToolCall.Input), &params)
-		// Show "project" if no file path, otherwise show the file path.
-		if params.Path == "" {
-			return []string{"project"}, true
+	_ = json.Unmarshal([]byte(opts.ToolCall.Input), &params)
+	// The header count comes from the structured summary the tool wrote,
+	// not from the prose listing beneath it.
+	countNote := ""
+	if opts.Result != nil {
+		if counts, ok := resultDiagnosticCounts(opts.Result.Content, params.Path); ok {
+			countNote = liveCountNote(counts)
 		}
-		return []string{opts.ShortPath(params.Path)}, true
+	}
+	return renderStandardTool(sty, width, opts, opts.Name, ToolOutcome{Duration: opts.Elapsed}, func() ([]string, bool) {
+		// Show "project" if no file path, otherwise show the file path.
+		toolParams := []string{"project"}
+		if params.Path != "" {
+			toolParams = []string{opts.ShortPath(params.Path)}
+		}
+		if countNote != "" {
+			toolParams = append(toolParams, "", countNote)
+		}
+		return toolParams, true
 	}, func() string {
 		body := toolPlainBody(sty, opts, width)
 		if note := d.liveNote(opts, params.Path); note != "" {
@@ -121,6 +135,33 @@ func (d *DiagnosticsToolRenderContext) RenderTool(sty *styles.Styles, width int,
 		}
 		return body
 	})
+}
+
+// resultDiagnosticCounts reads the severity counts from the structured
+// <diagnostic_summary> block the diagnostics tool writes. A file call reports
+// that file's counts; a project call reports the project's. The prose listing
+// is not counted.
+func resultDiagnosticCounts(content, path string) (lsp.DiagnosticCounts, bool) {
+	_, summary, ok := strings.Cut(content, "<diagnostic_summary>")
+	if !ok {
+		return lsp.DiagnosticCounts{}, false
+	}
+	summary, _, _ = strings.Cut(summary, "</diagnostic_summary>")
+	label := "Project"
+	if path != "" {
+		label = "Current file"
+	}
+	for _, line := range strings.Split(summary, "\n") {
+		if !strings.HasPrefix(line, label+":") {
+			continue
+		}
+		var errs, warnings int
+		if n, _ := fmt.Sscanf(line, label+": %d errors, %d warnings", &errs, &warnings); n != 2 {
+			return lsp.DiagnosticCounts{}, false
+		}
+		return lsp.DiagnosticCounts{Error: errs, Warning: warnings}, true
+	}
+	return lsp.DiagnosticCounts{}, false
 }
 
 // liveNote describes the file's current state next to the report, when the

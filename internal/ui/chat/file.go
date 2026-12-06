@@ -38,7 +38,20 @@ func (v *ViewToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *
 		toolParams = append(toolParams, "offset", fmt.Sprintf("%d", params.Offset))
 	}
 
-	header := toolHeader(sty, opts.Name, width, opts, toolParams...)
+	// The file's own content, from the metadata when the call carries it.
+	var meta tools.ViewResponseMetadata
+	content := opts.Result.Content
+	if opts.Result != nil {
+		if err := json.Unmarshal([]byte(opts.Result.Metadata), &meta); err == nil && meta.Content != "" {
+			content = meta.Content
+		}
+	}
+
+	outcome := ToolOutcome{Duration: opts.Elapsed}
+	if content != "" && meta.ResourceType != tools.ViewResourceSkill {
+		outcome.Lines = lineCount(content)
+	}
+	header := toolHeaderWith(sty, opts.Name, width, opts, outcome, toolParams...)
 	if opts.Compact {
 		return header
 	}
@@ -57,13 +70,6 @@ func (v *ViewToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *
 		return joinToolParts(header, body)
 	}
 
-	// Try to get content from metadata first (contains actual file content).
-	var meta tools.ViewResponseMetadata
-	content := opts.Result.Content
-	if err := json.Unmarshal([]byte(opts.Result.Metadata), &meta); err == nil && meta.Content != "" {
-		content = meta.Content
-	}
-
 	// Handle skill content.
 	if meta.ResourceType == tools.ViewResourceSkill {
 		body := toolOutputSkillContent(sty, meta.ResourceName, meta.ResourceDescription)
@@ -77,6 +83,14 @@ func (v *ViewToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *
 	// Render code content with syntax highlighting.
 	body := toolOutputCodeContent(sty, params.FilePath, content, params.Offset, width, opts.ExpandedContent)
 	return joinToolParts(header, body)
+}
+
+// lineCount counts the lines a rendered body carries.
+func lineCount(content string) int {
+	if content == "" {
+		return 0
+	}
+	return strings.Count(content, "\n") + 1
 }
 
 // -----------------------------------------------------------------------------

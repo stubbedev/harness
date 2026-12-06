@@ -36,7 +36,7 @@ func (a *AgentControlToolRenderContext) label(running bool) string {
 
 // RenderTool implements the [ToolRenderer] interface.
 func (a *AgentControlToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *ToolRenderOpts) string {
-	return renderStandardTool(sty, width, opts, opts.Name, func() ([]string, bool) {
+	return renderStandardTool(sty, width, opts, opts.Name, ToolOutcome{Duration: opts.Elapsed}, func() ([]string, bool) {
 		var params agent.AgentDispatchParams
 		if err := json.Unmarshal([]byte(opts.ToolCall.Input), &params); err != nil {
 			return nil, false

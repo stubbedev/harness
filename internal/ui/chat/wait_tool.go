@@ -18,7 +18,20 @@ type WaitToolRenderContext struct{}
 
 // RenderTool implements the [ToolRenderer] interface.
 func (w *WaitToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *ToolRenderOpts) string {
-	return renderTimedResult(sty, width, opts, waitTargetSummary(opts.ToolCall.Input), false)
+	summary := waitTargetSummary(opts.ToolCall.Input)
+	// What the wait collected is its result's leading sentence. Folded
+	// into the header so a settled call says what came back, next to
+	// what it waited on.
+	if opts.Result != nil {
+		if collected, _ := splitWaitResult(opts.Result.Content); collected != "" {
+			if summary == "" {
+				summary = collected
+			} else {
+				summary += " \u00b7 " + collected
+			}
+		}
+	}
+	return renderTimedResult(sty, width, opts, summary, false)
 }
 
 // waitTargetSummary is what a wait call watches, parsed from its input.
@@ -52,7 +65,7 @@ func (w *DispatcherWaitRenderContext) RenderTool(sty *styles.Styles, width int, 
 	if opts.Result != nil {
 		outcome, reports = splitWaitResult(opts.Result.Content)
 	}
-	return renderStandardTool(sty, width, opts, label, func() ([]string, bool) {
+	return renderStandardTool(sty, width, opts, label, ToolOutcome{Duration: opts.Elapsed}, func() ([]string, bool) {
 		if outcome == "" {
 			return nil, true
 		}

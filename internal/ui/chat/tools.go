@@ -785,6 +785,7 @@ func renderStandardTool(
 	width int,
 	opts *ToolRenderOpts,
 	name string,
+	outcome ToolOutcome,
 	params func() ([]string, bool),
 	body func() string,
 ) string {
@@ -795,7 +796,7 @@ func renderStandardTool(
 	if !ok {
 		return toolErrorContent(sty, &message.ToolResult{Content: "Invalid parameters"}, width)
 	}
-	header := toolHeader(sty, name, width, opts, toolParams...)
+	header := toolHeaderWith(sty, name, width, opts, outcome, toolParams...)
 	if opts.Compact {
 		return header
 	}
@@ -857,19 +858,6 @@ func toolPlainBody(sty *styles.Styles, opts *ToolRenderOpts, width int) string {
 	return sty.Tool.Body.Render(toolOutputPlainContent(sty, opts.Result.Content, width, opts.ExpandedContent))
 }
 
-// jsonToolParams renders a call's whole input as its one header param, for
-// tools with no dedicated renderer.
-func jsonToolParams(input string) ([]string, bool) {
-	var params map[string]any
-	if err := json.Unmarshal([]byte(input), &params); err != nil {
-		return nil, false
-	}
-	if len(params) == 0 {
-		return nil, true
-	}
-	parsed, _ := json.Marshal(params)
-	return []string{string(parsed)}, true
-}
 
 // waitingForToolMessage builds the "Waiting for tool response..." label,
 // including how long the tool has been running and, when a turn is

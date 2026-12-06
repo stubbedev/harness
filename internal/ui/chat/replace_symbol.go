@@ -20,7 +20,12 @@ func (r *ReplaceSymbolToolRenderContext) RenderTool(sty *styles.Styles, width in
 	_ = json.Unmarshal([]byte(opts.ToolCall.Input), &params)
 
 	file := opts.ShortPath(params.Path)
-	header := toolHeader(sty, opts.Name, width, opts, params.Symbol, file)
+	outcome := ToolOutcome{Duration: opts.Elapsed}
+	if params.Path != "" {
+		// One replace_symbol call changes one file.
+		outcome.Files = 1
+	}
+	header := toolHeaderWith(sty, opts.Name, width, opts, outcome, params.Symbol, "", file)
 	if opts.Compact {
 		return header
 	}

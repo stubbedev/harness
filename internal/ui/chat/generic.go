@@ -11,12 +11,15 @@ type GenericToolRenderContext struct{}
 
 // RenderTool implements the [ToolRenderer] interface.
 func (g *GenericToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *ToolRenderOpts) string {
-	return renderStandardTool(sty, width, opts, humanizedToolName(opts.ToolCall.Name), func() ([]string, bool) {
-		return jsonToolParams(opts.ToolCall.Input)
+	return renderStandardTool(sty, width, opts, humanizedToolName(opts.ToolCall.Name), ToolOutcome{Duration: opts.Elapsed}, func() ([]string, bool) {
+		summary := ToolCallSummary(opts.ToolCall, opts.WorkingDir)
+		return []string{summary}, true
 	}, func() string {
+		args := expandedToolInputRows(sty, opts.ToolCall.Input, width, opts.ExpandedContent)
 		if opts.Result.Data != "" && strings.HasPrefix(opts.Result.MIMEType, "image/") {
-			return sty.Tool.Body.Render(toolOutputImageContent(sty, opts.Result.Data, opts.Result.MIMEType))
+			return joinToolParts(args, sty.Tool.Body.Render(toolOutputImageContent(sty, opts.Result.Data, opts.Result.MIMEType)))
 		}
-		return renderToolResultTextContent(sty, opts.Result.Content, toolResultContentWidths{Body: width, Diff: width}, opts.ExpandedContent)
+		body := renderToolResultTextContent(sty, opts.Result.Content, toolResultContentWidths{Body: width, Diff: width}, opts.ExpandedContent)
+		return joinToolParts(args, body)
 	})
 }
