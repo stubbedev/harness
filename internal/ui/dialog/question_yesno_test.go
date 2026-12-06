@@ -53,16 +53,16 @@ func TestYesNoKeys(t *testing.T) {
 		require.False(t, *resp.Yes)
 	})
 
-	t.Run("the default is no", func(t *testing.T) {
+	t.Run("the default is yes", func(t *testing.T) {
 		t.Parallel()
 
 		d := newTestYesNo(t)
 		resp := d.Response()
 		require.NotNil(t, resp.Yes)
-		require.False(t, *resp.Yes)
+		require.True(t, *resp.Yes, "the default matches the review step's Submit")
 	})
 
-	t.Run("moving the selection then confirming answers yes", func(t *testing.T) {
+	t.Run("moving the selection then confirming answers no", func(t *testing.T) {
 		t.Parallel()
 
 		d := newTestYesNo(t)
@@ -73,7 +73,7 @@ func TestYesNoKeys(t *testing.T) {
 
 		resp := d.Response()
 		require.NotNil(t, resp.Yes)
-		require.True(t, *resp.Yes)
+		require.False(t, *resp.Yes)
 	})
 
 	// Tabbing away from an answered question and back must keep the

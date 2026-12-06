@@ -54,9 +54,10 @@ func NewFreeText(sty *styles.Styles, req question.Question) *FreeText {
 	}
 }
 
-// HandleKey processes a key press. Returns true when the user has
-// submitted the answer.
-func (d *FreeText) HandleKey(msg tea.KeyPressMsg) (bool, tea.Cmd) {
+// handleKey processes a key press. The answer editor takes every
+// printable key, but leaves the close key to the form: a free-text
+// question has no textarea or note to close before the batch goes.
+func (d *FreeText) handleKey(msg tea.KeyPressMsg) keyResult {
 	switch {
 	case key.Matches(msg, d.keyEnter):
 		val := strings.TrimSpace(d.editor.Value())
@@ -64,24 +65,31 @@ func (d *FreeText) HandleKey(msg tea.KeyPressMsg) (bool, tea.Cmd) {
 			val = d.secret
 		}
 		if val == "" {
-			return false, nil
+			return consumed(nil)
 		}
 		d.lastResponse = question.Answer{QuestionID: d.Request.ID, FillInText: val}
-		return true, nil
+		return completed()
 	case key.Matches(msg, d.keyNew):
 		if !d.Request.Secret {
 			d.editor.InsertRune('\n')
 		}
-		return false, nil
+		return consumed(nil)
+	case key.Matches(msg, CloseKey()):
+		return unconsumed()
 	default:
 		if d.Request.Secret {
 			d.handleSecretKey(msg)
-			return false, nil
+			return consumed(nil)
 		}
 		var cmd tea.Cmd
 		d.editor, cmd = d.editor.Update(msg)
-		return false, cmd
+		return consumed(cmd)
 	}
+}
+
+// HandleKey implements InlineEditor.
+func (d *FreeText) HandleKey(msg tea.KeyPressMsg) (bool, tea.Cmd) {
+	return d.handleKey(msg).inline()
 }
 
 // handleSecretKey accumulates a masked single-line answer: printable
@@ -99,8 +107,20 @@ func (d *FreeText) handleSecretKey(msg tea.KeyPressMsg) {
 		return
 	}
 	if msg.Text != "" {
-		d.secret += msg.Text
+		d.appendSecret(msg.Text)
 	}
+}
+
+// appendSecret appends typed or pasted text to the masked answer. The
+// answer is one line, so line breaks carry nothing to show and are
+// dropped rather than counted into the mask.
+func (d *FreeText) appendSecret(text string) {
+	d.secret += strings.Map(func(r rune) rune {
+		if r == '\n' || r == '\r' {
+			return -1
+		}
+		return r
+	}, text)
 }
 
 // capturesText reports true: the answer editor takes every printable
@@ -194,8 +214,14 @@ func (d *FreeText) HandleWheel(_, deltaY float64) {
 	}
 }
 
-// HandlePaste forwards paste events to the answer textarea.
+// HandlePaste forwards paste events to the answer textarea, or to the
+// masked answer of a secret question so the text is not dropped into
+// an editor that is never read.
 func (d *FreeText) HandlePaste(msg tea.PasteMsg) tea.Cmd {
+	if d.Request.Secret {
+		d.appendSecret(msg.Content)
+		return nil
+	}
 	var cmd tea.Cmd
 	d.editor, cmd = d.editor.Update(msg)
 	return cmd

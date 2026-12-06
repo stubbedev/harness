@@ -2,6 +2,7 @@ package dialog
 
 import (
 	"image"
+	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
@@ -37,7 +38,37 @@ type ftDrawer interface {
 	Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor
 }
 
-// The question textareas all draw bar + prompt + editor content, so
+// A paste into a secret answer goes through the masked path. It used
+// to land in the editor, which a secret question never reads, so the
+// text vanished.
+func TestSecretPasteIsMasked(t *testing.T) {
+	t.Parallel()
+
+	s := styles.CharmtonePantera()
+	d := NewFreeText(&s, question.Question{ID: "q1", Type: question.TypeFreeText, Text: "Token?", Secret: true})
+	d.SetFocused(true)
+
+	d.HandlePaste(tea.PasteMsg{Content: "hunter2\n"})
+
+	require.Equal(t, "hunter2", d.Response().FillInText)
+	_, rows := drawRows(t, d, 80, 12)
+	require.Contains(t, strings.Join(rows, "\n"), "*******")
+	require.NotContains(t, strings.Join(rows, "\n"), "hunter2")
+}
+
+// A paste into an ordinary answer still lands in the textarea.
+func TestPlainPasteLandsInEditor(t *testing.T) {
+	t.Parallel()
+
+	s := styles.CharmtonePantera()
+	d := NewFreeText(&s, question.Question{ID: "q1", Type: question.TypeFreeText, Text: "Why?"})
+	d.SetFocused(true)
+
+	d.HandlePaste(tea.PasteMsg{Content: "because"})
+
+	require.Equal(t, "because", d.editor.Value())
+}
+
 // the hardware cursor must land exactly on the cell after the typed
 // text. The fill-in prompt used to place it one cell short.
 func TestQuestionCursorPlacement(t *testing.T) {

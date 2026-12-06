@@ -9,6 +9,7 @@ import (
 
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/stubbedev/harness/internal/question"
@@ -26,7 +27,34 @@ type questionResponder interface {
 	// capturesText reports whether a text field owns the keyboard, so
 	// the form must not read printable keys as its own shortcuts.
 	capturesText() bool
+	// handleKey is HandleKey with the consumption of the key reported
+	// separately: a step that takes the close key to leave a note or
+	// a textarea says so, and the form cancels the batch only when no
+	// step took it.
+	handleKey(msg tea.KeyPressMsg) keyResult
 }
+
+// keyResult is how a question step reports a key press. consumed says
+// the step acted on it, so the form must not treat it as one of its
+// own shortcuts; done says the step's answer is complete.
+type keyResult struct {
+	consumed bool
+	done     bool
+	cmd      tea.Cmd
+}
+
+// consumed reports the step took the key without completing it.
+func consumed(cmd tea.Cmd) keyResult { return keyResult{consumed: true, cmd: cmd} }
+
+// completed reports the step took the key and its answer is done.
+func completed() keyResult { return keyResult{consumed: true, done: true} }
+
+// unconsumed reports the step left the key alone.
+func unconsumed() keyResult { return keyResult{} }
+
+// inline adapts the result to the InlineEditor contract, which only
+// carries whether the answer is done.
+func (r keyResult) inline() (bool, tea.Cmd) { return r.done, r.cmd }
 
 // QuestionForm presents one or more questions. A batch gets a step
 // line naming the questions and a review step at the end; each
@@ -239,27 +267,31 @@ func (f *QuestionForm) HandleKey(msg tea.KeyPressMsg) (bool, tea.Cmd) {
 	if f.isConfirmStep() {
 		return f.confirmComp.HandleKey(msg)
 	}
-
-	if key.Matches(msg, f.keyClose) {
-		f.cancel()
-		return true, nil
-	}
 	if f.activeIdx >= f.numQuestions {
 		return false, nil
 	}
 
-	done, cmd := f.questions[f.activeIdx].HandleKey(msg)
-	if !done {
-		return false, cmd
+	// The step gets the key first: only when it leaves the close key
+	// alone does it dismiss the whole batch.
+	res := f.questions[f.activeIdx].handleKey(msg)
+	if !res.consumed {
+		if key.Matches(msg, f.keyClose) {
+			f.cancel()
+			return true, nil
+		}
+		return false, res.cmd
+	}
+	if !res.done {
+		return false, res.cmd
 	}
 	f.storeAnswer(f.activeIdx)
 	if f.activeIdx < len(f.labels)-1 {
 		f.switchTab(f.activeIdx + 1)
 	} else if !f.hasConfirm {
 		f.submit()
-		return true, cmd
+		return true, res.cmd
 	}
-	return false, cmd
+	return false, res.cmd
 }
 
 // storeAnswer snapshots the active question's answer.
@@ -424,6 +456,31 @@ func (f *QuestionForm) DrawCollapsed(scr uv.Screen, area uv.Rectangle) {
 	uv.NewStyledString(line).Draw(scr, image.Rect(area.Min.X, area.Min.Y, area.Max.X, area.Min.Y+1))
 }
 
+// questionStepMarkerCells is the width of the state glyph and its
+// trailing space in front of every step name.
+const questionStepMarkerCells = 2
+
+// The step line's state glyphs. They carry the state the colour alone
+// used to, and every step reserves the same cells for one, so the
+// names do not shift as answers come in.
+const (
+	questionStepAnswered = styles.CheckIcon
+	questionStepCurrent  = "▸"
+	questionStepOpen     = " "
+)
+
+// stepMarker returns the glyph that says what state a step is in and
+// the style its name is drawn with.
+func (f *QuestionForm) stepMarker(idx int) (string, lipgloss.Style) {
+	switch {
+	case idx == f.activeIdx:
+		return questionStepCurrent, f.Styles.Editor.QuestionTitle
+	case f.isAnswered(idx):
+		return questionStepAnswered, f.Styles.Editor.QuestionUnselected
+	}
+	return questionStepOpen, f.Styles.Editor.QuestionNote
+}
+
 // getQuestionText returns the question text for the given step.
 func (f *QuestionForm) getQuestionText(idx int) string {
 	if idx < len(f.questions) {
@@ -461,9 +518,10 @@ func (f *QuestionForm) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	return nil
 }
 
-// drawSteps renders the questions' names on one line, the active one
-// lit and the answered ones plain. When the names do not fit, the
-// active one is shown with its position instead.
+// drawSteps renders the questions' names on one line, each behind a
+// state glyph: the current one is lit and pointed at, the answered
+// ones carry a check, the open ones a blank slot. When the names do
+// not fit, the active one is shown with its position instead.
 func (f *QuestionForm) drawSteps(scr uv.Screen, area uv.Rectangle) {
 	f.stepHits = nil
 	width := min(area.Dx(), questionMaxWidth)
@@ -475,13 +533,13 @@ func (f *QuestionForm) drawSteps(scr uv.Screen, area uv.Rectangle) {
 		if i > 0 {
 			natural += ansi.StringWidth(gap)
 		}
-		natural += ansi.StringWidth(label)
+		natural += questionStepMarkerCells + ansi.StringWidth(label)
 	}
 
 	compact := natural > width
 	if compact {
 		counter := fmt.Sprintf("· %d/%d", f.activeIdx+1, len(labels))
-		budget := width - ansi.StringWidth(counter) - 1
+		budget := width - ansi.StringWidth(counter) - 1 - questionStepMarkerCells
 		labels = []string{ansi.Truncate(f.labels[f.activeIdx], max(budget, 1), "…") + " " + counter}
 	}
 
@@ -496,20 +554,14 @@ func (f *QuestionForm) drawSteps(scr uv.Screen, area uv.Rectangle) {
 			line.WriteString(gap)
 			x += ansi.StringWidth(gap)
 		}
-		style := f.Styles.Editor.QuestionNote
-		switch {
-		case idx == f.activeIdx:
-			style = f.Styles.Editor.QuestionTitle
-		case f.isAnswered(idx):
-			style = f.Styles.Editor.QuestionUnselected
-		}
-		labelWidth := ansi.StringWidth(label)
-		if f.hoverY == area.Min.Y && f.hoverX >= area.Min.X+x && f.hoverX < area.Min.X+x+labelWidth && idx != f.activeIdx {
+		marker, style := f.stepMarker(idx)
+		stepWidth := questionStepMarkerCells + ansi.StringWidth(label)
+		if f.hoverY == area.Min.Y && f.hoverX >= area.Min.X+x && f.hoverX < area.Min.X+x+stepWidth && idx != f.activeIdx {
 			style = style.Underline(true)
 		}
-		line.WriteString(style.Render(label))
-		f.stepHits = append(f.stepHits, stepHit{idx: idx, minX: area.Min.X + x, maxX: area.Min.X + x + labelWidth})
-		x += labelWidth
+		line.WriteString(style.Render(marker + " " + label))
+		f.stepHits = append(f.stepHits, stepHit{idx: idx, minX: area.Min.X + x, maxX: area.Min.X + x + stepWidth})
+		x += stepWidth
 	}
 
 	uv.NewStyledString(line.String()).Draw(scr, image.Rect(area.Min.X, area.Min.Y, area.Min.X+width, area.Min.Y+1))

@@ -40,57 +40,50 @@ func (d *MultiChoice) marker(i int, active bool) string {
 	return d.Styles.Editor.QuestionCheckOff.Render()
 }
 
-// HandleKey processes key events. Returns true when the user has
-// submitted the answer.
-func (d *MultiChoice) HandleKey(msg tea.KeyPressMsg) (bool, tea.Cmd) {
-	if d.noteOpen(d.activeNoteKey) {
-		cmd, handled := d.handleNoteKey(msg, d.keyClose, func() {
-			d.leaveHover()
-			d.closeNote(d.noteKey())
-		})
-		if handled {
-			return false, cmd
-		}
+// handleKey processes key events. A quick-select digit toggles the
+// option it names; on a single choice the same digit answers it.
+func (d *MultiChoice) handleKey(msg tea.KeyPressMsg) keyResult {
+	if r, ok := d.noteTurn(msg); ok {
+		return r
 	}
-
-	if !d.fillIn.Focused() && d.activeNoteKey == "" {
-		if idx := d.numberKeyIndex(msg); idx >= 0 {
-			d.leaveHover()
-			d.cursorIdx = idx
-			d.toggle(idx)
-			return false, nil
-		}
+	if idx, ok := d.pickByNumber(msg); ok {
+		d.toggle(idx)
+		return consumed(nil)
 	}
-
-	if done, cmd, handled := d.handleFillInDone(msg); handled {
-		return done, cmd
+	if r, ok := d.handleFillInTurn(msg, d.keyDone); ok {
+		return r
 	}
 
 	switch {
 	case key.Matches(msg, d.keyDone):
 		if d.isFillIn() && !d.fillIn.Focused() {
-			return false, d.fillIn.Focus()
+			return consumed(d.fillIn.Focus())
 		}
-		return true, nil
+		return completed()
 	case key.Matches(msg, d.keyToggle):
 		d.adoptHover()
 		if d.isFillIn() {
 			if !d.fillIn.Focused() {
-				return false, d.fillIn.Focus()
+				return consumed(d.fillIn.Focus())
 			}
 			var cmd tea.Cmd
 			d.fillIn, cmd = d.fillIn.Update(msg)
-			return false, cmd
+			return consumed(cmd)
 		}
 		d.toggle(d.cursorIdx)
 	case key.Matches(msg, d.keyNote) && !d.fillIn.Focused():
 		d.adoptHover()
-		return false, d.openNote(d.noteKey())
+		return consumed(d.openNote(d.noteKey()))
 	}
 	if d.handleNavKey(msg) {
-		return false, nil
+		return consumed(nil)
 	}
-	return false, nil
+	return unconsumed()
+}
+
+// HandleKey implements InlineEditor.
+func (d *MultiChoice) HandleKey(msg tea.KeyPressMsg) (bool, tea.Cmd) {
+	return d.handleKey(msg).inline()
 }
 
 // toggle flips the selected state of option i.
@@ -100,22 +93,6 @@ func (d *MultiChoice) toggle(i int) {
 		return
 	}
 	d.selected[i] = true
-}
-
-// handleFillInDone handles the done key while the fill-in is focused:
-// a non-empty answer submits, an empty one closes the fill-in.
-func (d *MultiChoice) handleFillInDone(msg tea.KeyPressMsg) (done bool, cmd tea.Cmd, handled bool) {
-	if !d.isFillIn() || !d.fillIn.Focused() {
-		return false, nil, false
-	}
-	switch {
-	case key.Matches(msg, d.keyClose):
-		d.fillIn.Blur()
-		return false, nil, true
-	case key.Matches(msg, d.keyDone):
-		return strings.TrimSpace(d.fillIn.Value()) != "", nil, true
-	}
-	return false, d.handleFillInKey(msg), true
 }
 
 // Response returns the current answer, reflecting live toggle state so

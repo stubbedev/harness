@@ -45,7 +45,7 @@ func NewYesNo(sty *styles.Styles, req question.Question) *YesNo {
 	return &YesNo{
 		questionEditor: newQuestionEditor(sty),
 		Request:        req,
-		selectedNo:     true, // Default to "No" for safety.
+		selectedNo:     false, // Default to Yes, as the review step defaults to Submit.
 		hovered:        -1,
 		keyLeftRight:   keys.Merge("switch", q.Left, q.Right),
 		keyEnter:       q.Confirm,
@@ -54,32 +54,33 @@ func NewYesNo(sty *styles.Styles, req question.Question) *YesNo {
 	}
 }
 
-// HandleKey processes a key press. Returns true when the user has made
-// a choice.
-func (d *YesNo) HandleKey(msg tea.KeyPressMsg) (bool, tea.Cmd) {
-	if d.noteOpen(d.activeNoteKey) {
-		cmd, handled := d.handleNoteKey(msg, CloseKey(), func() { d.closeNote(questionNoteKey) })
-		if handled {
-			return false, cmd
-		}
+// handleKey processes a key press.
+func (d *YesNo) handleKey(msg tea.KeyPressMsg) keyResult {
+	if r, ok := d.handleNoteTurn(msg, CloseKey(), func() { d.closeNote(questionNoteKey) }); ok {
+		return r
 	}
 
 	switch {
 	case key.Matches(msg, d.keyLeftRight):
 		d.selectedNo = !d.selectedNo
-		return false, nil
+		return consumed(nil)
 	case key.Matches(msg, d.keyEnter):
-		return true, nil
+		return completed()
 	case key.Matches(msg, d.keyYes):
 		d.selectedNo = false
-		return true, nil
+		return completed()
 	case key.Matches(msg, d.keyNo):
 		d.selectedNo = true
-		return true, nil
+		return completed()
 	case key.Matches(msg, d.keyNote):
-		return false, d.openNote(questionNoteKey)
+		return consumed(d.openNote(questionNoteKey))
 	}
-	return false, nil
+	return unconsumed()
+}
+
+// HandleKey implements InlineEditor.
+func (d *YesNo) HandleKey(msg tea.KeyPressMsg) (bool, tea.Cmd) {
+	return d.handleKey(msg).inline()
 }
 
 // capturesText reports whether a text field owns the keyboard: the

@@ -94,6 +94,20 @@ func (e *questionEditor) noteOpen(noteKey string) bool {
 	return e.activeNoteKey == noteKey && e.noteEditor.Focused()
 }
 
+// handleNoteTurn hands a key to the open note, reporting whether the
+// note took it. A question's key handling calls this first, so an
+// open note keeps the close key for itself.
+func (e *questionEditor) handleNoteTurn(msg tea.KeyPressMsg, closeKey key.Binding, onClose func()) (keyResult, bool) {
+	if e.activeNoteKey == "" || !e.noteEditor.Focused() {
+		return keyResult{}, false
+	}
+	cmd, handled := e.handleNoteKey(msg, closeKey, onClose)
+	if !handled {
+		return keyResult{}, false
+	}
+	return consumed(cmd), true
+}
+
 // handleNoteKey processes keys when the note editor is focused. It
 // returns handled=false for the navigation keys so the caller can move
 // the cursor after closing the note. onClose is called for the close

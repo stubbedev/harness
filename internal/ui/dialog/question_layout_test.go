@@ -170,6 +170,103 @@ func TestQuestionFormEscapeCancels(t *testing.T) {
 	require.True(t, outcome.Cancelled)
 }
 
+// Escape belongs to the open note, not to the batch: the note closes,
+// the answers stay, and only a second escape dismisses the form. It
+// used to throw the whole batch away while the user was editing a
+// note.
+func TestQuestionFormEscapeClosesNoteFirst(t *testing.T) {
+	t.Parallel()
+
+	s := newQuestionStyles()
+	f := NewQuestionForm(s, question.Request{
+		ID: "batch",
+		Questions: []question.Question{
+			{ID: "q1", Type: question.TypeSingleChoice, Label: "Database", Text: "Which database?", Choices: []question.Choice{{ID: "a", Label: "PostgreSQL"}}},
+			{ID: "q2", Type: question.TypeYesNo, Label: "Deploy", Text: "Deploy?"},
+		},
+	})
+	f.SetFocused(true)
+
+	// Answer the first question and come back to open a note on it.
+	f.HandleKey(tea.KeyPressMsg{Code: tea.KeyEnter})
+	f.HandleKey(tea.KeyPressMsg{Code: tea.KeyLeft, Mod: tea.ModCtrl})
+
+	q := f.questions[0].(*SingleChoice)
+	f.HandleKey(noteKeyMsg())
+	require.True(t, q.noteOpen(q.activeNoteKey))
+
+	done, _ := f.HandleKey(tea.KeyPressMsg{Code: tea.KeyEscape})
+	require.False(t, done, "escape leaves the note, it does not dismiss the batch")
+	require.False(t, q.noteOpen(q.activeNoteKey))
+	require.True(t, f.isAnswered(0), "the answer survives closing the note")
+	_, ok := f.Outcome()
+	require.False(t, ok, "the batch is still open")
+
+	done, _ = f.HandleKey(tea.KeyPressMsg{Code: tea.KeyEscape})
+	require.True(t, done)
+	outcome, ok := f.Outcome()
+	require.True(t, ok)
+	require.True(t, outcome.Cancelled)
+}
+
+// Escape also belongs to a focused fill-in: it leaves the textarea
+// without answering, rather than submitting the question or throwing
+// the batch away.
+func TestQuestionFormEscapeLeavesFillIn(t *testing.T) {
+	t.Parallel()
+
+	s := newQuestionStyles()
+	f := NewQuestionForm(s, question.Request{
+		ID: "batch",
+		Questions: []question.Question{
+			{ID: "q1", Type: question.TypeSingleChoice, Text: "Which database?", Choices: []question.Choice{{ID: "a", Label: "PostgreSQL"}}},
+			{ID: "q2", Type: question.TypeYesNo, Text: "Deploy?"},
+		},
+	})
+	f.SetFocused(true)
+
+	q := f.questions[0].(*SingleChoice)
+	q.cursorIdx = len(q.Request.Choices)
+	q.fillIn.Focus()
+	q.fillIn.InsertRune('x')
+
+	done, _ := f.HandleKey(tea.KeyPressMsg{Code: tea.KeyEscape})
+	require.False(t, done)
+	require.False(t, q.fillIn.Focused(), "escape leaves the fill-in")
+	require.Equal(t, 0, f.activeIdx, "the question is not answered")
+}
+
+// The step line says which steps are answered and which is current
+// with a glyph rather than with colour alone, and a name keeps its
+// column as its state changes.
+func TestQuestionStepStateGlyphs(t *testing.T) {
+	t.Parallel()
+
+	s := newQuestionStyles()
+	f := NewQuestionForm(s, question.Request{
+		ID: "batch",
+		Questions: []question.Question{
+			{ID: "q1", Type: question.TypeYesNo, Label: "Deploy", Text: "Deploy?"},
+			{ID: "q2", Type: question.TypeYesNo, Label: "Restart", Text: "Restart?"},
+		},
+	})
+	f.SetFocused(true)
+
+	rows := renderComponent(t, f, 80, 20)
+	require.Contains(t, rows[0], questionStepCurrent+" Deploy")
+	require.Contains(t, rows[0], questionStepOpen+" Restart")
+	deployColumn := columnOf(rows[0], "Deploy")
+	require.GreaterOrEqual(t, deployColumn, 0)
+
+	f.HandleKey(tea.KeyPressMsg{Code: 'y', Text: "y"})
+
+	rows = renderComponent(t, f, 80, 20)
+	require.Contains(t, rows[0], questionStepAnswered+" Deploy", "an answered step carries a check")
+	require.Contains(t, rows[0], questionStepCurrent+" Restart", "the current step carries a pointer")
+	require.Equal(t, deployColumn, columnOf(rows[0], "Deploy"),
+		"a name keeps its column as its state changes")
+}
+
 // Answers survive moving between questions and are summarised on the
 // review step.
 func TestQuestionFormReview(t *testing.T) {

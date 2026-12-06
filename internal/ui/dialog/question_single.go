@@ -40,29 +40,17 @@ func (d *SingleChoice) marker(i int, active bool) string {
 	return d.Styles.Editor.QuestionNote.Render(label)
 }
 
-// HandleKey processes key events. Returns true when the user has made
-// a selection or dismissed the question.
-func (d *SingleChoice) HandleKey(msg tea.KeyPressMsg) (bool, tea.Cmd) {
-	if d.noteOpen(d.activeNoteKey) {
-		cmd, handled := d.handleNoteKey(msg, d.keyClose, func() {
-			d.leaveHover()
-			d.closeNote(d.noteKey())
-		})
-		if handled {
-			return false, cmd
-		}
+// handleKey processes key events. A quick-select digit answers with
+// the option it names; on a multi choice the same digit toggles it.
+func (d *SingleChoice) handleKey(msg tea.KeyPressMsg) keyResult {
+	if r, ok := d.noteTurn(msg); ok {
+		return r
 	}
-
-	if !d.fillIn.Focused() && d.activeNoteKey == "" {
-		if idx := d.numberKeyIndex(msg); idx >= 0 {
-			d.leaveHover()
-			d.cursorIdx = idx
-			return false, nil
-		}
+	if _, ok := d.pickByNumber(msg); ok {
+		return completed()
 	}
-
-	if done, cmd, handled := d.handleFillInSubmit(msg); handled {
-		return done, cmd
+	if r, ok := d.handleFillInTurn(msg, d.keyEnter); ok {
+		return r
 	}
 
 	switch {
@@ -70,38 +58,23 @@ func (d *SingleChoice) HandleKey(msg tea.KeyPressMsg) (bool, tea.Cmd) {
 		if d.mouseActive {
 			d.adoptHover()
 			if d.isFillIn() {
-				return false, d.fillIn.Focus()
+				return consumed(d.fillIn.Focus())
 			}
 		}
-		return true, nil
+		return completed()
 	case key.Matches(msg, d.keyNote) && !d.fillIn.Focused():
 		d.adoptHover()
-		return false, d.openNote(d.noteKey())
+		return consumed(d.openNote(d.noteKey()))
 	}
 	if d.handleNavKey(msg) {
-		return false, nil
+		return consumed(nil)
 	}
-	return false, nil
+	return unconsumed()
 }
 
-// handleFillInSubmit handles the confirm key while the fill-in is
-// focused: a non-empty answer submits, an empty one closes the
-// fill-in without answering.
-func (d *SingleChoice) handleFillInSubmit(msg tea.KeyPressMsg) (done bool, cmd tea.Cmd, handled bool) {
-	if !d.isFillIn() || !d.fillIn.Focused() {
-		return false, nil, false
-	}
-	switch {
-	case key.Matches(msg, d.keyClose):
-		d.fillIn.Blur()
-		return true, nil, true
-	case key.Matches(msg, d.keyEnter):
-		if strings.TrimSpace(d.fillIn.Value()) != "" {
-			return true, nil, true
-		}
-		return false, nil, true
-	}
-	return false, d.handleFillInKey(msg), true
+// HandleKey implements InlineEditor.
+func (d *SingleChoice) HandleKey(msg tea.KeyPressMsg) (bool, tea.Cmd) {
+	return d.handleKey(msg).inline()
 }
 
 // Response returns the current answer, reflecting live cursor and

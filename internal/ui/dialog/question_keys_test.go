@@ -227,6 +227,33 @@ func TestStepHintsFollowTyping(t *testing.T) {
 	require.Contains(t, hints, "]")
 }
 
+// A quick-select digit acts on the option it names in both choice
+// types: it answers the single choice, as it toggles the multi
+// choice, instead of only moving the cursor in the first.
+func TestNumberKeyQuickSelect(t *testing.T) {
+	t.Parallel()
+
+	t.Run("single choice answers", func(t *testing.T) {
+		t.Parallel()
+
+		d := newTestSingleChoice(t)
+		done, _ := d.HandleKey(runeKey('2'))
+
+		require.True(t, done, "the digit answers the question")
+		require.Equal(t, []string{"b"}, d.Response().SelectedIDs)
+	})
+
+	t.Run("multi choice toggles", func(t *testing.T) {
+		t.Parallel()
+
+		d := newTestMultiChoice(t)
+		done, _ := d.HandleKey(runeKey('2'))
+
+		require.False(t, done, "the digit only toggles the option")
+		require.Equal(t, []string{"b"}, d.Response().SelectedIDs)
+	})
+}
+
 // helpKeys returns the key labels of the given bindings' hints.
 func helpKeys(bindings []key.Binding) []string {
 	out := make([]string, 0, len(bindings))

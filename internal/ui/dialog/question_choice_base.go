@@ -2,6 +2,7 @@ package dialog
 
 import (
 	"strconv"
+	"strings"
 
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
@@ -129,12 +130,54 @@ func (c *choiceList) blurFillIn() {
 	}
 }
 
-// handleFillInKey processes keys when the fill-in textarea is focused.
-func (c *choiceList) handleFillInKey(msg tea.KeyPressMsg) tea.Cmd {
+// noteTurn hands a key to the open note of the option under the
+// cursor. It reports false when no note is open.
+func (c *choiceList) noteTurn(msg tea.KeyPressMsg) (keyResult, bool) {
+	return c.handleNoteTurn(msg, c.keyClose, func() {
+		c.leaveHover()
+		c.closeNote(c.noteKey())
+	})
+}
+
+// handleFillInTurn handles a key while the fill-in textarea is
+// focused: the close key leaves it without answering and the confirm
+// key answers with what was typed. Every other key is typed into the
+// textarea, so the report is always consumed.
+func (c *choiceList) handleFillInTurn(msg tea.KeyPressMsg, confirm key.Binding) (keyResult, bool) {
+	if !c.isFillIn() || !c.fillIn.Focused() {
+		return keyResult{}, false
+	}
 	switch {
 	case key.Matches(msg, c.keyClose):
 		c.fillIn.Blur()
-		return nil
+		return consumed(nil), true
+	case key.Matches(msg, confirm):
+		if strings.TrimSpace(c.fillIn.Value()) != "" {
+			return completed(), true
+		}
+		return consumed(nil), true
+	}
+	return consumed(c.handleFillInKey(msg)), true
+}
+
+// pickByNumber moves the cursor onto the option a quick-select digit
+// names, leaving the concrete type to act on it.
+func (c *choiceList) pickByNumber(msg tea.KeyPressMsg) (int, bool) {
+	if c.fillIn.Focused() || c.activeNoteKey != "" {
+		return -1, false
+	}
+	idx := c.numberKeyIndex(msg)
+	if idx < 0 {
+		return -1, false
+	}
+	c.leaveHover()
+	c.cursorIdx = idx
+	return idx, true
+}
+
+// handleFillInKey processes keys when the fill-in textarea is focused.
+func (c *choiceList) handleFillInKey(msg tea.KeyPressMsg) tea.Cmd {
+	switch {
 	case key.Matches(msg, c.keyUp):
 		c.leaveHover()
 		c.moveUp()

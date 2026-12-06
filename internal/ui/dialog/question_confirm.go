@@ -74,10 +74,10 @@ func NewConfirmComponent(sty *styles.Styles, title, description string, labels [
 		confirmYes:       true,
 		hovered:          -1,
 		keyLeftRight:     keys.Merge("switch", q.Left, q.Right),
-		keyYes:           q.Yes,
-		keyNo:            q.No,
+		keyYes:           keys.WithDesc(q.Yes, "submit"),
+		keyNo:            keys.WithDesc(q.No, "back"),
 		keyEnter:         q.Confirm,
-		keyClose:         CloseKey(),
+		keyClose:         keys.WithDesc(CloseKey(), "back"),
 		keyUp:            keys.WithDesc(q.Up, "scroll"),
 		keyDown:          keys.WithDesc(q.Down, "scroll"),
 	}
@@ -97,25 +97,35 @@ func (c *ConfirmComponent) HandleKey(msg tea.KeyPressMsg) (bool, tea.Cmd) {
 		c.confirmYes = !c.confirmYes
 		return false, nil
 	case key.Matches(msg, c.keyYes):
+		// y answers the review the way enter on Submit does, so y and
+		// n mean the same here as on a yes/no question.
 		c.confirmYes = true
-		return false, nil
+		c.commit()
+		return true, nil
 	case key.Matches(msg, c.keyNo):
 		c.confirmYes = false
+		c.reject()
 		return false, nil
 	case key.Matches(msg, c.keyClose):
+		// esc goes back to the questions, which is what its hint says.
 		c.reject()
 		return false, nil
 	case key.Matches(msg, c.keyEnter):
 		if c.confirmYes {
-			if c.OnConfirm != nil {
-				c.OnConfirm()
-			}
+			c.commit()
 			return true, nil
 		}
 		c.reject()
 		return false, nil
 	}
 	return false, nil
+}
+
+// commit submits the batch.
+func (c *ConfirmComponent) commit() {
+	if c.OnConfirm != nil {
+		c.OnConfirm()
+	}
 }
 
 // reject asks the form to go back to the first unanswered question.
@@ -133,7 +143,7 @@ func (c *ConfirmComponent) Response() question.Answer {
 
 // ShortHelp returns key bindings for the status bar.
 func (c *ConfirmComponent) ShortHelp() []key.Binding {
-	return []key.Binding{c.keyUp, c.keyLeftRight, c.keyEnter, c.keyClose}
+	return []key.Binding{c.keyUp, c.keyLeftRight, c.keyEnter, c.keyYes, c.keyNo, c.keyClose}
 }
 
 // unansweredCount returns how many questions have no meaningful
@@ -240,9 +250,7 @@ func (c *ConfirmComponent) HandleMouseClick(x, y int) (bool, bool) {
 		return false, false
 	}
 	if submitOptions[idx].submit {
-		if c.OnConfirm != nil {
-			c.OnConfirm()
-		}
+		c.commit()
 		return true, true
 	}
 	c.reject()
