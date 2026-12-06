@@ -271,6 +271,15 @@ func (l *List) Overflows(height int) bool {
 // call once per frame. Callers that memoize a whole rendered frame fold it
 // into their cache key to pick up item mutations they do not otherwise know
 // about.
+//
+// The walk stays O(items) on purpose (#206). An item may serve
+// [Version] from its own state and bump it without telling the list -
+// [TestItemsVersion_FoldsEveryItemVersion] pins exactly that for an item
+// outside the viewport - so any cached or prefix-folded answer can be stale
+// in a way the list cannot detect: the versions are the only channel a
+// self-mutating item has. An incremental fold would be fast and wrong, so
+// the cost stays where it is; the alternative is a notification contract on
+// [Item], which every implementation in chat/ and dialog/ would have to keep.
 func (l *List) ItemsVersion() uint64 {
 	var v uint64
 	for _, item := range l.items {
@@ -1148,18 +1157,23 @@ func (l *List) ItemAt(index int) Item {
 	return l.items[index]
 }
 
-// ItemIndexAtPosition returns the item at the given viewport-relative y
-// coordinate. Returns the item index and the y offset within that item. It
-// returns -1, -1 if no item is found.
+// ItemIndexAtPosition returns the item at the given viewport-relative
+// position. Returns the item index and the line offset within that item. It
+// returns -1, -1 if the position holds no item: outside the viewport's
+// height, or outside its width, which is where the scrollbar gutter and
+// any trailing blank space of the terminal live.
 func (l *List) ItemIndexAtPosition(x, y int) (itemIdx int, itemY int) {
 	return l.findItemAtY(x, y)
 }
 
-// findItemAtY finds the item at the given viewport y coordinate.
-// Returns the item index and the y offset within that item. It returns -1, -1
-// if no item is found.
-func (l *List) findItemAtY(_, y int) (itemIdx int, itemY int) {
-	if y < 0 || y >= l.height {
+// findItemAtY finds the item at the given viewport position. Returns the
+// item index and the line offset within that item. It returns -1, -1 if no
+// item is found.
+func (l *List) findItemAtY(x, y int) (itemIdx int, itemY int) {
+	// The list owns only the columns it was sized to: a click past the
+	// content, on the scrollbar gutter or the terminal's trailing space,
+	// belongs to no item.
+	if x < 0 || x >= l.width || y < 0 || y >= l.height {
 		return -1, -1
 	}
 
@@ -1181,7 +1195,18 @@ func (l *List) findItemAtY(_, y int) (itemIdx int, itemY int) {
 		// Move to next item
 		currentLine = itemEndLine
 		if l.gap > 0 {
-			currentLine += l.gap
+			gapEnd := itemEndLine + l.gap
+			if y >= itemEndLine && y < gapEnd {
+				// A gap row holds no line of its own. It snaps to the
+				// nearer neighbour - the row above's last line, or the
+				// row below's first - so a gesture landing there stays
+				// anchored to an item instead of being dropped.
+				if currentIdx+1 < len(l.items) && gapEnd-y < y-itemEndLine+1 {
+					return currentIdx + 1, 0
+				}
+				return currentIdx, max(item.height-1, 0)
+			}
+			currentLine = gapEnd
 		}
 		currentIdx++
 	}

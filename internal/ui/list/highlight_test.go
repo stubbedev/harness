@@ -13,6 +13,44 @@ import (
 	"github.com/stubbedev/harness/internal/ui/styles"
 )
 
+// TestJoinRowsReadsVisibleText pins that the row probes read the text a row
+// shows, not its bytes: a styled row is trimmed at its last visible column,
+// a styled blank row is still a paragraph break, and a styled bullet still
+// starts a block (so its row ends instead of continuing the paragraph
+// above).
+func TestJoinRowsReadsVisibleText(t *testing.T) {
+	t.Parallel()
+
+	bold := ansi.Style{}.Bold()
+
+	require.Equal(t, "abc\nxyz", joinRows([]string{bold.Styled("abc   "), bold.Styled("xyz")}, 80),
+		"trailing spaces are trimmed from the visible text")
+
+	// The row above reaches the wrap threshold, so only the block
+	// override keeps the styled bullet on its own line.
+	require.Equal(t, "firstword\n- item",
+		joinRows([]string{bold.Styled("firstword"), bold.Styled("- item")}, 10))
+
+	// A styled blank row holds no text, so it breaks the paragraph even
+	// though the row above reaches the wrap threshold.
+	require.Equal(t, strings.Repeat("x", 79)+"\n\nnext",
+		joinRows([]string{strings.Repeat("x", 79), bold.Styled("   "), "next"}, 80))
+}
+
+// TestStartsBlockIgnoresStyles pins the indent and marker detection against
+// styled rows: a style prefix must not read as an indent, and the numbering
+// probe must see the visible characters.
+func TestStartsBlockIgnoresStyles(t *testing.T) {
+	t.Parallel()
+
+	bold := ansi.Style{}.Bold()
+	require.True(t, startsBlock(bold.Styled("- item")))
+	require.True(t, startsBlock(bold.Styled("## heading")))
+	require.True(t, startsBlock(bold.Styled("12. item")))
+	require.False(t, startsBlock(bold.Styled("  continuation")))
+	require.False(t, startsBlock(bold.Styled("a1. item")))
+}
+
 func TestHighlightContentWrappedLines(t *testing.T) {
 	t.Parallel()
 

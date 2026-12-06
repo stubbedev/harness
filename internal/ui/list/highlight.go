@@ -134,16 +134,20 @@ func extractRow(line uv.Line, colStart, colEnd int) string {
 // joinRows stitches screen rows back into text, deciding per row boundary
 // whether it was a real newline or a word wrap. Blank rows are paragraph
 // breaks; otherwise isWordWrap decides.
+//
+// Rows are read as the visible text they show: a copy holds plain text, and
+// escapes are not characters, so every row is stripped before it is
+// trimmed, measured or probed for a block start.
 func joinRows(rows []string, width int) string {
 	var sb strings.Builder
 	for i, row := range rows {
-		text := strings.TrimRight(row, " ")
+		text := strings.TrimRight(ansi.Strip(row), " ")
 		sb.WriteString(text)
 		if i == len(rows)-1 {
 			break
 		}
 
-		next := rows[i+1]
+		next := ansi.Strip(rows[i+1])
 		switch {
 		case strings.TrimSpace(next) == "":
 			// Blank row: paragraph break.
@@ -184,6 +188,9 @@ func isWordWrap(text, next string, width int) bool {
 // Indented rows are continuations of nested content (e.g. the second line
 // of a list item), not new blocks.
 func startsBlock(row string) bool {
+	// Probe the visible text: a style prefix is not an indent, and would
+	// otherwise hide the bullet or heading that follows it.
+	row = ansi.Strip(row)
 	if row != strings.TrimLeft(row, " ") {
 		return false
 	}

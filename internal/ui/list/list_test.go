@@ -42,6 +42,135 @@ func (t *trackedItem) Finished() bool {
 // list-level cache is keyed by item pointer, not slice index, so
 // PrependItems and AppendItems do not shift cached entries to the
 // wrong item.
+// TestItemIndexAtPosition_ClampsToWidth pins #224: the hit test is bounded
+// by the list's width, so a position past the content or on the scrollbar
+// gutter hits no row, while every column inside the viewport hits the row
+// under it.
+func TestItemIndexAtPosition_ClampsToWidth(t *testing.T) {
+	t.Parallel()
+
+	l := NewList(newMultiLineItem("a", 2), newMultiLineItem("b", 2))
+	l.SetSize(20, 10)
+
+	for x := range 20 {
+		idx, itemY := l.ItemIndexAtPosition(x, 1)
+		require.Equal(t, 0, idx, "x=%d is inside the list", x)
+		require.Equal(t, 1, itemY)
+	}
+	for _, x := range []int{-1, 20, 21} {
+		idx, itemY := l.ItemIndexAtPosition(x, 1)
+		require.Equal(t, -1, idx, "x=%d lies outside the list's width", x)
+		require.Equal(t, -1, itemY, "x=%d lies outside the list's width", x)
+	}
+
+	// A position past the viewport's height still hits no row.
+	idx, _ := l.ItemIndexAtPosition(0, 10)
+	require.Equal(t, -1, idx)
+}
+
+// TestItemIndexAtPosition_SnapsGapRows pins #224: a gap row holds no line of
+// its own, so the hit test snaps it to the nearer item instead of reporting
+// that nothing is under the pointer - which would leave a drag whose
+// endpoint landed there stranded on the previous item.
+func TestItemIndexAtPosition_SnapsGapRows(t *testing.T) {
+	t.Parallel()
+
+	t.Run("one-line gap snaps to the row above", func(t *testing.T) {
+		t.Parallel()
+
+		// 2-line items and a one-line gap: rows 0-1 item a, row 2 the
+		// gap, rows 3-4 item b, row 5 the gap, rows 6-7 item c.
+		l := NewList(newMultiLineItem("a", 2), newMultiLineItem("b", 2), newMultiLineItem("c", 2))
+		l.SetGap(1)
+		l.SetSize(20, 10)
+
+		idx, itemY := l.ItemIndexAtPosition(0, 2)
+		require.Equal(t, 0, idx, "the gap row after item a belongs to a")
+		require.Equal(t, 1, itemY, "the snap lands on the row's last line")
+
+		idx, itemY = l.ItemIndexAtPosition(0, 5)
+		require.Equal(t, 1, idx, "the gap row after item b belongs to b")
+		require.Equal(t, 1, itemY)
+	})
+
+	t.Run("a wide gap snaps to the nearer neighbour", func(t *testing.T) {
+		t.Parallel()
+
+		// 2-line items and a 3-line gap: rows 0-1 item a, rows 2-4 the
+		// gap, rows 5-6 item b.
+		l := NewList(newMultiLineItem("a", 2), newMultiLineItem("b", 2))
+		l.SetGap(3)
+		l.SetSize(20, 10)
+
+		idx, itemY := l.ItemIndexAtPosition(0, 2)
+		require.Equal(t, 0, idx)
+		require.Equal(t, 1, itemY)
+
+		idx, itemY = l.ItemIndexAtPosition(0, 3)
+		require.Equal(t, 0, idx, "a tie keeps the row above")
+		require.Equal(t, 1, itemY)
+
+		idx, itemY = l.ItemIndexAtPosition(0, 4)
+		require.Equal(t, 1, idx, "the row below is nearer here")
+		require.Equal(t, 0, itemY)
+	})
+
+	t.Run("a gap row alone in the viewport still snaps", func(t *testing.T) {
+		t.Parallel()
+
+		// Scrolled so the viewport's only row is the gap after item a.
+		l := NewList(newMultiLineItem("a", 3), newMultiLineItem("b", 3))
+		l.SetGap(1)
+		l.SetSize(20, 1)
+		l.offsetLine = 3
+
+		idx, itemY := l.ItemIndexAtPosition(0, 0)
+		require.Equal(t, 0, idx)
+		require.Equal(t, 2, itemY)
+	})
+}
+
+// TestItemsVersion_FoldsEveryItemVersion pins the contract the frame memo
+// depends on (#206): the fold changes when any item mutates - including one
+// outside the viewport - and reading it renders nothing, so an incremental
+// fold must keep both properties.
+func TestItemsVersion_FoldsEveryItemVersion(t *testing.T) {
+	t.Parallel()
+
+	visible := newTrackedItem("a", "alpha", false)
+	offScreen := newTrackedItem("b", "bravo", false)
+	l := NewList(visible, offScreen)
+	l.SetSize(40, 1)
+	_ = l.Render()
+	require.Zero(t, offScreen.renderHits, "the second item stays off screen")
+
+	before := l.ItemsVersion()
+	require.Equal(t, before, l.ItemsVersion(), "the fold is stable while nothing mutates")
+
+	offScreen.Bump()
+	require.NotEqual(t, before, l.ItemsVersion(),
+		"a mutation outside the viewport must change the fold")
+	require.Zero(t, offScreen.renderHits, "reading the fold must not render")
+}
+
+// BenchmarkItemsVersion measures the per-frame fold #206 asks about: one
+// interface call per item, over the whole transcript.
+func BenchmarkItemsVersion(b *testing.B) {
+	for _, size := range []int{200, 2000} {
+		b.Run(strconv.Itoa(size)+" items", func(b *testing.B) {
+			items := make([]Item, 0, size)
+			for i := range size {
+				items = append(items, newTrackedItem(strconv.Itoa(i), "line", true))
+			}
+			l := NewList(items...)
+			b.ResetTimer()
+			for b.Loop() {
+				_ = l.ItemsVersion()
+			}
+		})
+	}
+}
+
 func TestList_RenderMemo_PointerKey(t *testing.T) {
 	t.Parallel()
 
