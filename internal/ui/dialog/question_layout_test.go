@@ -120,6 +120,32 @@ func TestQuestionAlignment(t *testing.T) {
 	})
 }
 
+// Rows are measured in cells, not bytes: a multi-byte glyph in the prompt,
+// the title or a label must not move the text column or the row's width.
+func TestQuestionRowsMeasuredInCells(t *testing.T) {
+	t.Parallel()
+
+	s := newQuestionStyles()
+	choice := question.Question{
+		ID:      "q1",
+		Type:    question.TypeSingleChoice,
+		Text:    "Which データベース?",
+		Choices: []question.Choice{{ID: "a", Label: "PostgreSQL ✓", Description: "Relational, mature, «déjà vu»."}},
+	}
+	const width, height = 40, 12
+
+	rows := renderComponent(t, NewSingleChoice(s, choice), width, height)
+	require.Equal(t, columnIn(t, rows, "Which"), columnIn(t, rows, "PostgreSQL"),
+		"a multi-byte title and label share a column")
+	require.Equal(t, columnIn(t, rows, "PostgreSQL"), columnIn(t, rows, "Relational"),
+		"a multi-byte description shares their column")
+	require.Equal(t, questionEditorTextCells, columnIn(t, rows, questionFillInPlaceholder),
+		"the fill-in starts after the multi-byte prompt's cells")
+	for _, row := range rows {
+		require.LessOrEqual(t, ansi.StringWidth(row), width, "row %q overflows", row)
+	}
+}
+
 // A batch names its questions on one line, so the user can see how many
 // there are and which is current.
 func TestQuestionFormStepLine(t *testing.T) {

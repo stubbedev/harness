@@ -37,15 +37,20 @@ const (
 	// which holds a quick-select digit, a radio, or a key hint.
 	questionMarkerCells = 3
 	// questionEditorPrompt is the prompt drawn before an inline
-	// textarea's text, and questionPromptCells its display width.
+	// textarea's text.
 	questionEditorPrompt = "❯ "
-	questionPromptCells  = 2
-	// questionEditorTextCells is where a textarea's text starts: the
-	// bar column, one space, and the editor's prompt.
-	questionEditorTextCells = questionGutterCells + 1 + questionPromptCells
 	// questionTextColumn is the column every line of prose shares: the
 	// title, a description, an option's label and its description.
 	questionTextColumn = questionGutterCells + questionMarkerCells
+)
+
+// The prompt's glyph is multi-byte, so its width is measured in cells
+// rather than assumed: its byte length is not the room it takes.
+var (
+	questionPromptCells = ansi.StringWidth(questionEditorPrompt)
+	// questionEditorTextCells is where a textarea's text starts: the
+	// bar column, one space, and the editor's prompt.
+	questionEditorTextCells = questionGutterCells + 1 + questionPromptCells
 )
 
 // questionRow is one visual row of a question. A row never contains a

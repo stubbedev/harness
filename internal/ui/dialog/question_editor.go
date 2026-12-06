@@ -170,7 +170,7 @@ func (e *questionEditor) fillInLines(width int, highlight bool) (lines []string,
 // nothing to show.
 func (e *questionEditor) noteLines(width int, noteKey string) (lines []string, cursorX, cursorY int) {
 	if e.noteOpen(noteKey) {
-		textWidth := max(width-len(questionEditorPrompt), 1)
+		textWidth := max(width-questionPromptCells, 1)
 		e.noteEditor.SetWidth(textWidth)
 		cur := e.noteEditor.Cursor()
 		return strings.Split(e.noteEditor.View(), "\n"), cur.X, cur.Y

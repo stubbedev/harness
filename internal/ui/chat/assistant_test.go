@@ -330,18 +330,16 @@ func TestAssistantFoldsKeepOneHintWording(t *testing.T) {
 	const width = 97
 
 	cases := []struct {
-		name  string
-		item  *AssistantMessageItem
-		above bool
+		name string
+		item *AssistantMessageItem
 	}{
 		{
 			name: "collapsed",
 			item: NewAssistantMessageItem(&sty, thinkingMessageWithLines("hint-collapsed", 50)).(*AssistantMessageItem),
 		},
 		{
-			name:  "tail-window",
-			item:  NewAssistantMessageItem(&sty, thinkingMessageWithLines("hint-tail", maxExpandedThinkingTailLines*2)).(*AssistantMessageItem),
-			above: true,
+			name: "tail-window",
+			item: NewAssistantMessageItem(&sty, thinkingMessageWithLines("hint-tail", maxExpandedThinkingTailLines*2)).(*AssistantMessageItem),
 		},
 	}
 	require.True(t, cases[1].item.ToggleExpanded())
@@ -364,7 +362,7 @@ func TestAssistantFoldsKeepOneHintWording(t *testing.T) {
 			match := hiddenLinesPattern.FindString(hint)
 			require.NotEmpty(t, match, "the hint must use the shared wording, got %q", hint)
 			hidden := hiddenCountOf(t, hint)
-			require.Equal(t, hiddenLinesHint(hidden, c.above), hint,
+			require.Equal(t, hiddenLinesHint(hidden, true), hint,
 				"the hint must be the shared helper's output for its own count")
 
 			require.Equal(t, 0, hints[0],

@@ -15,9 +15,11 @@ func TestThinkingHintsNameReboundExpandKey(t *testing.T) {
 
 	sty := styles.CharmtonePantera()
 
+	// Both thinking modes window the tail, so both name the hidden lines as
+	// earlier ones and offer the full view the same key grants.
 	collapsed := NewAssistantMessageItem(&sty, thinkingMessageWithLines("hint-collapsed", 50)).(*AssistantMessageItem)
 	plain := ansi.Strip(collapsed.RawRender(97))
-	require.Contains(t, plain, "[click or e to expand]")
+	require.Contains(t, plain, "[click or e for full view]")
 	require.NotContains(t, plain, "space")
 
 	tail := NewAssistantMessageItem(&sty, thinkingMessageWithLines("hint-tail", maxExpandedThinkingTailLines*2)).(*AssistantMessageItem)

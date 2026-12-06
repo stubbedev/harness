@@ -799,12 +799,9 @@ func (a *AssistantMessageItem) renderThinking(thinking string, width int) string
 	var body string
 	switch a.thinkingViewMode {
 	case thinkingCollapsed:
-		body = a.thinkingWindow(rendered, maxCollapsedThinkingHeight, false)
+		body = a.thinkingWindow(rendered, maxCollapsedThinkingHeight)
 	case thinkingTailWindow:
-		// The tail window keeps the most recent lines and hides the
-		// earlier ones, so the hint names them as earlier and offers
-		// the full view the ToggleExpanded path already grants.
-		body = a.thinkingWindow(rendered, maxExpandedThinkingTailLines, true)
+		body = a.thinkingWindow(rendered, maxExpandedThinkingTailLines)
 	default:
 		body = rendered.String()
 	}
@@ -830,12 +827,15 @@ func (a *AssistantMessageItem) renderThinking(thinking string, width int) string
 	return result
 }
 
-func (a *AssistantMessageItem) thinkingWindow(rendered streamedRender, limit int, above bool) string {
+// thinkingWindow keeps the most recent lines of a block and names the ones
+// it hides above them. Both thinking modes window the tail, so the hint
+// always describes earlier lines and always sits where they would be.
+func (a *AssistantMessageItem) thinkingWindow(rendered streamedRender, limit int) string {
 	if rendered.lines <= limit {
 		return rendered.String()
 	}
 	tail, hidden := rendered.tail(limit)
-	return a.sty.Messages.ThinkingTruncationHint.Render(hiddenLinesHint(hidden, above)) + "\n\n" + tail
+	return a.sty.Messages.ThinkingTruncationHint.Render(hiddenLinesHint(hidden, true)) + "\n\n" + tail
 }
 
 // renderMarkdown renders content as markdown. F8 routes the call
