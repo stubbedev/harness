@@ -16,7 +16,7 @@ func promptInvocationRow(sty *styles.Styles, name string) string {
 	return sty.Tool.Body.Render(fmt.Sprintf(
 		"%s %s %s",
 		sty.Tool.ResourceLoadedText.Render("Ran Prompt"),
-		sty.Tool.ResourceLoadedIndicator.Render(styles.ArrowRightIcon),
+		sty.Tool.ResourceLoadedIndicator.Render(sty.Display.Marks().ArrowRight),
 		sty.Tool.ResourceName.Render(name),
 	))
 }

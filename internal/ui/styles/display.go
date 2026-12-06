@@ -64,6 +64,28 @@ type Icons struct {
 	Cancelled string
 	// ArrowRight separates a source from what it leads to.
 	ArrowRight string
+	// Truncation marks text cut to fit the width. It is a suffix, not
+	// an icon, so the ASCII set spells it out.
+	Truncation string
+	// Separator sits between the clauses of a summary line.
+	Separator string
+	// Times prefixes how often a call kind ran ("Shell ×3").
+	Times string
+	// Newline stands in for a line break inside a value flattened to
+	// one line.
+	Newline string
+	// Up and Down count the rows hidden above and below a window.
+	Up   string
+	Down string
+	// Dot marks a resource's status; the colour says which one.
+	Dot string
+	// RadioOn and RadioOff mark a selected and an unselected option.
+	RadioOn  string
+	RadioOff string
+	// RowBar is the bar marking a focused transcript row; RowBarQuiet
+	// the lighter one marking an unfocused or hovered row.
+	RowBar      string
+	RowBarQuiet string
 }
 
 var (
@@ -71,47 +93,80 @@ var (
 	// style tokens carry a private-use icon, plain Unicode symbols
 	// elsewhere.
 	NerdIcons = Icons{
-		Agent:      AgentIcon,
-		MainAgent:  MainAgentIcon,
-		Job:        JobIcon,
-		Subagent:   SubagentIcon,
-		Queued:     QueuedIcon,
-		Model:      ModelIcon,
-		Success:    ToolSuccess,
-		Failure:    ToolFailure,
-		Cancelled:  ToolCancelled,
-		ArrowRight: ArrowRightIcon,
+		Agent:       AgentIcon,
+		MainAgent:   MainAgentIcon,
+		Job:         JobIcon,
+		Subagent:    SubagentIcon,
+		Queued:      QueuedIcon,
+		Model:       ModelIcon,
+		Success:     ToolSuccess,
+		Failure:     ToolFailure,
+		Cancelled:   ToolCancelled,
+		ArrowRight:  ArrowRightIcon,
+		Truncation:  "…",
+		Separator:   "·",
+		Times:       "×",
+		Newline:     "¶",
+		Up:          "↑",
+		Down:        "↓",
+		Dot:         "●",
+		RadioOn:     RadioOn,
+		RadioOff:    RadioOff,
+		RowBar:      "▌",
+		RowBarQuiet: "│",
 	}
 
 	// UnicodeIcons is the fallback for terminals without a Nerd Font:
 	// no private-use glyphs, so an unpatched font still draws every
 	// mark.
 	UnicodeIcons = Icons{
-		Agent:      "●",
-		MainAgent:  "⌂",
-		Job:        "▣",
-		Subagent:   SubagentIcon,
-		Queued:     "○",
-		Model:      ModelIcon,
-		Success:    ToolSuccess,
-		Failure:    ToolFailure,
-		Cancelled:  ToolCancelled,
-		ArrowRight: ArrowRightIcon,
+		Agent:       "●",
+		MainAgent:   "⌂",
+		Job:         "▣",
+		Subagent:    SubagentIcon,
+		Queued:      "○",
+		Model:       ModelIcon,
+		Success:     ToolSuccess,
+		Failure:     ToolFailure,
+		Cancelled:   ToolCancelled,
+		ArrowRight:  ArrowRightIcon,
+		Truncation:  "…",
+		Separator:   "·",
+		Times:       "×",
+		Newline:     "¶",
+		Up:          "↑",
+		Down:        "↓",
+		Dot:         "●",
+		RadioOn:     RadioOn,
+		RadioOff:    RadioOff,
+		RowBar:      "▌",
+		RowBarQuiet: "│",
 	}
 
 	// ASCIIIcons is the fallback for terminals and readers that cannot
 	// render the others: every mark is 7-bit ASCII and one cell wide.
 	ASCIIIcons = Icons{
-		Agent:      "*",
-		MainAgent:  "#",
-		Job:        "$",
-		Subagent:   "*",
-		Queued:     "~",
-		Model:      "=",
-		Success:    "+",
-		Failure:    "x",
-		Cancelled:  "!",
-		ArrowRight: ">",
+		Agent:       "*",
+		MainAgent:   "#",
+		Job:         "$",
+		Subagent:    "*",
+		Queued:      "~",
+		Model:       "=",
+		Success:     "+",
+		Failure:     "x",
+		Cancelled:   "!",
+		ArrowRight:  ">",
+		Truncation:  "...",
+		Separator:   "|",
+		Times:       "x",
+		Newline:     "|",
+		Up:          "^",
+		Down:        "v",
+		Dot:         "*",
+		RadioOn:     "(x)",
+		RadioOff:    "( )",
+		RowBar:      "|",
+		RowBarQuiet: "|",
 	}
 )
 

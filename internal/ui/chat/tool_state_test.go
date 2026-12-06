@@ -62,10 +62,11 @@ func TestCanceledToolErrorStaysOneLine(t *testing.T) {
 func TestHiddenLinesHintNamesDirection(t *testing.T) {
 	t.Parallel()
 
+	sty := groupStyles()
 	require.Equal(t,
 		"… (4 lines hidden) [click or space to expand]",
-		hiddenLinesHint(4, false))
+		hiddenLinesHint(sty, 4, false))
 	require.Equal(t,
 		"… 4 earlier lines hidden [click or space for full view]",
-		hiddenLinesHint(4, true))
+		hiddenLinesHint(sty, 4, true))
 }

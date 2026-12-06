@@ -303,9 +303,9 @@ func (m *UI) drawCommandPicker(scr uv.Screen, above uv.Rectangle) {
 		text := name + strings.Repeat(" ", nameWidth-lipgloss.Width(name))
 		detail := strings.TrimSpace(item.ArgumentHint() + "  " + item.Description())
 		inner := max(0, width-style.GetHorizontalFrameSize())
-		line := style.Render(ansi.Truncate(text, inner, "…"))
+		line := style.Render(ansi.Truncate(text, inner, t.Display.Marks().Truncation))
 		if room := inner - lipgloss.Width(text) - 2; detail != "" && room > 0 {
-			line = style.Render(text+"  ") + hintStyle.Render(ansi.Truncate(detail, room, "…"))
+			line = style.Render(text+"  ") + hintStyle.Render(ansi.Truncate(detail, room, t.Display.Marks().Truncation))
 		}
 		if pad := width - lipgloss.Width(line); pad > 0 {
 			line += style.Render(strings.Repeat(" ", pad))

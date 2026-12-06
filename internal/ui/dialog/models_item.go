@@ -40,7 +40,7 @@ func (m *ModelGroup) AppendItems(items ...*ModelItem) {
 
 // Render implements [list.Item].
 func (m *ModelGroup) Render(width int) string {
-	title := ansi.Truncate(" "+m.Title+" ", max(0, width-1), "…")
+	title := ansi.Truncate(" "+m.Title+" ", max(0, width-1), m.t.Display.Marks().Truncation)
 	return common.Section(m.t, title, width)
 }
 

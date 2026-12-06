@@ -57,6 +57,10 @@ func DefaultCommon(ws workspace.Workspace) *Common {
 	if ws != nil {
 		if cfg := ws.Config(); cfg != nil && cfg.Options != nil {
 			keys.Install(cfg.Options.TUI.KeybindOverrides())
+			// The glyph fallbacks reach every surface by riding the
+			// styles each one is built from; resolving them here is
+			// the one place options.tui.icons reaches a surface.
+			s.SetDisplay(styles.DisplayFor(cfg.Options.TUI))
 		}
 	}
 	return &Common{

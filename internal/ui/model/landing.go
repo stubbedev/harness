@@ -122,6 +122,9 @@ func (m *UI) landingView() string {
 	width := m.layout.main.Dx()
 
 	infoSection := m.modelInfo(width)
+	if m.needsSetup() {
+		infoSection = m.setupCallToAction(width)
+	}
 	recent := m.landingRecent.View(t, width, m.keyMap.Chat.UpDown, m.keyMap.Dialog.Select, m.keyMap.Sessions)
 	recentHeight := 0
 	if recent != "" {

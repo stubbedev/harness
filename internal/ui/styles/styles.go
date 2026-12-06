@@ -92,6 +92,13 @@ const (
 )
 
 type Styles struct {
+	// Display is the glyph, animation and colour vocabulary every
+	// surface built from these styles draws with. It is installed once
+	// from options.tui through [Styles.SetDisplay]; its zero value is
+	// the default display, so styles built by a test still draw the
+	// Nerd Font vocabulary.
+	Display Display
+
 	// ANSI holds the 16 standard ANSI colors (0-7 normal, 8-15 bright)
 	// used to remap legible colors onto raw terminal output, such as the
 	// output of bang-mode shell commands. Terminal programs emit the
@@ -568,9 +575,44 @@ var SubagentColorNames = [8]string{"red", "orange", "yellow", "green", "cyan", "
 func (s *Styles) SubagentDot(name string) string {
 	idx := slices.Index(SubagentColorNames[:], name)
 	if idx < 0 {
-		return SubagentIcon
+		return s.Display.Marks().Subagent
 	}
-	return lipgloss.NewStyle().Foreground(s.SubagentPalette[idx]).SetString(SubagentIcon).String()
+	return lipgloss.NewStyle().Foreground(s.SubagentPalette[idx]).SetString(s.Display.Marks().Subagent).String()
+}
+
+// SetDisplay installs the display vocabulary: the glyphs styles carry
+// themselves - a status dot, a radio, a tool's success mark, an arrow -
+// are re-bound from it, so a terminal that cannot draw the theme's marks
+// draws the fallback from the same value. Glyphs a renderer draws inline
+// are read from [Styles.Display] by those renderers; setting it is the
+// one place the display reaches a surface.
+func (s *Styles) SetDisplay(d Display) {
+	s.Display = d
+	m := d.Marks()
+	s.ToolCallSuccess = s.ToolCallSuccess.SetString(m.Success)
+	s.Tool.IconSuccess = s.Tool.IconSuccess.SetString(m.Success)
+	s.Tool.MCPArrow = s.Tool.MCPArrow.SetString(m.ArrowRight)
+	s.Radio.On = s.Radio.On.SetString(m.RadioOn)
+	s.Radio.Off = s.Radio.Off.SetString(m.RadioOff)
+	s.Editor.QuestionCheckOn = s.Editor.QuestionCheckOn.SetString(m.RadioOn)
+	s.Editor.QuestionCheckOff = s.Editor.QuestionCheckOff.SetString(m.RadioOff)
+	s.Resource.OfflineIcon = s.Resource.OfflineIcon.SetString(m.Dot)
+	s.Resource.BusyIcon = s.Resource.BusyIcon.SetString(m.Dot)
+	s.Resource.ErrorIcon = s.Resource.ErrorIcon.SetString(m.Dot)
+	s.Resource.OnlineIcon = s.Resource.OnlineIcon.SetString(m.Dot)
+	s.Resource.NeedsAuthIcon = s.Resource.NeedsAuthIcon.SetString(m.Dot)
+	s.Resource.DisabledIcon = s.Resource.DisabledIcon.SetString(m.Dot)
+
+	// The row bars are borders, so they carry their glyph in a border
+	// side rather than a string; a focused row stays the heavier bar.
+	focused := lipgloss.Border{Left: m.RowBar}
+	quiet := lipgloss.Border{Left: m.RowBarQuiet}
+	s.Messages.UserFocused = s.Messages.UserFocused.BorderStyle(focused)
+	s.Messages.UserBlurred = s.Messages.UserBlurred.BorderStyle(quiet)
+	s.Messages.AssistantFocused = s.Messages.AssistantFocused.BorderStyle(focused)
+	s.Messages.AssistantHovered = s.Messages.AssistantHovered.BorderStyle(quiet)
+	s.Messages.ToolCallFocused = s.Messages.ToolCallFocused.BorderStyle(focused)
+	s.Messages.ToolCallHovered = s.Messages.ToolCallHovered.BorderStyle(quiet)
 }
 
 // hex returns a pointer to the "#rrggbb" representation of c. It's used to

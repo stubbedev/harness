@@ -8,7 +8,33 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/stubbedev/harness/internal/message"
+	"github.com/stubbedev/harness/internal/ui/util"
+	"github.com/stubbedev/harness/internal/workspace"
 )
+
+// TestUninitializedAgentSubmitPointsAtSetup is #174: the refusal a first run
+// gets on enter must name what is missing and the key that fixes it, not
+// the agent.
+func TestUninitializedAgentSubmitPointsAtSetup(t *testing.T) {
+	pinTTLs(t)
+
+	m := newBusyUI(&countingWorkspace{ready: false})
+	m.keyMap = DefaultKeyMap()
+	m.textarea.InsertString("hello")
+
+	cmd := m.applySubmitChecked(submitCheckedMsg{
+		draft:      "hello",
+		forSession: "s1",
+		err:        workspace.ErrAgentNotInitialized,
+	})
+	require.NotNil(t, cmd, "the refusal is reported")
+
+	info, ok := cmd().(util.InfoMsg)
+	require.True(t, ok, "the report is a status message")
+	require.NotContains(t, info.Msg, workspace.ErrAgentNotInitialized.Error())
+	require.Contains(t, info.Msg, m.setupPrompt())
+	require.Contains(t, info.Msg, m.keyMap.Models.Help().Key, "the error names the key that fixes it")
+}
 
 // promptReadyFrom runs a send's command tree until it reaches the
 // readiness check the send waits on, without executing that check.

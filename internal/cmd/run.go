@@ -26,6 +26,7 @@ import (
 	"github.com/stubbedev/harness/internal/tmux"
 	"github.com/stubbedev/harness/internal/ui/anim"
 	"github.com/stubbedev/harness/internal/ui/common"
+	"github.com/stubbedev/harness/internal/ui/keys"
 	"github.com/stubbedev/harness/internal/workspace"
 )
 
@@ -101,7 +102,7 @@ harness run --continue "Follow up on your last response"
 			defer cleanup()
 
 			if !ws.Config.IsConfigured() {
-				return fmt.Errorf("no providers configured - please run 'harness' to set up a provider interactively")
+				return errNoProvider()
 			}
 
 			if err := refuseUnresolvedLarge(largeModel, ws.Config); err != nil {
@@ -135,7 +136,7 @@ harness run --continue "Follow up on your last response"
 		defer cleanup()
 
 		if !ws.Config().IsConfigured() {
-			return fmt.Errorf("no providers configured - please run 'harness' to set up a provider interactively")
+			return errNoProvider()
 		}
 
 		if err := refuseUnresolvedLarge(largeModel, ws.Config()); err != nil {
@@ -170,6 +171,14 @@ harness run --continue "Follow up on your last response"
 		}
 		return appWs.App().RunNonInteractive(ctx, opts)
 	},
+}
+
+// errNoProvider refuses a run that has no provider to reach. The setup
+// happens in the TUI, so it names the key that starts it rather than
+// sending the user to a command that would only say the same thing.
+func errNoProvider() error {
+	return fmt.Errorf("no providers configured - open 'harness' and press %s to connect one",
+		keys.Active().Models.Help().Key)
 }
 
 func init() {

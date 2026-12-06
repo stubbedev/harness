@@ -21,11 +21,12 @@ import (
 // hiddenLinesHint names the lines a fold hides, in the one wording the
 // transcript uses. above says the hidden lines are earlier in the block
 // (a tail window) rather than its tail.
-func hiddenLinesHint(hidden int, above bool) string {
+func hiddenLinesHint(sty *styles.Styles, hidden int, above bool) string {
+	mark := sty.Display.Marks().Truncation
 	if above {
-		return fmt.Sprintf("… %d earlier lines hidden [click or %s for full view]", hidden, expandKey())
+		return fmt.Sprintf("%s %d earlier lines hidden [click or %s for full view]", mark, hidden, expandKey())
 	}
-	return fmt.Sprintf("… (%d lines hidden) [click or %s to expand]", hidden, expandKey())
+	return fmt.Sprintf("%s (%d lines hidden) [click or %s to expand]", mark, hidden, expandKey())
 }
 
 func expandKey() string {
@@ -846,7 +847,7 @@ func (a *AssistantMessageItem) thinkingWindow(rendered streamedRender, limit int
 		return rendered.String()
 	}
 	tail, hidden := rendered.tail(limit)
-	return a.sty.Messages.ThinkingTruncationHint.Render(hiddenLinesHint(hidden, true)) + "\n\n" + tail
+	return a.sty.Messages.ThinkingTruncationHint.Render(hiddenLinesHint(a.sty, hidden, true)) + "\n\n" + tail
 }
 
 // renderMarkdown renders content as markdown. F8 routes the call

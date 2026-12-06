@@ -153,7 +153,7 @@ func toolOutputDiffContentFromUnified(sty *styles.Styles, mode config.DiffMode, 
 	if len(lines) > maxLines && !expanded {
 		truncMsg := sty.Tool.DiffTruncation.
 			Width(width).
-			Render(hiddenLinesHint(len(lines) - maxLines, false))
+			Render(hiddenLinesHint(sty, len(lines)-maxLines, false))
 		combined = strings.Join(lines[:maxLines], "\n") + "\n" + truncMsg
 	}
 	return sty.Tool.Body.Render(combined)

@@ -199,7 +199,7 @@ func TestHeaderStateChip(t *testing.T) {
 		{headerIdle, "○ idle"},
 		{headerThinking, "● thinking"},
 		{headerStreaming, "● streaming"},
-		{headerRetrying, "↻ retrying"},
+		{headerRetrying, "● retrying"},
 		{headerWaitingOnTool, "● waiting on tool"},
 	} {
 		line := drawHeaderViewLine(t, com, headerView{activity: tc.activity})

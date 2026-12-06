@@ -1,6 +1,7 @@
 package model
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"strings"
@@ -112,6 +113,16 @@ func (m *UI) submitDraft(draft string) tea.Cmd {
 	}
 }
 
+// submitError reports why a draft could not be sent. An agent that is not
+// initialized means setup never finished, so that refusal names the fix
+// instead of the agent.
+func (m *UI) submitError(err error) error {
+	if errors.Is(err, workspace.ErrAgentNotInitialized) {
+		return errors.New(m.setupPrompt())
+	}
+	return err
+}
+
 // applySubmitChecked sends the checked draft, unless the user moved to
 // another session or agent view, or edited the draft, while the check
 // was in flight: the editor then holds what they want, untouched.
@@ -122,7 +133,7 @@ func (m *UI) applySubmitChecked(msg submitCheckedMsg) tea.Cmd {
 		return nil
 	}
 	if msg.err != nil {
-		return util.ReportError(msg.err)
+		return util.ReportError(m.submitError(msg.err))
 	}
 	if cmd := m.draftRejection(msg.draft); cmd != nil {
 		return cmd
@@ -202,7 +213,7 @@ func (m *UI) sendMessage(p prompt) tea.Cmd {
 // attachments.
 func (m *UI) applyPromptReady(msg promptReadyMsg) tea.Cmd {
 	if msg.err != nil {
-		return tea.Batch(util.ReportError(msg.err), m.restoreDraft(msg.draft, msg.forSession))
+		return tea.Batch(util.ReportError(m.submitError(msg.err)), m.restoreDraft(msg.draft, msg.forSession))
 	}
 	if msg.forSession != m.currentSessionID() {
 		return tea.Batch(

@@ -133,14 +133,14 @@ func (m *UI) upsertAgentTask(msg *message.Message, tc message.ToolCall) tea.Cmd 
 			toolCallID:  tc.ID,
 			status:      subagents.StatusRunning,
 			startedAt:   time.Now(),
-			description: promptExcerpt(params.Prompt),
+			description: m.promptExcerpt(params.Prompt),
 		}
 		m.agentTasks = append(m.agentTasks, task)
 	}
 	task.background = !params.Blocking
 	task.agentType = dispatchAgentType(tc, params)
 	if !task.titled {
-		task.description = promptExcerpt(params.Prompt)
+		task.description = m.promptExcerpt(params.Prompt)
 	}
 	task.childSessionID = m.childSessionIDFor(msg.ID, tc.ID)
 
@@ -329,7 +329,7 @@ func (m *UI) loadAgentTasks(msgs []*message.Message, toolResults map[string]mess
 					status:         subagents.StatusFailed,
 					background:     !params.Blocking,
 					dispatched:     true,
-					description:    promptExcerpt(params.Prompt),
+					description:    m.promptExcerpt(params.Prompt),
 					agentType:      dispatchAgentType(tc, params),
 					childSessionID: m.childSessionIDFor(msg.ID, tc.ID),
 				})
@@ -353,7 +353,7 @@ func (m *UI) loadAgentTasks(msgs []*message.Message, toolResults map[string]mess
 				status:         subagents.StatusRunning,
 				background:     !params.Blocking,
 				dispatched:     hasResult,
-				description:    promptExcerpt(params.Prompt),
+				description:    m.promptExcerpt(params.Prompt),
 				agentType:      dispatchAgentType(tc, params),
 				childSessionID: m.childSessionIDFor(msg.ID, tc.ID),
 			}
@@ -363,13 +363,23 @@ func (m *UI) loadAgentTasks(msgs []*message.Message, toolResults map[string]mess
 	m.clampTaskCursor()
 }
 
+// marks is the glyph vocabulary the strip draws with. The display rides
+// the styles the model was built from (see [styles.Styles.SetDisplay]);
+// a model built without them in a test draws the default vocabulary.
+func (m *UI) marks() styles.Icons {
+	if m.com == nil || m.com.Styles == nil {
+		return styles.Display{}.Marks()
+	}
+	return m.com.Styles.Display.Marks()
+}
+
 // promptExcerpt builds a strip row's fallback description: the first
 // line of the dispatch prompt, ellipsized. The child session's generated
 // title replaces it once it lands (applyTaskTitle).
-func promptExcerpt(prompt string) string {
+func (m *UI) promptExcerpt(prompt string) string {
 	const max = 64
 	line := strings.TrimSpace(chat.FirstLine(prompt))
-	return ansi.Truncate(line, max, "…")
+	return ansi.Truncate(line, max, m.marks().Truncation)
 }
 
 // applyTaskTitle adopts a child session's generated title as its task's
@@ -1182,27 +1192,28 @@ func tasksHeader(t *styles.Styles, tasks []*agentTask, jobs, indent int) string 
 	}
 	dim := t.Resource.AdditionalText
 	header := strings.Repeat(" ", indent)
+	separator := " " + t.Display.Marks().Separator + " "
 	if len(tasks) == 0 {
-		return header + t.Resource.Heading.Render("Jobs") + dim.Render(fmt.Sprintf(" · %d running", jobs))
+		return header + t.Resource.Heading.Render("Jobs") + dim.Render(fmt.Sprintf("%s%d running", separator, jobs))
 	}
 	header += t.Resource.Heading.Render("Agents")
 	if running > 0 {
-		header += dim.Render(fmt.Sprintf(" · %d running", running))
+		header += dim.Render(fmt.Sprintf("%s%d running", separator, running))
 	}
 	if retrying > 0 {
-		header += dim.Render(fmt.Sprintf(" · %d retrying", retrying))
+		header += dim.Render(fmt.Sprintf("%s%d retrying", separator, retrying))
 	}
 	if interrupted > 0 {
-		header += dim.Render(fmt.Sprintf(" · %d interrupted", interrupted))
+		header += dim.Render(fmt.Sprintf("%s%d interrupted", separator, interrupted))
 	}
 	if failed > 0 {
-		header += dim.Render(fmt.Sprintf(" · %d failed", failed))
+		header += dim.Render(fmt.Sprintf("%s%d failed", separator, failed))
 	}
 	switch {
 	case jobs == 1:
-		header += dim.Render(" · 1 job")
+		header += dim.Render(separator + "1 job")
 	case jobs > 1:
-		header += dim.Render(fmt.Sprintf(" · %d jobs", jobs))
+		header += dim.Render(fmt.Sprintf("%s%d jobs", separator, jobs))
 	}
 	return header
 }
@@ -1216,12 +1227,12 @@ func tasksFooter(t *styles.Styles, above, below, indent int) string {
 	}
 	var parts []string
 	if above > 0 {
-		parts = append(parts, fmt.Sprintf("↑ %d above", above))
+		parts = append(parts, fmt.Sprintf("%s %d above", t.Display.Marks().Up, above))
 	}
 	if below > 0 {
-		parts = append(parts, fmt.Sprintf("↓ %d below", below))
+		parts = append(parts, fmt.Sprintf("%s %d below", t.Display.Marks().Down, below))
 	}
-	return strings.Repeat(" ", indent) + t.Resource.AdditionalText.Render(strings.Join(parts, " · "))
+	return strings.Repeat(" ", indent) + t.Resource.AdditionalText.Render(strings.Join(parts, " "+t.Display.Marks().Separator+" "))
 }
 
 // visibleTaskCells collects the text of the rows in [start, end). The
@@ -1348,6 +1359,7 @@ func (m *UI) renderTaskRow(ref taskRowRef, row, y int, c taskCells, cols taskCol
 		prefix = t.Messages.ToolCallFocused.Render()
 	}
 	rowWidth := max(width-lipgloss.Width(prefix), 1)
+	marks := t.Display.Marks()
 
 	// Every row shares the accent color: they must pop out of the grey
 	// tool-call surroundings they sit beside, not blend into them. The
@@ -1357,8 +1369,8 @@ func (m *UI) renderTaskRow(ref taskRowRef, row, y int, c taskCells, cols taskCol
 		if onCursor {
 			word = t.Tool.NameNormalSelected
 		}
-		line := t.Tool.AgentIcon.Render(styles.MainAgentIcon) + " " + word.Render("Main Agent")
-		return prefix + ansi.Truncate(line, rowWidth, "…")
+		line := t.Tool.AgentIcon.Render(marks.MainAgent) + " " + word.Render("Main Agent")
+		return prefix + ansi.Truncate(line, rowWidth, marks.Truncation)
 	}
 
 	var icon string
@@ -1366,7 +1378,7 @@ func (m *UI) renderTaskRow(ref taskRowRef, row, y int, c taskCells, cols taskCol
 	switch {
 	case ref.task != nil:
 		task := ref.task
-		icon = t.Tool.AgentIcon.Render(styles.AgentIcon)
+		icon = t.Tool.AgentIcon.Render(marks.Agent)
 		word = chat.GroupVerbStyle(t, task.spinning(),
 			task.status == subagents.StatusCancelled,
 			boolToInt(task.status == subagents.StatusFailed),
@@ -1375,7 +1387,7 @@ func (m *UI) renderTaskRow(ref taskRowRef, row, y int, c taskCells, cols taskCol
 	case ref.job != nil:
 		// A job row only exists while the job runs; the feed reaps it
 		// when it ends, so there is no settled state to render.
-		icon = t.Tool.AgentIcon.Render(styles.JobIcon)
+		icon = t.Tool.AgentIcon.Render(marks.Job)
 		word = chat.GroupVerbStyle(t, true, false, 0, 0, onCursor)
 	default:
 		return prefix
@@ -1385,22 +1397,22 @@ func (m *UI) renderTaskRow(ref taskRowRef, row, y int, c taskCells, cols taskCol
 	var sb strings.Builder
 	sb.WriteString(icon)
 	sb.WriteString(" ")
-	sb.WriteString(padCell(word, c.agentType, cols.agentType, false))
+	sb.WriteString(padCell(word, c.agentType, cols.agentType, false, marks.Truncation))
 	sb.WriteString("  ")
-	sb.WriteString(padCell(t.Tool.Body, c.title, cols.title, false))
+	sb.WriteString(padCell(t.Tool.Body, c.title, cols.title, false, marks.Truncation))
 	if cols.activity > 0 {
 		sb.WriteString("  ")
-		sb.WriteString(padCell(dim, c.activity, cols.activity, false))
+		sb.WriteString(padCell(dim, c.activity, cols.activity, false, marks.Truncation))
 	}
 	if cols.elapsed > 0 {
 		sb.WriteString("  ")
-		sb.WriteString(padCell(dim, c.elapsed, cols.elapsed, true))
+		sb.WriteString(padCell(dim, c.elapsed, cols.elapsed, true, marks.Truncation))
 	}
 	if cols.tokens > 0 {
 		sb.WriteString("  ")
-		sb.WriteString(padCell(dim, c.tokens, cols.tokens, true))
+		sb.WriteString(padCell(dim, c.tokens, cols.tokens, true, marks.Truncation))
 	}
-	return prefix + ansi.Truncate(sb.String(), rowWidth, "…")
+	return prefix + ansi.Truncate(sb.String(), rowWidth, marks.Truncation)
 }
 
 // padCell fits text to exactly width cells: truncated with an ellipsis
@@ -1409,11 +1421,11 @@ func (m *UI) renderTaskRow(ref taskRowRef, row, y int, c taskCells, cols taskCol
 // never pads: a strip cell must do both, and the padding sits outside the
 // style so it carries no color. The numeric columns right-align, padding
 // on the left where common.PadToWidth pads on the right.
-func padCell(style lipgloss.Style, text string, width int, alignRight bool) string {
+func padCell(style lipgloss.Style, text string, width int, alignRight bool, truncation string) string {
 	if text == "" {
 		return common.PadToWidth(text, width)
 	}
-	cell := style.Render(ansi.Truncate(text, width, "…"))
+	cell := style.Render(ansi.Truncate(text, width, truncation))
 	if alignRight {
 		return strings.Repeat(" ", max(width-ansi.StringWidth(cell), 0)) + cell
 	}

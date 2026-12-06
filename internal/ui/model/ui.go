@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/stubbedev/harness/internal/envvars"
 
@@ -476,10 +477,17 @@ type UI struct {
 	// session's transcript is fully fetched, so a switch never shows a
 	// half-populated screen. Empty strings mean the main session.
 	agentView agentViewRef
-	// promptQueueItems mirrors the session's queued prompts. It is
-	// event-driven with a TTL backstop, fetched off-thread by
-	// dispatchPromptQueueRefresh (see workspace_cache.go).
-	promptQueueItems     []string
+	// promptQueueItems is the one record of the session's queued
+	// prompts: the authoritative list the workspace reports, extended
+	// at submit time by the prompts this client queued itself (see
+	// queued_prompts.go). It is event-driven with a TTL backstop,
+	// fetched off-thread by dispatchPromptQueueRefresh (see
+	// workspace_cache.go).
+	promptQueueItems []string
+	// promptQueueConfirmed is how many leading promptQueueItems an
+	// authoritative fetch reported; the rest are the optimistic overlay
+	// no fetch has confirmed yet.
+	promptQueueConfirmed int
 	promptQueueCheckedAt time.Time
 	promptQueueInFlight  bool
 	// promptQueueGen is bumped by every queue state transition; an
@@ -497,10 +505,9 @@ type UI struct {
 	// every queued prompt into one entry. It is UI-local: nothing
 	// persists until the agent dequeues the queue.
 	queuedPromptItem *chat.QueuedMessageItem
-	queuedPrompts    []string
 	queuedPromptSeq  int
-	// queuedPromptsSession is the session queuedPrompts were queued on;
-	// the placeholder belongs to that session's main transcript only.
+	// queuedPromptsSession is the session the queue belongs to; the
+	// placeholder belongs to that session's main transcript only.
 	queuedPromptsSession string
 	// agentBusyCache memoizes whether the current session is busy, the
 	// workspace busy probe (a synchronous HTTP round-trip in
@@ -676,7 +683,7 @@ func New(com *common.Common, initialSessionID string, continueLast bool) *UI {
 	}
 	ui.setEditorPrompt()
 	ui.randomizePlaceholders()
-	ui.textarea.Placeholder = ui.readyPlaceholder
+	ui.textarea.Placeholder = ui.readyPlaceholderText()
 	ui.status = status
 
 	// set initial state
@@ -994,30 +1001,10 @@ func (m *UI) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.BlurMsg:
 		m.notifyWindowFocused = false
 		cmds = append(cmds, m.setEditorCaretTerminalBlurred(true)...)
-	case gitStatusChangedMsg:
-		// A background git refresh produced a different summary;
-		// re-arm the subscription and let the repaint read the cache.
-		cmds = append(cmds, waitGitStatusChanged)
+	case gitStatusChangedMsg, busyStateMsg, promptQueueMsg, lspStatesMsg, agentModelChangedMsg, sessionFilesUpdatesMsg, pubsub.Event[history.File], pubsub.Event[lsp.Event], workspace.ConnectionEvent:
+		cmds = append(cmds, m.handleWorkspaceMsg(msg)...)
 	case pubsub.Event[notify.Notification]:
 		if cmd := m.handleAgentNotification(msg.Payload); cmd != nil {
-			cmds = append(cmds, cmd)
-		}
-	case busyStateMsg:
-		cmds = append(cmds, m.applyBusyState(msg)...)
-	case promptQueueMsg:
-		cmds = append(cmds, m.applyPromptQueue(msg)...)
-	case lspStatesMsg:
-		if servers, ok := m.dialog.Dialog(dialog.LSPServersID).(*dialog.LSPServers); ok {
-			servers.SetStates(msg.states, msg.diagnostics)
-		}
-		if cmd := m.applyLSPStates(msg); cmd != nil {
-			cmds = append(cmds, cmd)
-		}
-	case agentModelChangedMsg:
-		// The coordinator model changed (selection, thinking, reasoning):
-		// re-fetch the memoized ready/model state off-thread.
-		m.invalidateBusyCaches()
-		if cmd := m.dispatchBusyRefresh(); cmd != nil {
 			cmds = append(cmds, cmd)
 		}
 	case goalSetMsg:
@@ -1058,119 +1045,16 @@ func (m *UI) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.err == nil {
 			m.landingRecent.Set(msg.sessions)
 		}
-	case continueSessionMsg:
-		if m.state == uiLanding && m.sessionLoadRequested == "" {
-			cmds = append(cmds, m.loadSession(msg.sessionID))
-		}
+	case continueSessionMsg, parentTitleMsg, promptHistoryLoadedMsg, pubsub.Event[session.Session], pubsub.Event[message.Message], agentTranscriptMsg:
+		cmds = append(cmds, m.handleSessionMsg(msg)...)
 	case loadSessionMsg:
-		if msg.session.ID != m.sessionLoadRequested {
-			break
-		}
-		// The draft follows its session, the way the chat's view state
-		// does: the one being left keeps what was typed in it, and the
-		// one being opened gets its own back.
-		m.saveDraft()
-		m.resetSessionScope()
-		m.setState(uiChat, m.focus)
-		m.session = msg.session
-		cmds = append(cmds, m.applyDraft(m.drafts.take(m.session.ID)))
-		m.sessionFiles = msg.files
-		m.agentBusyCache.set(msg.busy)
-		// The memoized busy state and queued prompts were dropped with
-		// the previous session; re-fetch them off-thread so the queue
-		// indicator and esc behavior track the new one.
-		m.promptQueueCheckedAt = time.Time{}
-		if cmd := m.dispatchBusyRefresh(); cmd != nil {
-			cmds = append(cmds, cmd)
-		}
-		if cmd := m.dispatchPromptQueueRefresh(); cmd != nil {
-			cmds = append(cmds, cmd)
-		}
-		// runningSubagents is otherwise only refreshed by a live
-		// RuntimeEvent for the current session's parent, so fetch the new
-		// session's list rather than wait for one that may never come.
-		cmds = append(cmds, m.refreshRunningSubagents(m.session.ID))
-		// Jobs keep running across a switch and push nothing, so their
-		// rows are seeded the same way.
-		cmds = append(cmds, m.refreshRunningJobs(m.session.ID))
-		cmds = append(cmds, m.startLSPs(msg.lspFilePaths()))
-		// Restored diagnostics items render their live overlay from the
-		// memoized per-file state; fetch it for the new session instead of
-		// waiting for an event that may never come.
-		if cmd := m.requestLSPRefresh(); cmd != nil {
-			cmds = append(cmds, cmd)
-		}
-		if cmd := m.setSessionMessages(msg.msgs); cmd != nil {
-			cmds = append(cmds, cmd)
-		}
-		// The transcript was listed off-thread before this session became
-		// current, so its own events that landed in between were not
-		// applied; one retrace folds them in.
-		cmds = append(cmds, m.fetchAgentTranscript(m.session.ID, "", true))
-		if cmd := m.restoreModelFromSession(msg.msgs); cmd != nil {
-			cmds = append(cmds, cmd)
-		}
-		// If a bang command was issued before the session finished
-		// loading, start it now that the chat list is stable.
-		if m.pendingBangCommand != "" {
-			cmds = append(cmds, m.runShellCommandInternal(m.pendingBangCommand, true))
-			m.pendingBangCommand = ""
-		}
-		// Reload prompt history for the new session.
-		m.historyReset()
-		cmds = append(cmds, m.loadPromptHistory())
-		if m.session.ParentSessionID != "" {
-			cmds = append(cmds, m.fetchParentMeta(m.session.ParentSessionID, m.session.ID))
-		}
-		m.updateLayoutAndSize()
-
-	case parentTitleMsg:
-		// Discard a fetch that raced a session switch: the user navigated
-		// away from forSession before it resolved, so applying it here would
-		// show a breadcrumb that belongs to a different (departed) session.
-		if msg.forSession == m.currentSessionID() {
-			m.parentTitle = msg.title
-			m.subagentColor = msg.color
-		}
-
-	case sessionFilesUpdatesMsg:
-		if msg.forSession == m.sessionFilesLoading {
-			m.sessionFilesLoading = ""
-			if m.sessionFilesStale {
-				m.sessionFilesStale = false
-				cmds = append(cmds, m.loadSessionFilesCmd())
-			}
-		}
-		if msg.forSession != m.currentSessionID() {
-			break
-		}
-		if msg.err != nil {
-			cmds = append(cmds, util.ReportError(msg.err))
-			break
-		}
-		// Only files new to the list need their servers started: the
-		// rest were started for when they first appeared, and the tools
-		// that touch a file start its servers themselves.
-		known := make(map[string]struct{}, len(m.sessionFiles))
-		for _, f := range m.sessionFiles {
-			known[f.LatestVersion.Path] = struct{}{}
-		}
-		var paths []string
-		for _, f := range msg.sessionFiles {
-			if _, ok := known[f.LatestVersion.Path]; !ok {
-				paths = append(paths, f.LatestVersion.Path)
-			}
-		}
-		m.sessionFiles = msg.sessionFiles
-		cmds = append(cmds, m.startLSPs(paths))
-
+		cmds = append(cmds, m.handleSessionLoad(msg)...)
 	case sendMessageMsg:
 		content := msg.Content
 		if msg.Name != "" {
 			content = message.FormatPromptInvocation(msg.Name, content)
 		}
 		cmds = append(cmds, m.sendMessage(prompt{content: content, attachments: msg.Attachments}))
-
 	case extensionCommandExpandedMsg:
 		cmds = append(cmds, util.CmdHandler(sendMessageMsg{Name: msg.Name, Content: msg.Prompt}))
 	case userCommandsLoadedMsg:
@@ -1184,7 +1068,6 @@ func (m *UI) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if ok {
 			commands.SetCustomCommands(m.customCommands)
 		}
-
 	case mcpStateChangedMsg:
 		m.mcpStates = msg.states
 		if servers, ok := m.dialog.Dialog(dialog.MCPServersID).(*dialog.MCPServers); ok {
@@ -1209,10 +1092,10 @@ func (m *UI) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if ok {
 			commands.SetMCPPrompts(m.mcpPrompts)
 		}
-
 	case clearChatMouseMsg:
 		m.chat.ClearMouse()
-
+	case searchScanMsg:
+		cmds = append(cmds, m.installSearchScan(msg))
 	case themeSavedMsg:
 		if msg.err != nil {
 			// Nothing was saved, so put the previous theme back rather
@@ -1223,13 +1106,360 @@ func (m *UI) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.commitThemePreview()
 		cmds = append(cmds, util.CmdHandler(util.NewInfoMsg("Theme set to: "+msg.name)))
+	case pubsub.Event[skills.Event]:
+		m.skillStates = msg.Payload.States
+	case pubsub.Event[subagents.RuntimeEvent], runningSubagentsMsg, runningJobsMsg, pubsub.Event[subagents.Event]:
+		cmds = append(cmds, m.handleTaskMsg(msg)...)
+	case pubsub.Event[mcp.Event]:
+		switch msg.Payload.Type {
+		case mcp.EventStateChanged:
+			return m, tea.Batch(
+				m.handleStateChanged(),
+				m.loadMCPrompts,
+			)
+		case mcp.EventPromptsListChanged:
+			return m, handleMCPPromptsEvent(m.com.Workspace, msg.Payload.Name)
+		case mcp.EventToolsListChanged:
+			return m, handleMCPToolsEvent(m.com.Workspace, msg.Payload.Name)
+		case mcp.EventResourcesListChanged:
+			return m, handleMCPResourcesEvent(m.com.Workspace, msg.Payload.Name)
+		default:
+		}
+	case pubsub.Event[question.Request]:
+		if cmd := m.openBatchFormDialog(msg.Payload); cmd != nil {
+			cmds = append(cmds, cmd)
+		}
+		m.chat.ScrollToBottom()
+		if cmd := m.sendNotification(notification.Notification{
+			Title:   "Agent is waiting...",
+			Message: fmt.Sprintf("%d questions need your input", len(msg.Payload.Questions)),
+		}); cmd != nil {
+			cmds = append(cmds, cmd)
+		}
+	case pubsub.Event[question.Notification]:
+		cmds = append(cmds, m.handleQuestionNotification(msg.Payload))
+	case escWindowExpiredMsg:
+		m.esc.expire(msg.gen)
+	case quitTimerExpiredMsg:
+		m.quitArm.expire(msg.gen)
+	case tea.TerminalVersionMsg:
+		termVersion := strings.ToLower(msg.Name)
+		// Only enable progress bar for the following terminals.
+		if !m.sendProgressBar {
+			m.sendProgressBar = xstrings.ContainsAnyOf(termVersion, "ghostty", "iterm2", "rio")
+		}
+		return m, nil
+	case tea.WindowSizeMsg:
+		m.width, m.height = msg.Width, msg.Height
+		// Suppress the chat's full-height scan during the resize so a drag
+		// only reflows visible items; it settles (and recomputes) shortly
+		// after the last resize event.
+		if m.state == uiChat {
+			cmds = append(cmds, m.chat.BeginResize())
+		}
+		m.updateLayoutAndSize()
+		if m.state == uiChat && m.chat.Follow() {
+			m.chat.ScrollToBottom()
+		}
+	case tea.KeyboardEnhancementsMsg:
+		m.keyenh = msg
+		if msg.SupportsKeyDisambiguation() {
+			// Prefer the disambiguated key in the help text, but only
+			// while the binding still carries it — options.tui.keybinds
+			// may have rebound the action elsewhere. The newline hint
+			// always names shift+enter; no swap needed there.
+			if slices.Contains(m.keyMap.Models.Keys(), "ctrl+m") {
+				m.keyMap.Models.SetHelp("ctrl+m", "models")
+			}
+		}
+	case copyChatHighlightMsg:
+		cmds = append(cmds, m.copyChatHighlight())
+	case DelayedClickMsg, tea.MouseClickMsg, tea.MouseMotionMsg, tea.MouseReleaseMsg, common.CoalescedWheelMsg:
+		// A dialog, an inline editor or the editor may take the
+		// event outright, which ends the update here as those
+		// branches used to return from it.
+		mouseCmds, consumed := m.handleMouseMsg(msg)
+		cmds = append(cmds, mouseCmds...)
+		if consumed {
+			return m, tea.Batch(cmds...)
+		}
+	case frameGCMsg:
+		m.handleFrameGC()
+	case animTickMsg:
+		if cmd := m.handleAnimTick(msg); cmd != nil {
+			cmds = append(cmds, cmd)
+		}
+	case scrollbarHideMsg:
+		if m.state == uiChat {
+			m.chat.HideScrollbar(msg.seq)
+		}
+	case chatWarmMsg:
+		// A resize has settled; warm the message cache one batch at a time
+		// so the scrollbar recompute never blocks the UI thread.
+		if m.state == uiChat {
+			cmd, done := m.chat.WarmStep(msg.seq)
+			if cmd != nil {
+				cmds = append(cmds, cmd)
+			} else if done {
+				// Heights are cached now, so the final layout pass (scrollbar
+				// reservation) is cheap.
+				m.updateLayoutAndSize()
+			}
+		}
+	case spinner.TickMsg:
+		if m.dialog.HasDialogs() {
+			// route to dialog
+			if cmd := m.handleDialogMsg(msg); cmd != nil {
+				cmds = append(cmds, cmd)
+			}
+		}
+		if m.state == uiChat && m.tasksSpinning() {
+			var cmd tea.Cmd
+			m.taskSpinner, cmd = m.taskSpinner.Update(msg)
+			if cmd != nil {
+				cmds = append(cmds, cmd)
+			}
+			// The spinner is the strip's clock: each tick keeps the
+			// elapsed column current.
+			m.refreshTasksViewAt(msg.Time)
+			// Backstop: settle tasks whose terminal RuntimeEvent was lost
+			// in flight, so no spinner outlives its subagent.
+			if cmd := m.maybeReconcileSpinningTasks(); cmd != nil {
+				cmds = append(cmds, cmd)
+			}
+		}
+	case tea.KeyPressMsg:
+		if cmd := m.handleKeyPressMsg(msg); cmd != nil {
+			cmds = append(cmds, cmd)
+		}
+	case tea.PasteMsg:
+		if m.activeInline != nil && m.focus == uiFocusEditor {
+			if p, ok := m.activeInline.(dialog.PasteableEditor); ok {
+				if cmd := p.HandlePaste(msg); cmd != nil {
+					cmds = append(cmds, cmd)
+				}
+				return m, tea.Batch(cmds...)
+			}
+		}
+		if cmd := m.handlePasteMsg(msg); cmd != nil {
+			cmds = append(cmds, cmd)
+		}
+	case inlineAttachmentMsg:
+		// An inline attachment landed: a paste gains a placeholder
+		// token in the editor, a mention rides the text it inserted
+		// (see paste.go).
+		m.insertInlineAttachment(msg)
+	case openEditorMsg:
+		prevHeight := m.textarea.Height()
+		text, prefixed := m.cutShellPrefix(msg.Text)
+		m.textarea.SetValue(text)
+		m.textarea.MoveToEnd()
+		m.setShellMode(prefixed || msg.Shell)
+		cmds = append(cmds, m.updateTextareaWithPrevHeight(msg, prevHeight))
+	case cursor.BlinkMsg:
+		// The editor caret's blink tick. The centralized model is the only
+		// thing that can hand it back to the textarea, whose Update arms
+		// the next tick; dropping it would freeze the drawn caret in one
+		// phase. While it is blurred the textarea ignores the tick.
+		cmds = append(cmds, m.updateTextarea(msg))
+	case shellStreamMsg:
+		if item := m.chat.MessageItem(msg.PendingID); item != nil {
+			if shellItem, ok := item.(*chat.ShellItem); ok {
+				shellItem.AppendOutput(msg.Chunk)
+				m.chat.ScrollToBottom()
+			}
+		}
+		// Continue draining the stream channel.
+		if msg.streamCh != nil {
+			ch := msg.streamCh
+			pid := msg.PendingID
+			cmds = append(cmds, func() tea.Msg {
+				chunk, ok := <-ch
+				if !ok {
+					return nil
+				}
+				return shellStreamMsg{PendingID: pid, Chunk: chunk, streamCh: ch}
+			})
+		}
+	case shellResultMsg:
+		m.finishBangRun(msg.PendingID)
+		if msg.Err != nil {
+			if shellItem, ok := m.chat.MessageItem(msg.PendingID).(*chat.ShellItem); ok {
+				shellItem.Fail(msg.Err.Error())
+			}
+			cmds = append(cmds, util.ReportError(fmt.Errorf("shell: %w", msg.Err)))
+			break
+		}
+		m.showShellResult(msg)
+		cmds = append(cmds, m.loadPromptHistory())
+	case util.InfoMsg:
+		if msg.Type == util.InfoTypeError {
+			slog.Error("Error reported", "error", msg.Msg)
+		}
+		cmds = append(cmds, m.status.ShowInfoMsg(msg))
+	case update.AvailableMsg:
+		text := fmt.Sprintf("Harness update available: v%s → v%s.", msg.CurrentVersion, msg.LatestVersion)
+		if msg.IsDevelopment {
+			text = fmt.Sprintf("This is a development version of Harness. The latest version is v%s.", msg.LatestVersion)
+		}
+		ttl := 10 * time.Second
+		cmds = append(cmds, m.status.ShowInfoMsg(util.InfoMsg{
+			Type: util.InfoTypeUpdate,
+			Msg:  text,
+			TTL:  ttl,
+		}))
+	case util.ClearStatusMsg:
+		m.status.ExpireInfoMsg(msg.Generation)
+	case dialog.ActionMCPAuthStarted:
+		cmds = append(cmds, m.authenticateMCP(msg.Ctx, msg.Name))
+	case dialog.ActionMCPAuthComplete, dialog.ActionMCPAuthErrored:
+		if m.dialog.HasDialogs() {
+			if cmd := m.handleDialogMsg(msg); cmd != nil {
+				cmds = append(cmds, cmd)
+			}
+		}
+	default:
+		if m.dialog.HasDialogs() {
+			if cmd := m.handleDialogMsg(msg); cmd != nil {
+				cmds = append(cmds, cmd)
+			}
+		}
+
+	}
+
+	// This logic gets triggered on any message type, but should it?
+	prevPlaceholder := m.textarea.Placeholder
+	switch m.focus {
+	case uiFocusMain:
+	case uiFocusEditor:
+		// Textarea placeholder logic
+		if m.bangMode {
+			m.textarea.Placeholder = "Run a shell command"
+		} else if m.isAgentBusy() {
+			m.textarea.Placeholder = m.workingPlaceholder
+		} else {
+			m.textarea.Placeholder = m.readyPlaceholderText()
+		}
+	default:
+	}
+	if m.textarea.Placeholder != prevPlaceholder {
+		m.invalidateFrames()
+	}
+
+	// TTL backstop: schedule an off-thread re-probe for any memoized
+	// workspace state that has gone stale. Never does IO on this
+	// goroutine.
+	cmds = append(cmds, m.staleWorkspaceRefreshCmds()...)
+
+	// Any update may have put a spinner on screen (new message, tool update,
+	// scroll, session load); make sure the clock is running. This is the
+	// sole place the clock is armed so a tick never sits inside a caller's
+	// tea.Sequence.
+	if m.state == uiChat {
+		if cmd := m.chat.EnsureAnimating(); cmd != nil {
+			cmds = append(cmds, cmd)
+		}
+	}
+	if cmd := m.endFrameUpdate(); cmd != nil {
+		cmds = append(cmds, cmd)
+	}
+	return m, tea.Batch(cmds...)
+}
+
+// handleSessionLoad brings a freshly loaded session on screen: its
+// draft, the state the UI memoizes per session, and the subscriptions
+// and fetches the new session needs. Everything held for the session
+// being left is dropped first (see resetSessionScope).
+func (m *UI) handleSessionLoad(msg loadSessionMsg) []tea.Cmd {
+	var cmds []tea.Cmd
+	if msg.session.ID != m.sessionLoadRequested {
+		return nil
+	}
+	// The draft follows its session, the way the chat's view state
+	// does: the one being left keeps what was typed in it, and the
+	// one being opened gets its own back.
+	m.saveDraft()
+	m.resetSessionScope()
+	m.setState(uiChat, m.focus)
+	m.session = msg.session
+	cmds = append(cmds, m.applyDraft(m.drafts.take(m.session.ID)))
+	m.sessionFiles = msg.files
+	m.agentBusyCache.set(msg.busy)
+	// The memoized busy state and queued prompts were dropped with
+	// the previous session; re-fetch them off-thread so the queue
+	// indicator and esc behavior track the new one.
+	m.promptQueueCheckedAt = time.Time{}
+	if cmd := m.dispatchBusyRefresh(); cmd != nil {
+		cmds = append(cmds, cmd)
+	}
+	if cmd := m.dispatchPromptQueueRefresh(); cmd != nil {
+		cmds = append(cmds, cmd)
+	}
+	// runningSubagents is otherwise only refreshed by a live
+	// RuntimeEvent for the current session's parent, so fetch the new
+	// session's list rather than wait for one that may never come.
+	cmds = append(cmds, m.refreshRunningSubagents(m.session.ID))
+	// Jobs keep running across a switch and push nothing, so their
+	// rows are seeded the same way.
+	cmds = append(cmds, m.refreshRunningJobs(m.session.ID))
+	cmds = append(cmds, m.startLSPs(msg.lspFilePaths()))
+	// Restored diagnostics items render their live overlay from the
+	// memoized per-file state; fetch it for the new session instead of
+	// waiting for an event that may never come.
+	if cmd := m.requestLSPRefresh(); cmd != nil {
+		cmds = append(cmds, cmd)
+	}
+	if cmd := m.setSessionMessages(msg.msgs); cmd != nil {
+		cmds = append(cmds, cmd)
+	}
+	// The transcript was listed off-thread before this session became
+	// current, so its own events that landed in between were not
+	// applied; one retrace folds them in.
+	cmds = append(cmds, m.fetchAgentTranscript(m.session.ID, "", true))
+	if cmd := m.restoreModelFromSession(msg.msgs); cmd != nil {
+		cmds = append(cmds, cmd)
+	}
+	// If a bang command was issued before the session finished
+	// loading, start it now that the chat list is stable.
+	if m.pendingBangCommand != "" {
+		cmds = append(cmds, m.runShellCommandInternal(m.pendingBangCommand, true))
+		m.pendingBangCommand = ""
+	}
+	// Reload prompt history for the new session.
+	m.historyReset()
+	cmds = append(cmds, m.loadPromptHistory())
+	if m.session.ParentSessionID != "" {
+		cmds = append(cmds, m.fetchParentMeta(m.session.ParentSessionID, m.session.ID))
+	}
+	m.updateLayoutAndSize()
+	return cmds
+}
+
+// handleSessionMsg applies the messages that belong to the session on
+// screen: its lifecycle, the title its children are given, its prompt
+// history and its transcript. The router names every case, so the type
+// switch here always matches.
+func (m *UI) handleSessionMsg(msg tea.Msg) []tea.Cmd {
+	var cmds []tea.Cmd
+	switch msg := msg.(type) {
+	case continueSessionMsg:
+		if m.state == uiLanding && m.sessionLoadRequested == "" {
+			cmds = append(cmds, m.loadSession(msg.sessionID))
+		}
+	case parentTitleMsg:
+		// Discard a fetch that raced a session switch: the user navigated
+		// away from forSession before it resolved, so applying it here would
+		// show a breadcrumb that belongs to a different (departed) session.
+		if msg.forSession == m.currentSessionID() {
+			m.parentTitle = msg.title
+			m.subagentColor = msg.color
+		}
 	case promptHistoryLoadedMsg:
 		if msg.forSession != m.currentSessionID() {
 			break
 		}
 		m.promptHistory.messages = msg.messages
 		m.historyReset()
-
 	case pubsub.Event[session.Session]:
 		if msg.Type == pubsub.DeletedEvent {
 			if m.session != nil && m.session.ID == msg.Payload.ID {
@@ -1325,6 +1555,71 @@ func (m *UI) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.chat.RemoveMessage(msg.Payload.ID)
 			}
 		}
+	case agentTranscriptMsg:
+		cmds = append(cmds, m.handleAgentTranscriptMsg(msg))
+	}
+	return cmds
+}
+
+// handleWorkspaceMsg applies what the workspace reports about the open
+// session: busy and queue state, LSP state, the files it touched, git
+// and the connection to the server. The router names every case, so the
+// type switch here always matches.
+func (m *UI) handleWorkspaceMsg(msg tea.Msg) []tea.Cmd {
+	var cmds []tea.Cmd
+	switch msg := msg.(type) {
+	case gitStatusChangedMsg:
+		// A background git refresh produced a different summary;
+		// re-arm the subscription and let the repaint read the cache.
+		cmds = append(cmds, waitGitStatusChanged)
+	case busyStateMsg:
+		cmds = append(cmds, m.applyBusyState(msg)...)
+	case promptQueueMsg:
+		cmds = append(cmds, m.applyPromptQueue(msg)...)
+	case lspStatesMsg:
+		if servers, ok := m.dialog.Dialog(dialog.LSPServersID).(*dialog.LSPServers); ok {
+			servers.SetStates(msg.states, msg.diagnostics)
+		}
+		if cmd := m.applyLSPStates(msg); cmd != nil {
+			cmds = append(cmds, cmd)
+		}
+	case agentModelChangedMsg:
+		// The coordinator model changed (selection, thinking, reasoning):
+		// re-fetch the memoized ready/model state off-thread.
+		m.invalidateBusyCaches()
+		if cmd := m.dispatchBusyRefresh(); cmd != nil {
+			cmds = append(cmds, cmd)
+		}
+	case sessionFilesUpdatesMsg:
+		if msg.forSession == m.sessionFilesLoading {
+			m.sessionFilesLoading = ""
+			if m.sessionFilesStale {
+				m.sessionFilesStale = false
+				cmds = append(cmds, m.loadSessionFilesCmd())
+			}
+		}
+		if msg.forSession != m.currentSessionID() {
+			break
+		}
+		if msg.err != nil {
+			cmds = append(cmds, util.ReportError(msg.err))
+			break
+		}
+		// Only files new to the list need their servers started: the
+		// rest were started for when they first appeared, and the tools
+		// that touch a file start its servers themselves.
+		known := make(map[string]struct{}, len(m.sessionFiles))
+		for _, f := range m.sessionFiles {
+			known[f.LatestVersion.Path] = struct{}{}
+		}
+		var paths []string
+		for _, f := range msg.sessionFiles {
+			if _, ok := known[f.LatestVersion.Path]; !ok {
+				paths = append(paths, f.LatestVersion.Path)
+			}
+		}
+		m.sessionFiles = msg.sessionFiles
+		cmds = append(cmds, m.startLSPs(paths))
 	case pubsub.Event[history.File]:
 		cmds = append(cmds, m.handleFileEvent(msg.Payload))
 	case pubsub.Event[lsp.Event]:
@@ -1334,10 +1629,19 @@ func (m *UI) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if cmd := m.requestLSPRefresh(); cmd != nil {
 			cmds = append(cmds, cmd)
 		}
-	case pubsub.Event[skills.Event]:
-		m.skillStates = msg.Payload.States
-	case agentTranscriptMsg:
-		cmds = append(cmds, m.handleAgentTranscriptMsg(msg))
+	case workspace.ConnectionEvent:
+		cmds = append(cmds, m.handleConnectionEvent(msg)...)
+	}
+	return cmds
+}
+
+// handleTaskMsg applies the background work strip's own feeds: live
+// subagent runtime events, the refetched lists of running agents and
+// jobs, and discovery of the subagents a task can dispatch. The router
+// names every case, so the type switch here always matches.
+func (m *UI) handleTaskMsg(msg tea.Msg) []tea.Cmd {
+	var cmds []tea.Cmd
+	switch msg := msg.(type) {
 	case pubsub.Event[subagents.RuntimeEvent]:
 		switch {
 		case m.session == nil:
@@ -1432,70 +1736,17 @@ func (m *UI) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// Library discovery changed (e.g. a delete) — rebuild the @-mention
 		// caches so removed subagents stop being offered without a restart.
 		m.rebuildSubagentCaches()
-	case pubsub.Event[mcp.Event]:
-		switch msg.Payload.Type {
-		case mcp.EventStateChanged:
-			return m, tea.Batch(
-				m.handleStateChanged(),
-				m.loadMCPrompts,
-			)
-		case mcp.EventPromptsListChanged:
-			return m, handleMCPPromptsEvent(m.com.Workspace, msg.Payload.Name)
-		case mcp.EventToolsListChanged:
-			return m, handleMCPToolsEvent(m.com.Workspace, msg.Payload.Name)
-		case mcp.EventResourcesListChanged:
-			return m, handleMCPResourcesEvent(m.com.Workspace, msg.Payload.Name)
-		default:
-		}
-	case pubsub.Event[question.Request]:
-		if cmd := m.openBatchFormDialog(msg.Payload); cmd != nil {
-			cmds = append(cmds, cmd)
-		}
-		m.chat.ScrollToBottom()
-		if cmd := m.sendNotification(notification.Notification{
-			Title:   "Agent is waiting...",
-			Message: fmt.Sprintf("%d questions need your input", len(msg.Payload.Questions)),
-		}); cmd != nil {
-			cmds = append(cmds, cmd)
-		}
-	case pubsub.Event[question.Notification]:
-		cmds = append(cmds, m.handleQuestionNotification(msg.Payload))
-	case escWindowExpiredMsg:
-		m.esc.expire(msg.gen)
-	case quitTimerExpiredMsg:
-		m.quitArm.expire(msg.gen)
-	case tea.TerminalVersionMsg:
-		termVersion := strings.ToLower(msg.Name)
-		// Only enable progress bar for the following terminals.
-		if !m.sendProgressBar {
-			m.sendProgressBar = xstrings.ContainsAnyOf(termVersion, "ghostty", "iterm2", "rio")
-		}
-		return m, nil
-	case tea.WindowSizeMsg:
-		m.width, m.height = msg.Width, msg.Height
-		// Suppress the chat's full-height scan during the resize so a drag
-		// only reflows visible items; it settles (and recomputes) shortly
-		// after the last resize event.
-		if m.state == uiChat {
-			cmds = append(cmds, m.chat.BeginResize())
-		}
-		m.updateLayoutAndSize()
-		if m.state == uiChat && m.chat.Follow() {
-			m.chat.ScrollToBottom()
-		}
-	case tea.KeyboardEnhancementsMsg:
-		m.keyenh = msg
-		if msg.SupportsKeyDisambiguation() {
-			// Prefer the disambiguated key in the help text, but only
-			// while the binding still carries it — options.tui.keybinds
-			// may have rebound the action elsewhere. The newline hint
-			// always names shift+enter; no swap needed there.
-			if slices.Contains(m.keyMap.Models.Keys(), "ctrl+m") {
-				m.keyMap.Models.SetHelp("ctrl+m", "models")
-			}
-		}
-	case copyChatHighlightMsg:
-		cmds = append(cmds, m.copyChatHighlight())
+	}
+	return cmds
+}
+
+// handleMouseMsg routes one mouse message. A dialog, an inline editor,
+// the textarea or the transcript may consume an event outright, and that
+// used to end the update then and there; consumed reports it so the
+// router can return before the rest of update runs.
+func (m *UI) handleMouseMsg(msg tea.Msg) ([]tea.Cmd, bool) {
+	var cmds []tea.Cmd
+	switch msg := msg.(type) {
 	case DelayedClickMsg:
 		// Handle delayed single-click action (e.g., expansion).
 		m.chat.HandleDelayedClick(msg)
@@ -1505,7 +1756,7 @@ func (m *UI) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if cmd := m.handleDialogMsg(msg); cmd != nil {
 				cmds = append(cmds, cmd)
 			}
-			return m, tea.Batch(cmds...)
+			return cmds, true
 		}
 
 		// Route clicks to inline editors that support mouse interaction.
@@ -1515,7 +1766,7 @@ func (m *UI) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					if done {
 						cmds = append(cmds, m.closeInlineEditor())
 					}
-					return m, tea.Batch(cmds...)
+					return cmds, true
 				}
 			}
 		}
@@ -1526,14 +1777,14 @@ func (m *UI) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if cmd != nil {
 				cmds = append(cmds, cmd)
 			}
-			return m, tea.Batch(cmds...)
+			return cmds, true
 		}
 
 		// Forward clicks within the textarea region to the textarea so it
 		// can position the cursor and start a selection.
 		if m.activeInline == nil {
 			if m.forwardMouseToTextarea(msg) {
-				return m, tea.Batch(cmds...)
+				return cmds, true
 			}
 		}
 
@@ -1551,13 +1802,12 @@ func (m *UI) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		default:
 		}
-
 	case tea.MouseMotionMsg:
 		// Pass mouse events to dialogs first if any are open.
 		if m.dialog.HasDialogs() {
 			m.clearHover()
 			m.dialog.Update(msg)
-			return m, tea.Batch(cmds...)
+			return cmds, true
 		}
 
 		// Track hover position for inline editors.
@@ -1575,7 +1825,7 @@ func (m *UI) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// motion events to it and skip chat drag handling.
 		if m.activeInline == nil && m.textareaMouseSelecting {
 			m.forwardMouseToTextarea(msg)
-			return m, tea.Batch(cmds...)
+			return cmds, true
 		}
 
 		switch m.state {
@@ -1601,36 +1851,27 @@ func (m *UI) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// transcript's top edge is layout.main.Min.Y, not row zero.
 			if image.Pt(msg.X, msg.Y).In(m.layout.main) {
 				if y <= 0 {
-					m.chat.ScrollBy(-1)
-					if !m.chat.SelectedItemInView() {
-						m.chat.SelectPrev()
-						m.chat.ScrollToSelected()
-					}
+					m.scrollAndSelect(-1)
 				} else if y >= m.layout.main.Dy()-1 {
-					m.chat.ScrollBy(1)
-					if !m.chat.SelectedItemInView() {
-						m.chat.SelectNext()
-						m.chat.ScrollToSelected()
-					}
+					m.scrollAndSelect(1)
 				}
 			}
 			m.chat.HandleMouseDrag(x, y)
 		default:
 			m.clearHover()
 		}
-
 	case tea.MouseReleaseMsg:
 		// Pass mouse events to dialogs first if any are open.
 		if m.dialog.HasDialogs() {
 			m.dialog.Update(msg)
-			return m, tea.Batch(cmds...)
+			return cmds, true
 		}
 
 		// End any in-progress textarea mouse selection.
 		if m.textareaMouseSelecting {
 			m.textareaMouseSelecting = false
 			m.forwardMouseToTextarea(msg)
-			return m, tea.Batch(cmds...)
+			return cmds, true
 		}
 
 		switch m.state {
@@ -1656,14 +1897,14 @@ func (m *UI) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.activeInline != nil && image.Pt(msg.Mouse.X, msg.Mouse.Y).In(m.layout.editor) {
 			if we, ok := m.activeInline.(common.WheelScrollable); ok {
 				we.HandleWheel(msg.DeltaX, msg.DeltaY)
-				return m, tea.Batch(cmds...)
+				return cmds, true
 			}
 		}
 
 		// Pass mouse events to dialogs first if any are open.
 		if m.dialog.HasDialogs() {
 			m.dialog.Update(msg)
-			return m, tea.Batch(cmds...)
+			return cmds, true
 		}
 
 		// Otherwise handle mouse wheel for chat. Use the coalesced delta
@@ -1683,189 +1924,8 @@ func (m *UI) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.applyChatScroll(lines)
 		default:
 		}
-	case frameGCMsg:
-		m.handleFrameGC()
-	case animTickMsg:
-		if cmd := m.handleAnimTick(msg); cmd != nil {
-			cmds = append(cmds, cmd)
-		}
-	case scrollbarHideMsg:
-		if m.state == uiChat {
-			m.chat.HideScrollbar(msg.seq)
-		}
-	case chatWarmMsg:
-		// A resize has settled; warm the message cache one batch at a time
-		// so the scrollbar recompute never blocks the UI thread.
-		if m.state == uiChat {
-			cmd, done := m.chat.WarmStep(msg.seq)
-			if cmd != nil {
-				cmds = append(cmds, cmd)
-			} else if done {
-				// Heights are cached now, so the final layout pass (scrollbar
-				// reservation) is cheap.
-				m.updateLayoutAndSize()
-			}
-		}
-	case spinner.TickMsg:
-		if m.dialog.HasDialogs() {
-			// route to dialog
-			if cmd := m.handleDialogMsg(msg); cmd != nil {
-				cmds = append(cmds, cmd)
-			}
-		}
-		if m.state == uiChat && m.tasksSpinning() {
-			var cmd tea.Cmd
-			m.taskSpinner, cmd = m.taskSpinner.Update(msg)
-			if cmd != nil {
-				cmds = append(cmds, cmd)
-			}
-			// The spinner is the strip's clock: each tick keeps the
-			// elapsed column current.
-			m.refreshTasksViewAt(msg.Time)
-			// Backstop: settle tasks whose terminal RuntimeEvent was lost
-			// in flight, so no spinner outlives its subagent.
-			if cmd := m.maybeReconcileSpinningTasks(); cmd != nil {
-				cmds = append(cmds, cmd)
-			}
-		}
-
-	case tea.KeyPressMsg:
-		if cmd := m.handleKeyPressMsg(msg); cmd != nil {
-			cmds = append(cmds, cmd)
-		}
-	case tea.PasteMsg:
-		if m.activeInline != nil && m.focus == uiFocusEditor {
-			if p, ok := m.activeInline.(dialog.PasteableEditor); ok {
-				if cmd := p.HandlePaste(msg); cmd != nil {
-					cmds = append(cmds, cmd)
-				}
-				return m, tea.Batch(cmds...)
-			}
-		}
-		if cmd := m.handlePasteMsg(msg); cmd != nil {
-			cmds = append(cmds, cmd)
-		}
-	case inlineAttachmentMsg:
-		// An inline attachment landed: a paste gains a placeholder
-		// token in the editor, a mention rides the text it inserted
-		// (see paste.go).
-		m.insertInlineAttachment(msg)
-	case openEditorMsg:
-		prevHeight := m.textarea.Height()
-		text, prefixed := m.cutShellPrefix(msg.Text)
-		m.textarea.SetValue(text)
-		m.textarea.MoveToEnd()
-		m.setShellMode(prefixed || msg.Shell)
-		cmds = append(cmds, m.updateTextareaWithPrevHeight(msg, prevHeight))
-	case cursor.BlinkMsg:
-		// The editor caret's blink tick. The centralized model is the only
-		// thing that can hand it back to the textarea, whose Update arms
-		// the next tick; dropping it would freeze the drawn caret in one
-		// phase. While it is blurred the textarea ignores the tick.
-		cmds = append(cmds, m.updateTextarea(msg))
-	case shellStreamMsg:
-		if item := m.chat.MessageItem(msg.PendingID); item != nil {
-			if shellItem, ok := item.(*chat.ShellItem); ok {
-				shellItem.AppendOutput(msg.Chunk)
-				m.chat.ScrollToBottom()
-			}
-		}
-		// Continue draining the stream channel.
-		if msg.streamCh != nil {
-			ch := msg.streamCh
-			pid := msg.PendingID
-			cmds = append(cmds, func() tea.Msg {
-				chunk, ok := <-ch
-				if !ok {
-					return nil
-				}
-				return shellStreamMsg{PendingID: pid, Chunk: chunk, streamCh: ch}
-			})
-		}
-	case shellResultMsg:
-		m.finishBangRun(msg.PendingID)
-		if msg.Err != nil {
-			if shellItem, ok := m.chat.MessageItem(msg.PendingID).(*chat.ShellItem); ok {
-				shellItem.Fail(msg.Err.Error())
-			}
-			cmds = append(cmds, util.ReportError(fmt.Errorf("shell: %w", msg.Err)))
-			break
-		}
-		m.showShellResult(msg)
-		cmds = append(cmds, m.loadPromptHistory())
-	case util.InfoMsg:
-		if msg.Type == util.InfoTypeError {
-			slog.Error("Error reported", "error", msg.Msg)
-		}
-		cmds = append(cmds, m.status.ShowInfoMsg(msg))
-	case update.AvailableMsg:
-		text := fmt.Sprintf("Harness update available: v%s → v%s.", msg.CurrentVersion, msg.LatestVersion)
-		if msg.IsDevelopment {
-			text = fmt.Sprintf("This is a development version of Harness. The latest version is v%s.", msg.LatestVersion)
-		}
-		ttl := 10 * time.Second
-		cmds = append(cmds, m.status.ShowInfoMsg(util.InfoMsg{
-			Type: util.InfoTypeUpdate,
-			Msg:  text,
-			TTL:  ttl,
-		}))
-	case workspace.ConnectionEvent:
-		cmds = append(cmds, m.handleConnectionEvent(msg)...)
-	case util.ClearStatusMsg:
-		m.status.ExpireInfoMsg(msg.Generation)
-	case dialog.ActionMCPAuthStarted:
-		cmds = append(cmds, m.authenticateMCP(msg.Ctx, msg.Name))
-	case dialog.ActionMCPAuthComplete, dialog.ActionMCPAuthErrored:
-		if m.dialog.HasDialogs() {
-			if cmd := m.handleDialogMsg(msg); cmd != nil {
-				cmds = append(cmds, cmd)
-			}
-		}
-	default:
-		if m.dialog.HasDialogs() {
-			if cmd := m.handleDialogMsg(msg); cmd != nil {
-				cmds = append(cmds, cmd)
-			}
-		}
 	}
-
-	// This logic gets triggered on any message type, but should it?
-	prevPlaceholder := m.textarea.Placeholder
-	switch m.focus {
-	case uiFocusMain:
-	case uiFocusEditor:
-		// Textarea placeholder logic
-		if m.bangMode {
-			m.textarea.Placeholder = "Run a shell command"
-		} else if m.isAgentBusy() {
-			m.textarea.Placeholder = m.workingPlaceholder
-		} else {
-			m.textarea.Placeholder = m.readyPlaceholder
-		}
-	default:
-	}
-	if m.textarea.Placeholder != prevPlaceholder {
-		m.invalidateFrames()
-	}
-
-	// TTL backstop: schedule an off-thread re-probe for any memoized
-	// workspace state that has gone stale. Never does IO on this
-	// goroutine.
-	cmds = append(cmds, m.staleWorkspaceRefreshCmds()...)
-
-	// Any update may have put a spinner on screen (new message, tool update,
-	// scroll, session load); make sure the clock is running. This is the
-	// sole place the clock is armed so a tick never sits inside a caller's
-	// tea.Sequence.
-	if m.state == uiChat {
-		if cmd := m.chat.EnsureAnimating(); cmd != nil {
-			cmds = append(cmds, cmd)
-		}
-	}
-	if cmd := m.endFrameUpdate(); cmd != nil {
-		cmds = append(cmds, cmd)
-	}
-	return m, tea.Batch(cmds...)
+	return cmds, false
 }
 
 // handleAnimTick advances every visible spinner by one frame. A tick that
@@ -2441,80 +2501,6 @@ func (m *UI) applyPendingModelAction() tea.Cmd {
 func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 	var cmds []tea.Cmd
 
-	handleGlobalKeys := func(msg tea.KeyPressMsg) bool {
-		switch {
-		case key.Matches(msg, m.keyMap.Chat.BackgroundTasks):
-			if m.focus == uiFocusTasks {
-				cmds = append(cmds, m.focusEditorFromTasks())
-			} else if m.state == uiChat && m.taskRowCount() > 0 {
-				m.focusTasks()
-			}
-			return true
-		case key.Matches(msg, m.keyMap.Help):
-			// One handler per action: the key and the palette entry
-			// cannot drift apart.
-			if cmd := m.handleAction(dialog.ActionToggleHelp{}); cmd != nil {
-				cmds = append(cmds, cmd)
-			}
-			return true
-		case key.Matches(msg, m.keyMap.Commands):
-			if cmd := m.openCommandsDialog(); cmd != nil {
-				cmds = append(cmds, cmd)
-			}
-			return true
-		case key.Matches(msg, m.keyMap.Models):
-			if cmd := m.openModelsDialog(); cmd != nil {
-				cmds = append(cmds, cmd)
-			}
-			return true
-		case key.Matches(msg, m.keyMap.Sessions):
-			if cmd := m.openSessionsDialog(); cmd != nil {
-				cmds = append(cmds, cmd)
-			}
-			return true
-		case key.Matches(msg, m.keyMap.Themes):
-			if cmd := m.openThemesDialog(); cmd != nil {
-				cmds = append(cmds, cmd)
-			}
-			return true
-		case key.Matches(msg, m.keyMap.Chat.Details):
-			// ctrl+d is the editor's forward-delete while the prompt has
-			// focus (see handleDeletionKey); the transcript's details
-			// toggle must not steal it.
-			if m.focus != uiFocusEditor && m.state == uiChat && m.hasSession() {
-				m.toggleDetails()
-				return true
-			}
-		case key.Matches(msg, m.keyMap.Chat.EndFollow):
-			// ctrl+end moves the editor's cursor to the end of the input;
-			// jumping the transcript stays a chat-view binding.
-			if m.focus != uiFocusEditor && m.state == uiChat && m.hasSession() {
-				if cmd := m.chat.ScrollToBottomAndSelectLast(); cmd != nil {
-					cmds = append(cmds, cmd)
-				}
-				return true
-			}
-		case key.Matches(msg, m.keyMap.Suspend):
-			if m.isAnyAgentBusy() {
-				cmds = append(cmds, util.ReportAgentBusy("suspending"))
-				return true
-			}
-			cmds = append(cmds, tea.Suspend)
-			return true
-		case key.Matches(msg, m.keyMap.ParentSession):
-			if m.session != nil && m.session.ParentSessionID != "" {
-				cmds = append(cmds, m.loadSession(m.session.ParentSessionID))
-				return true
-			}
-		case key.Matches(msg, m.keyMap.ExportConversation):
-			if m.hasSession() {
-				cmds = append(cmds, m.exportConversationToFile(m.session.ID))
-				return true
-			}
-		}
-		return false
-	}
-
 	if key.Matches(msg, m.keyMap.Quit) {
 		// Always handle quit keys first: the first press arms a short
 		// window, a second press within it quits without a dialog.
@@ -2581,366 +2567,9 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 	case uiChat, uiLanding:
 		switch m.focus {
 		case uiFocusEditor:
-			// The history search reads typing into its query: it takes
-			// every key the globals do not, so a letter filters instead
-			// of editing the draft.
-			if m.historySearch.Active() {
-				if cmd, handled := m.handleHistorySearchKey(msg); handled {
-					cmds = append(cmds, cmd)
-				} else {
-					handleGlobalKeys(msg)
-				}
-				return tea.Sequence(cmds...)
-			}
-			if cmd, handled := m.handleCommandPickerKey(msg); handled {
-				cmds = append(cmds, cmd)
-				break
-			}
-			switch {
-			case key.Matches(msg, m.keyMap.Editor.Paste):
-				cmds = append(cmds, m.pasteFromClipboard)
-
-			case key.Matches(msg, m.keyMap.Editor.SendMessage):
-				prevHeight := m.textarea.Height()
-				value := m.textarea.Value()
-				if before, ok := strings.CutSuffix(value, "\\"); ok {
-					// If the last character is a backslash, remove it and add a newline.
-					m.textarea.SetValue(before)
-					if cmd := m.handleTextareaHeightChange(prevHeight); cmd != nil {
-						cmds = append(cmds, cmd)
-					}
-					break
-				}
-
-				draft := strings.TrimSpace(value)
-
-				// Quit words work whatever the agent is doing.
-				if draft == "exit" || draft == "quit" {
-					m.textarea.Reset()
-					return tea.Quit
-				}
-
-				// A shell command runs without the agent.
-				if m.bangMode && draft != "" {
-					m.textarea.Reset()
-					if cmd := m.handleTextareaHeightChange(prevHeight); cmd != nil {
-						cmds = append(cmds, cmd)
-					}
-					m.bangMode = false
-					m.setEditorPrompt()
-					m.randomizePlaceholders()
-					m.historyReset()
-					return tea.Batch(append(cmds, m.runShellCommand(draft))...)
-				}
-
-				// On the landing screen an empty enter resumes the
-				// session the cursor is on; anywhere else it clears.
-				if draft == "" {
-					if m.state == uiLanding && !m.bangMode {
-						if sess, ok := m.landingRecent.Selected(); ok {
-							m.textarea.Reset()
-							if cmd := m.handleTextareaHeightChange(prevHeight); cmd != nil {
-								cmds = append(cmds, cmd)
-							}
-							return m.loadSession(sess.ID)
-						}
-					}
-					m.textarea.Reset()
-					if cmd := m.handleTextareaHeightChange(prevHeight); cmd != nil {
-						cmds = append(cmds, cmd)
-					}
-					return nil
-				}
-
-				return m.submitDraft(draft)
-			case key.Matches(msg, m.keyMap.Chat.NewSession):
-				if !m.hasSession() {
-					break
-				}
-				if cmd := m.handleAction(dialog.ActionNewSession{}); cmd != nil {
-					cmds = append(cmds, cmd)
-				}
-			case key.Matches(msg, m.keyMap.Tab):
-				if m.state != uiLanding {
-					m.setState(m.state, uiFocusMain)
-					m.textarea.Blur()
-					cmds = append(cmds, m.focusChat(chatEntryCycled))
-				}
-			case key.Matches(msg, m.keyMap.ShiftTab):
-				if cmd := m.focusAboveEditor(chatEntryCycled); cmd != nil {
-					cmds = append(cmds, cmd)
-				}
-			case key.Matches(msg, m.keyMap.Editor.SelectLineUp) && m.isAtEditorTopRow():
-				// Shift+up extends a selection upward while there are
-				// display rows above. On the top row it first grows the
-				// selection to the start of the input, so a selection can
-				// be built bottom to top as well as top to bottom; only
-				// once there, where it cannot grow, does it leave the
-				// editor toward the region above. Unlike the shift+tab
-				// cycle it always lands on the transcript's newest entry.
-				// Only the arrow key qualifies: a letter alias would be
-				// swallowed instead of typed.
-				if !m.isAtEditorStart() {
-					m.selectToEditorEdge(false)
-					break
-				}
-				if cmd := m.focusAboveEditor(chatEntryFromBelow); cmd != nil {
-					cmds = append(cmds, cmd)
-				}
-			case key.Matches(msg, m.keyMap.Editor.SelectLineDown) && m.isAtEditorBottomRow():
-				// On the bottom row shift+down grows the selection to the
-				// end of the input; the textarea's own line move stops one
-				// rune short of it there.
-				m.selectToEditorEdge(true)
-			case key.Matches(msg, m.keyMap.Editor.OpenEditor):
-				if cmd := m.handleAction(dialog.ActionExternalEditor{}); cmd != nil {
-					cmds = append(cmds, cmd)
-				}
-			case key.Matches(msg, m.keyMap.Editor.Newline):
-				prevHeight := m.textarea.Height()
-				m.textarea.InsertRune('\n')
-				m.closeCompletions()
-				cmds = append(cmds, m.updateTextareaWithPrevHeight(msg, prevHeight))
-			case key.Matches(msg, m.keyMap.Editor.CopySelection):
-				if m.textarea.HasSelection() {
-					cmds = append(cmds, common.CopyToClipboardWithCallback(
-						m.textarea.SelectedText(),
-						"Selection copied to clipboard",
-						nil,
-					))
-					m.textarea.ClearSelection()
-				}
-			case key.Matches(msg, m.keyMap.Editor.CutSelection):
-				if m.textarea.HasSelection() {
-					// The cut copies what the user selected; a token the
-					// selection touches is then deleted whole.
-					cmds = append(cmds, common.CopyToClipboardWithCallback(
-						m.textarea.SelectedText(),
-						"Selection cut to clipboard",
-						nil,
-					))
-					prevHeight := m.textarea.Height()
-					if !m.deleteSelectionAsUnits() {
-						m.textarea.DeleteSelection()
-					}
-					if cmd := m.handleTextareaHeightChange(prevHeight); cmd != nil {
-						cmds = append(cmds, cmd)
-					}
-				}
-			case key.Matches(msg, m.keyMap.Editor.HistorySearch):
-				m.openHistorySearch()
-			case m.state == uiLanding && m.textarea.Value() == "" && m.landingRecent.Len() > 0 &&
-				key.Matches(msg, m.keyMap.Chat.UpDown):
-				// With an empty draft on the landing screen the arrows
-				// walk the recent-session list instead of prompt history.
-				if key.Matches(msg, m.keyMap.Chat.Up) {
-					m.landingRecent.Move(-1)
-				} else {
-					m.landingRecent.Move(1)
-				}
-			case key.Matches(msg, m.keyMap.Editor.HistoryPrev):
-				cmd := m.handleHistoryUp(msg)
-				if cmd != nil {
-					cmds = append(cmds, cmd)
-				}
-			case key.Matches(msg, m.keyMap.Editor.HistoryNext):
-				cmd := m.handleHistoryDown(msg)
-				if cmd != nil {
-					cmds = append(cmds, cmd)
-				}
-			case key.Matches(msg, m.keyMap.Editor.Escape):
-				cmd := m.handleHistoryEscape(msg)
-				if cmd != nil {
-					cmds = append(cmds, cmd)
-				}
-			default:
-				if handleGlobalKeys(msg) {
-					// Handle global keys first before passing to textarea.
-					break
-				}
-
-				// Bang mode: backspace on already-empty prompt exits.
-				if m.bangMode && m.bangWasEmpty && msg.Code == tea.KeyBackspace {
-					m.bangMode = false
-					m.bangWasEmpty = false
-					m.setEditorPrompt()
-					break
-				}
-
-				// Every text deletion goes through the token-unit check
-				// first: a deletion whose range touches a paste token
-				// takes the token whole, whatever key issued it.
-				if handled, cmd := m.handleDeletionKey(msg); handled {
-					if cmd != nil {
-						cmds = append(cmds, cmd)
-					}
-					break
-				}
-
-				// Check for @ trigger before passing to textarea. The anchor
-				// is the cursor position, not the end of the text, so a
-				// mention picked mid-edit lands where the @ was typed.
-				curValue := m.textarea.Value()
-				curRunes := []rune(curValue)
-				curIdx := absoluteOffset(curValue, m.textarea.Line(), m.textarea.Column())
-
-				if key.Matches(msg, m.keyMap.Editor.MentionFile) && !m.dialog.ContainsDialog(dialog.MentionPickerID) {
-					// Only show if beginning of prompt or after whitespace,
-					// judged at the cursor.
-					if curIdx == 0 || unicode.IsSpace(curRunes[curIdx-1]) {
-						m.completionsStartIndex = curIdx
-						cmds = append(cmds, m.openMentionPicker())
-					}
-				}
-
-				prevHeight := m.textarea.Height()
-				cmds = append(cmds, m.updateTextareaWithPrevHeight(msg, prevHeight))
-
-				// Bang mode: enter when the shell-mode key is typed
-				// at the start of the prompt, optionally preceded by
-				// whitespace (either on an empty/whitespace-only prompt or
-				// prepended to existing text). Exit on backspace clearing
-				// the last character.
-				newVal := m.textarea.Value()
-				trimmedNew := strings.TrimLeftFunc(newVal, unicode.IsSpace)
-				trimmedCur := strings.TrimLeftFunc(curValue, unicode.IsSpace)
-				stripped, typedShell := m.cutShellPrefix(trimmedNew)
-				_, hadShell := m.cutShellPrefix(trimmedCur)
-				if !m.bangMode && key.Matches(msg, m.keyMap.Editor.ShellMode) && typedShell && !hadShell {
-					m.bangMode = true
-					m.bangWasEmpty = len(strings.TrimSpace(curValue)) == 0
-					// Strip leading whitespace and the shell prefix from the
-					// textarea while preserving the cursor position relative
-					// to the command text.
-					col := m.textarea.Column()
-					line := m.textarea.Line()
-					m.textarea.SetValue(stripped)
-					m.textarea.SetCursorColumn(max(0, col-(len(newVal)-len(stripped))))
-					_ = line // cursor line doesn't change; prefix removed
-					m.setEditorPrompt()
-				} else if m.bangMode && newVal == "" && curValue != "" {
-					// Just cleared last character; mark empty, stay in bang mode.
-					m.bangWasEmpty = true
-				} else if m.bangMode && newVal != "" {
-					m.bangWasEmpty = false
-				}
-
-				// Any text modification becomes the current draft.
-				m.updateHistoryDraft(curValue)
-			}
+			return m.handleEditorKeyMsg(msg)
 		case uiFocusMain:
-			// The search prompt reads typing itself: a letter filters the
-			// transcript instead of scrolling it.
-			if m.transcriptSearch.query.Active() {
-				if cmd, handled := m.handleTranscriptSearchKey(msg); handled {
-					cmds = append(cmds, cmd)
-				} else {
-					handleGlobalKeys(msg)
-				}
-				return tea.Sequence(cmds...)
-			}
-			switch {
-			case key.Matches(msg, m.keyMap.Chat.Search):
-				cmds = append(cmds, m.openTranscriptSearch())
-			case key.Matches(msg, m.keyMap.Chat.SearchNext):
-				cmds = append(cmds, m.stepTranscriptSearch(1))
-			case key.Matches(msg, m.keyMap.Chat.SearchPrev):
-				cmds = append(cmds, m.stepTranscriptSearch(-1))
-			case key.Matches(msg, m.keyMap.Tab):
-				// Tab cycles chat -> background tasks (when present) -> editor.
-				if m.state == uiChat && m.taskRowCount() > 0 {
-					m.chat.Blur()
-					m.focusTasks()
-				} else {
-					cmds = append(cmds, m.focusEditor())
-				}
-			case key.Matches(msg, m.keyMap.ShiftTab):
-				cmds = append(cmds, m.focusEditor())
-			case key.Matches(msg, m.keyMap.Chat.NewSession):
-				if !m.hasSession() {
-					break
-				}
-				if m.isAgentBusy() {
-					cmds = append(cmds, m.handleAction(dialog.ActionNewSession{}))
-					break
-				}
-				cmds = append(cmds, m.focusEditor(), m.handleAction(dialog.ActionNewSession{}))
-			case key.Matches(msg, m.keyMap.Chat.Expand):
-				m.chat.ToggleExpandedSelectedItem()
-			case key.Matches(msg, m.keyMap.Chat.DigIn):
-				m.chat.EnterSelectedItem()
-			case key.Matches(msg, m.keyMap.Chat.ClearHighlight):
-				// Escape goes out one level: a fully rendered call
-				// collapses, then the open group. At the top level it
-				// keeps its existing meaning.
-				m.chat.AscendSelectedItem()
-			case key.Matches(msg, m.keyMap.Chat.Up):
-				if m.chat.SubCursorUp() {
-					break
-				}
-				m.markScrollOnly()
-				m.chat.ScrollBy(-1)
-				if !m.chat.SelectedItemInView() {
-					m.chat.SelectPrev()
-					m.chat.ScrollToSelected()
-				}
-			case key.Matches(msg, m.keyMap.Chat.Down):
-				if m.chat.SubCursorDown() {
-					break
-				}
-				m.markScrollOnly()
-				m.chat.ScrollBy(1)
-				if !m.chat.SelectedItemInView() {
-					m.chat.SelectNext()
-					m.chat.ScrollToSelected()
-				}
-			case key.Matches(msg, m.keyMap.Chat.UpOneItem):
-				if m.chat.SubCursorUp() {
-					break
-				}
-				m.chat.SelectPrev()
-				m.chat.ScrollToSelected()
-			case key.Matches(msg, m.keyMap.Chat.DownOneItem):
-				if m.chat.SubCursorDown() {
-					break
-				}
-				if m.chat.SelectNext() {
-					m.chat.ScrollToSelected()
-					break
-				}
-				// At the newest item: continue into the region below the
-				// transcript.
-				if cmd := m.focusBelowChat(); cmd != nil {
-					cmds = append(cmds, cmd)
-				}
-			case key.Matches(msg, m.keyMap.Chat.HalfPageUp):
-				m.markScrollOnly()
-				m.chat.ScrollBy(-m.chat.Height() / 2)
-				m.chat.SelectFirstInView()
-			case key.Matches(msg, m.keyMap.Chat.HalfPageDown):
-				m.markScrollOnly()
-				m.chat.ScrollBy(m.chat.Height() / 2)
-				m.chat.SelectLastInView()
-			case key.Matches(msg, m.keyMap.Chat.PageUp):
-				m.markScrollOnly()
-				m.chat.ScrollBy(-m.chat.Height())
-				m.chat.SelectFirstInView()
-			case key.Matches(msg, m.keyMap.Chat.PageDown):
-				m.markScrollOnly()
-				m.chat.ScrollBy(m.chat.Height())
-				m.chat.SelectLastInView()
-			case key.Matches(msg, m.keyMap.Chat.Home):
-				m.chat.ScrollToTop()
-				m.chat.SelectFirst()
-			case key.Matches(msg, m.keyMap.Chat.End):
-				m.chat.ScrollToBottomAndSelectLast()
-			default:
-				if ok, cmd := m.chat.HandleKeyMsg(msg); ok {
-					cmds = append(cmds, cmd)
-				} else {
-					handleGlobalKeys(msg)
-				}
-			}
+			return m.handleChatKeyMsg(msg)
 		case uiFocusTasks:
 			// The background tasks strip: up/down move the cursor through
 			// the rows, enter/space switch the transcript to the row's
@@ -2952,18 +2581,478 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 				}
 				break
 			}
-			handleGlobalKeys(msg)
+			globalCmds, _ := m.handleGlobalKeys(msg)
+			cmds = append(cmds, globalCmds...)
 		default:
-			handleGlobalKeys(msg)
+			globalCmds, _ := m.handleGlobalKeys(msg)
+			cmds = append(cmds, globalCmds...)
 		}
 	default:
-		handleGlobalKeys(msg)
+		globalCmds, _ := m.handleGlobalKeys(msg)
+		cmds = append(cmds, globalCmds...)
 	}
 
 	return tea.Sequence(cmds...)
 }
 
-// drawHeader draws the header section of the UI.
+// handleGlobalKeys applies the keys that work wherever focus is: they
+// open the dialogs, move between the regions and steer the process.
+// The focused component only sees a key none of them took.
+func (m *UI) handleGlobalKeys(msg tea.KeyPressMsg) ([]tea.Cmd, bool) {
+	var cmds []tea.Cmd
+	switch {
+	case key.Matches(msg, m.keyMap.Chat.BackgroundTasks):
+		if m.focus == uiFocusTasks {
+			cmds = append(cmds, m.focusEditorFromTasks())
+		} else if m.state == uiChat && m.taskRowCount() > 0 {
+			m.focusTasks()
+		}
+		return cmds, true
+	case key.Matches(msg, m.keyMap.Help):
+		// One handler per action: the key and the palette entry
+		// cannot drift apart.
+		if cmd := m.handleAction(dialog.ActionToggleHelp{}); cmd != nil {
+			cmds = append(cmds, cmd)
+		}
+		return cmds, true
+	case key.Matches(msg, m.keyMap.Commands):
+		if cmd := m.openCommandsDialog(); cmd != nil {
+			cmds = append(cmds, cmd)
+		}
+		return cmds, true
+	case key.Matches(msg, m.keyMap.Models):
+		if cmd := m.openModelsDialog(); cmd != nil {
+			cmds = append(cmds, cmd)
+		}
+		return cmds, true
+	case key.Matches(msg, m.keyMap.Sessions):
+		if cmd := m.openSessionsDialog(); cmd != nil {
+			cmds = append(cmds, cmd)
+		}
+		return cmds, true
+	case key.Matches(msg, m.keyMap.Themes):
+		if cmd := m.openThemesDialog(); cmd != nil {
+			cmds = append(cmds, cmd)
+		}
+		return cmds, true
+	case key.Matches(msg, m.keyMap.Chat.Details):
+		// ctrl+d is the editor's forward-delete while the prompt has
+		// focus (see handleDeletionKey); the transcript's details
+		// toggle must not steal it.
+		if m.focus != uiFocusEditor && m.state == uiChat && m.hasSession() {
+			m.toggleDetails()
+			return cmds, true
+		}
+	case key.Matches(msg, m.keyMap.Chat.EndFollow):
+		// ctrl+end moves the editor's cursor to the end of the input;
+		// jumping the transcript stays a chat-view binding.
+		if m.focus != uiFocusEditor && m.state == uiChat && m.hasSession() {
+			if cmd := m.chat.ScrollToBottomAndSelectLast(); cmd != nil {
+				cmds = append(cmds, cmd)
+			}
+			return cmds, true
+		}
+	case key.Matches(msg, m.keyMap.Suspend):
+		if m.isAnyAgentBusy() {
+			cmds = append(cmds, util.ReportAgentBusy("suspending"))
+			return cmds, true
+		}
+		cmds = append(cmds, tea.Suspend)
+		return cmds, true
+	case key.Matches(msg, m.keyMap.ParentSession):
+		if m.session != nil && m.session.ParentSessionID != "" {
+			cmds = append(cmds, m.loadSession(m.session.ParentSessionID))
+			return cmds, true
+		}
+	case key.Matches(msg, m.keyMap.ExportConversation):
+		if m.hasSession() {
+			cmds = append(cmds, m.exportConversationToFile(m.session.ID))
+			return cmds, true
+		}
+	}
+	return cmds, false
+}
+
+// handleEditorKeyMsg handles a key pressed while the prompt has focus,
+// which is where the draft, its history and the shell mode live.
+func (m *UI) handleEditorKeyMsg(msg tea.KeyPressMsg) tea.Cmd {
+	var cmds []tea.Cmd
+	// The history search reads typing into its query: it takes
+	// every key the globals do not, so a letter filters instead
+	// of editing the draft.
+	if m.historySearch.Active() {
+		if cmd, handled := m.handleHistorySearchKey(msg); handled {
+			cmds = append(cmds, cmd)
+		} else {
+			globalCmds, _ := m.handleGlobalKeys(msg)
+			cmds = append(cmds, globalCmds...)
+		}
+		return tea.Sequence(cmds...)
+	}
+	if cmd, handled := m.handleCommandPickerKey(msg); handled {
+		cmds = append(cmds, cmd)
+		return tea.Sequence(cmds...)
+	}
+	switch {
+	case key.Matches(msg, m.keyMap.Editor.Paste):
+		cmds = append(cmds, m.pasteFromClipboard)
+
+	case key.Matches(msg, m.keyMap.Editor.SendMessage):
+		prevHeight := m.textarea.Height()
+		value := m.textarea.Value()
+		if before, ok := strings.CutSuffix(value, "\\"); ok {
+			// If the last character is a backslash, remove it and add a newline.
+			m.textarea.SetValue(before)
+			if cmd := m.handleTextareaHeightChange(prevHeight); cmd != nil {
+				cmds = append(cmds, cmd)
+			}
+			break
+		}
+
+		draft := strings.TrimSpace(value)
+
+		// Quit words work whatever the agent is doing.
+		if draft == "exit" || draft == "quit" {
+			m.textarea.Reset()
+			return tea.Quit
+		}
+
+		// A shell command runs without the agent.
+		if m.bangMode && draft != "" {
+			m.textarea.Reset()
+			if cmd := m.handleTextareaHeightChange(prevHeight); cmd != nil {
+				cmds = append(cmds, cmd)
+			}
+			m.bangMode = false
+			m.setEditorPrompt()
+			m.randomizePlaceholders()
+			m.historyReset()
+			return tea.Batch(append(cmds, m.runShellCommand(draft))...)
+		}
+
+		// On the landing screen an empty enter resumes the
+		// session the cursor is on; anywhere else it clears.
+		if draft == "" {
+			if m.state == uiLanding && !m.bangMode {
+				if sess, ok := m.landingRecent.Selected(); ok {
+					m.textarea.Reset()
+					if cmd := m.handleTextareaHeightChange(prevHeight); cmd != nil {
+						cmds = append(cmds, cmd)
+					}
+					return m.loadSession(sess.ID)
+				}
+			}
+			m.textarea.Reset()
+			if cmd := m.handleTextareaHeightChange(prevHeight); cmd != nil {
+				cmds = append(cmds, cmd)
+			}
+			return nil
+		}
+
+		return m.submitDraft(draft)
+	case key.Matches(msg, m.keyMap.Chat.NewSession):
+		if !m.hasSession() {
+			break
+		}
+		if cmd := m.handleAction(dialog.ActionNewSession{}); cmd != nil {
+			cmds = append(cmds, cmd)
+		}
+	case key.Matches(msg, m.keyMap.Tab):
+		if m.state != uiLanding {
+			m.setState(m.state, uiFocusMain)
+			m.textarea.Blur()
+			cmds = append(cmds, m.focusChat(chatEntryCycled))
+		}
+	case key.Matches(msg, m.keyMap.ShiftTab):
+		if cmd := m.focusAboveEditor(chatEntryCycled); cmd != nil {
+			cmds = append(cmds, cmd)
+		}
+	case key.Matches(msg, m.keyMap.Editor.SelectLineUp) && m.isAtEditorTopRow():
+		// Shift+up extends a selection upward while there are
+		// display rows above. On the top row it first grows the
+		// selection to the start of the input, so a selection can
+		// be built bottom to top as well as top to bottom; only
+		// once there, where it cannot grow, does it leave the
+		// editor toward the region above. Unlike the shift+tab
+		// cycle it always lands on the transcript's newest entry.
+		// Only the arrow key qualifies: a letter alias would be
+		// swallowed instead of typed.
+		if !m.isAtEditorStart() {
+			m.selectToEditorEdge(false)
+			break
+		}
+		if cmd := m.focusAboveEditor(chatEntryFromBelow); cmd != nil {
+			cmds = append(cmds, cmd)
+		}
+	case key.Matches(msg, m.keyMap.Editor.SelectLineDown) && m.isAtEditorBottomRow():
+		// On the bottom row shift+down grows the selection to the
+		// end of the input; the textarea's own line move stops one
+		// rune short of it there.
+		m.selectToEditorEdge(true)
+	case key.Matches(msg, m.keyMap.Editor.OpenEditor):
+		if cmd := m.handleAction(dialog.ActionExternalEditor{}); cmd != nil {
+			cmds = append(cmds, cmd)
+		}
+	case key.Matches(msg, m.keyMap.Editor.Newline):
+		prevHeight := m.textarea.Height()
+		m.textarea.InsertRune('\n')
+		m.closeCompletions()
+		cmds = append(cmds, m.updateTextareaWithPrevHeight(msg, prevHeight))
+	case key.Matches(msg, m.keyMap.Editor.CopySelection):
+		if m.textarea.HasSelection() {
+			cmds = append(cmds, common.CopyToClipboardWithCallback(
+				m.textarea.SelectedText(),
+				"Selection copied to clipboard",
+				nil,
+			))
+			m.textarea.ClearSelection()
+		}
+	case key.Matches(msg, m.keyMap.Editor.CutSelection):
+		if m.textarea.HasSelection() {
+			// The cut copies what the user selected; a token the
+			// selection touches is then deleted whole.
+			cmds = append(cmds, common.CopyToClipboardWithCallback(
+				m.textarea.SelectedText(),
+				"Selection cut to clipboard",
+				nil,
+			))
+			prevHeight := m.textarea.Height()
+			if !m.deleteSelectionAsUnits() {
+				m.textarea.DeleteSelection()
+			}
+			if cmd := m.handleTextareaHeightChange(prevHeight); cmd != nil {
+				cmds = append(cmds, cmd)
+			}
+		}
+	case key.Matches(msg, m.keyMap.Editor.HistorySearch):
+		m.openHistorySearch()
+	case m.state == uiLanding && m.textarea.Value() == "" && m.landingRecent.Len() > 0 &&
+		key.Matches(msg, m.keyMap.Chat.UpDown):
+		// With an empty draft on the landing screen the arrows
+		// walk the recent-session list instead of prompt history.
+		if key.Matches(msg, m.keyMap.Chat.Up) {
+			m.landingRecent.Move(-1)
+		} else {
+			m.landingRecent.Move(1)
+		}
+	case key.Matches(msg, m.keyMap.Editor.HistoryPrev):
+		cmd := m.handleHistoryUp(msg)
+		if cmd != nil {
+			cmds = append(cmds, cmd)
+		}
+	case key.Matches(msg, m.keyMap.Editor.HistoryNext):
+		cmd := m.handleHistoryDown(msg)
+		if cmd != nil {
+			cmds = append(cmds, cmd)
+		}
+	case key.Matches(msg, m.keyMap.Editor.Escape):
+		cmd := m.handleHistoryEscape(msg)
+		if cmd != nil {
+			cmds = append(cmds, cmd)
+		}
+	default:
+		if globalCmds, handled := m.handleGlobalKeys(msg); handled {
+			// Handle global keys first before passing to textarea.
+			cmds = append(cmds, globalCmds...)
+			break
+		}
+
+		// Bang mode: backspace on already-empty prompt exits.
+		if m.bangMode && m.bangWasEmpty && msg.Code == tea.KeyBackspace {
+			m.bangMode = false
+			m.bangWasEmpty = false
+			m.setEditorPrompt()
+			break
+		}
+
+		// Every text deletion goes through the token-unit check
+		// first: a deletion whose range touches a paste token
+		// takes the token whole, whatever key issued it.
+		if handled, cmd := m.handleDeletionKey(msg); handled {
+			if cmd != nil {
+				cmds = append(cmds, cmd)
+			}
+			break
+		}
+
+		// Check for @ trigger before passing to textarea. The anchor
+		// is the cursor position, not the end of the text, so a
+		// mention picked mid-edit lands where the @ was typed.
+		curValue := m.textarea.Value()
+		curRunes := []rune(curValue)
+		curIdx := absoluteOffset(curValue, m.textarea.Line(), m.textarea.Column())
+
+		if key.Matches(msg, m.keyMap.Editor.MentionFile) && !m.dialog.ContainsDialog(dialog.MentionPickerID) {
+			// Only show if beginning of prompt or after whitespace,
+			// judged at the cursor.
+			if curIdx == 0 || unicode.IsSpace(curRunes[curIdx-1]) {
+				m.completionsStartIndex = curIdx
+				cmds = append(cmds, m.openMentionPicker())
+			}
+		}
+
+		prevHeight := m.textarea.Height()
+		cmds = append(cmds, m.updateTextareaWithPrevHeight(msg, prevHeight))
+
+		// Bang mode: enter when the shell-mode key is typed
+		// at the start of the prompt, optionally preceded by
+		// whitespace (either on an empty/whitespace-only prompt or
+		// prepended to existing text). Exit on backspace clearing
+		// the last character.
+		newVal := m.textarea.Value()
+		trimmedNew := strings.TrimLeftFunc(newVal, unicode.IsSpace)
+		trimmedCur := strings.TrimLeftFunc(curValue, unicode.IsSpace)
+		stripped, typedShell := m.cutShellPrefix(trimmedNew)
+		_, hadShell := m.cutShellPrefix(trimmedCur)
+		if !m.bangMode && key.Matches(msg, m.keyMap.Editor.ShellMode) && typedShell && !hadShell {
+			m.bangMode = true
+			m.bangWasEmpty = len(strings.TrimSpace(curValue)) == 0
+			m.stripShellPrefixAtCursor(newVal, stripped)
+			m.setEditorPrompt()
+		} else if m.bangMode && newVal == "" && curValue != "" {
+			// Just cleared last character; mark empty, stay in bang mode.
+			m.bangWasEmpty = true
+		} else if m.bangMode && newVal != "" {
+			m.bangWasEmpty = false
+		}
+
+		// Any text modification becomes the current draft.
+		m.updateHistoryDraft(curValue)
+	}
+	return tea.Sequence(cmds...)
+}
+
+// handleChatKeyMsg handles a key pressed while the transcript has focus:
+// its search, its selection and the scrolling that walks it.
+func (m *UI) handleChatKeyMsg(msg tea.KeyPressMsg) tea.Cmd {
+	var cmds []tea.Cmd
+	// The search prompt reads typing itself: a letter filters the
+	// transcript instead of scrolling it.
+	if m.transcriptSearch.query.Active() {
+		if cmd, handled := m.handleTranscriptSearchKey(msg); handled {
+			cmds = append(cmds, cmd)
+		} else {
+			globalCmds, _ := m.handleGlobalKeys(msg)
+			cmds = append(cmds, globalCmds...)
+		}
+		return tea.Sequence(cmds...)
+	}
+	switch {
+	case key.Matches(msg, m.keyMap.Chat.Search):
+		cmds = append(cmds, m.openTranscriptSearch())
+	case key.Matches(msg, m.keyMap.Chat.SearchNext):
+		cmds = append(cmds, m.stepTranscriptSearch(1))
+	case key.Matches(msg, m.keyMap.Chat.SearchPrev):
+		cmds = append(cmds, m.stepTranscriptSearch(-1))
+	case key.Matches(msg, m.keyMap.Tab):
+		// Tab cycles chat -> background tasks (when present) -> editor.
+		if m.state == uiChat && m.taskRowCount() > 0 {
+			m.chat.Blur()
+			m.focusTasks()
+		} else {
+			cmds = append(cmds, m.focusEditor())
+		}
+	case key.Matches(msg, m.keyMap.ShiftTab):
+		cmds = append(cmds, m.focusEditor())
+	case key.Matches(msg, m.keyMap.Chat.NewSession):
+		if !m.hasSession() {
+			break
+		}
+		if m.isAgentBusy() {
+			cmds = append(cmds, m.handleAction(dialog.ActionNewSession{}))
+			break
+		}
+		cmds = append(cmds, m.focusEditor(), m.handleAction(dialog.ActionNewSession{}))
+	case key.Matches(msg, m.keyMap.Chat.Expand):
+		m.chat.ToggleExpandedSelectedItem()
+	case key.Matches(msg, m.keyMap.Chat.DigIn):
+		m.chat.EnterSelectedItem()
+	case key.Matches(msg, m.keyMap.Chat.ClearHighlight):
+		// Escape goes out one level: a fully rendered call
+		// collapses, then the open group. At the top level it
+		// keeps its existing meaning.
+		m.chat.AscendSelectedItem()
+	case key.Matches(msg, m.keyMap.Chat.Up):
+		if m.chat.SubCursorUp() {
+			break
+		}
+		m.markScrollOnly()
+		m.scrollAndSelect(-1)
+	case key.Matches(msg, m.keyMap.Chat.Down):
+		if m.chat.SubCursorDown() {
+			break
+		}
+		m.markScrollOnly()
+		m.scrollAndSelect(1)
+	case key.Matches(msg, m.keyMap.Chat.UpOneItem):
+		if m.chat.SubCursorUp() {
+			break
+		}
+		m.chat.SelectPrev()
+		m.chat.ScrollToSelected()
+	case key.Matches(msg, m.keyMap.Chat.DownOneItem):
+		if m.chat.SubCursorDown() {
+			break
+		}
+		if m.chat.SelectNext() {
+			m.chat.ScrollToSelected()
+			break
+		}
+		// At the newest item: continue into the region below the
+		// transcript.
+		if cmd := m.focusBelowChat(); cmd != nil {
+			cmds = append(cmds, cmd)
+		}
+	case key.Matches(msg, m.keyMap.Chat.HalfPageUp):
+		m.markScrollOnly()
+		m.chat.ScrollBy(-m.chat.Height() / 2)
+		m.chat.SelectFirstInView()
+	case key.Matches(msg, m.keyMap.Chat.HalfPageDown):
+		m.markScrollOnly()
+		m.chat.ScrollBy(m.chat.Height() / 2)
+		m.chat.SelectLastInView()
+	case key.Matches(msg, m.keyMap.Chat.PageUp):
+		m.markScrollOnly()
+		m.chat.ScrollBy(-m.chat.Height())
+		m.chat.SelectFirstInView()
+	case key.Matches(msg, m.keyMap.Chat.PageDown):
+		m.markScrollOnly()
+		m.chat.ScrollBy(m.chat.Height())
+		m.chat.SelectLastInView()
+	case key.Matches(msg, m.keyMap.Chat.Home):
+		m.chat.ScrollToTop()
+		m.chat.SelectFirst()
+	case key.Matches(msg, m.keyMap.Chat.End):
+		m.chat.ScrollToBottomAndSelectLast()
+	default:
+		if ok, cmd := m.chat.HandleKeyMsg(msg); ok {
+			cmds = append(cmds, cmd)
+		} else {
+			globalCmds, _ := m.handleGlobalKeys(msg)
+			cmds = append(cmds, globalCmds...)
+		}
+	}
+	return tea.Sequence(cmds...)
+}
+
+// scrollAndSelect moves the transcript by delta rows and keeps the
+// selection on screen, walking it one item on when the selected one
+// scrolled out of view. Callers that changed nothing visible but the
+// scroll mark that themselves, so this stays shared by the pointer that
+// drags the transcript and the keys that walk it.
+func (m *UI) scrollAndSelect(delta int) {
+	m.chat.ScrollBy(delta)
+	if m.chat.SelectedItemInView() {
+		return
+	}
+	if delta < 0 {
+		m.chat.SelectPrev()
+	} else {
+		m.chat.SelectNext()
+	}
+	m.chat.ScrollToSelected()
+}
+
 func (m *UI) drawHeader(scr uv.Screen, area uv.Rectangle) {
 	if m.header == nil {
 		return
@@ -4217,6 +4306,10 @@ func (m *UI) commitThemePreview() {
 // shared markdown renderer cache, and refreshes every component that
 // caches style data.
 func (m *UI) applyTheme(s styles.Styles) {
+	// The display is a property of the terminal, not of the theme: carry
+	// it onto the new styles or a theme switch would put the nerd glyphs
+	// back on an ASCII terminal.
+	s.SetDisplay(m.com.Styles.Display)
 	*m.com.Styles = s
 	common.InvalidateMarkdownRendererCache()
 	m.refreshStyles()
@@ -4759,9 +4852,9 @@ func (m *UI) handleAgentNotification(n notify.Notification) tea.Cmd {
 		// were status-bar only), so an away user learns the run
 		// actually failed instead of finding a silent error later.
 		cmds = append(cmds, m.sendNotification(notification.Notification{
-			Title:    "Agent run failed",
-			Message:  n.Message,
-			Urgency:  notification.UrgencyCritical,
+			Title:   "Agent run failed",
+			Message: n.Message,
+			Urgency: notification.UrgencyCritical,
 		}))
 	case notify.TypeAgentRetrying:
 		// Transient edge, not terminal: the run is still in flight
@@ -4862,6 +4955,7 @@ func (m *UI) resetSessionScope() {
 	m.subagentColor = ""
 	m.pendingModelAction = nil
 	m.promptQueueItems = nil
+	m.promptQueueConfirmed = 0
 	m.stopping = false
 	m.agentBusyCache = ttlCache{}
 	m.invalidateBusyCaches()
@@ -5104,10 +5198,20 @@ func (m *UI) checkBangModeAfterPaste() {
 	}
 	m.bangMode = true
 	m.bangWasEmpty = true
-	m.textarea.SetValue(stripped)
-	col := m.textarea.Column()
-	m.textarea.SetCursorColumn(max(0, col-(len(val)-len(stripped))))
+	m.stripShellPrefixAtCursor(val, stripped)
 	m.setEditorPrompt()
+}
+
+// stripShellPrefixAtCursor replaces the editor's text with stripped and
+// moves the cursor back over the prefix that went away, so it stays next
+// to the command text. A column is a rune index, so the removed prefix is
+// counted in runes: its byte length would overshoot on a non-ASCII
+// prefix or on multi-byte text ahead of the cursor.
+func (m *UI) stripShellPrefixAtCursor(before, stripped string) {
+	removed := utf8.RuneCountInString(before) - utf8.RuneCountInString(stripped)
+	col := m.textarea.Column()
+	m.textarea.SetValue(stripped)
+	m.textarea.SetCursorColumn(max(0, col-removed))
 }
 
 // handlePasteMsg handles a paste message.
@@ -5186,7 +5290,9 @@ func hasPasteExceededThreshold(msg tea.PasteMsg) bool {
 	)
 	for line := range strings.SplitSeq(msg.Content, "\n") {
 		lineCount++
-		colCount = max(colCount, len(line))
+		// The threshold is in display columns, which a byte or rune
+		// count would overshoot on wide characters.
+		colCount = max(colCount, ansi.StringWidth(line))
 
 		if lineCount > message.PasteLinesThreshold || colCount > message.PasteColsThreshold {
 			return true

@@ -58,7 +58,7 @@ type ModelContextInfo struct {
 // ModelInfo renders model information including name, provider, reasoning
 // settings, and optional context usage/cost.
 func ModelInfo(t *styles.Styles, modelName, providerName, reasoningInfo string, context *ModelContextInfo, width int) string {
-	modelIcon := t.ModelInfo.Icon.Render(styles.ModelIcon)
+	modelIcon := t.ModelInfo.Icon.Render(t.Display.Marks().Model)
 	modelName = t.ModelInfo.Name.Render(modelName)
 
 	// Build first line with model name and optionally provider on the same line
@@ -154,7 +154,7 @@ func Status(t *styles.Styles, opts StatusOpts, width int) string {
 		if extraContentWidth > 0 {
 			extraContentWidth += 1
 		}
-		description = ansi.Truncate(description, width-lipgloss.Width(icon)-lipgloss.Width(title)-2-extraContentWidth, "…")
+		description = ansi.Truncate(description, width-lipgloss.Width(icon)-lipgloss.Width(title)-2-extraContentWidth, t.Display.Marks().Truncation)
 		description = t.Resource.RowDescBase.Foreground(descriptionColor).Render(description)
 	}
 
@@ -179,7 +179,7 @@ func Status(t *styles.Styles, opts StatusOpts, width int) string {
 func Section(t *styles.Styles, text string, width int, info ...string) string {
 	text = t.Section.Title.Render(text)
 	if width > 0 {
-		text = ansi.Truncate(text, width, "…")
+		text = ansi.Truncate(text, width, t.Display.Marks().Truncation)
 	}
 	infoText := strings.TrimSpace(strings.Join(info, " "))
 	if infoText == "" {
@@ -191,7 +191,7 @@ func Section(t *styles.Styles, text string, width int, info ...string) string {
 		return text
 	}
 	if lipgloss.Width(infoText) > available {
-		infoText = ansi.Truncate(infoText, available, "…")
+		infoText = ansi.Truncate(infoText, available, t.Display.Marks().Truncation)
 	}
 	gap := max(width-lipgloss.Width(text)-lipgloss.Width(infoText)-1, 1)
 	return text + strings.Repeat(" ", gap) + " " + infoText
@@ -207,7 +207,7 @@ func DialogTitle(t *styles.Styles, title string, width int, fromColor, toColor c
 	base := t.Dialog.Title.Padding(0)
 	title = styles.ApplyForegroundGrad(base, ansi.Strip(title), fromColor, toColor)
 	if width > 0 && lipgloss.Width(title) > width {
-		return ansi.Truncate(title, width, "…")
+		return ansi.Truncate(title, width, t.Display.Marks().Truncation)
 	}
 	return PadToWidth(title, width)
 }

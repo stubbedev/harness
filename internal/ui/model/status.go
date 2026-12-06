@@ -288,7 +288,7 @@ func (s *Status) renderToast(msg util.InfoMsg, width int) infoLine {
 	indStyle, msgStyle := s.laneStyles(laneToast, msg.Type)
 	ind := indStyle.String()
 	avail := max(0, width-lipgloss.Width(ind)-messagePadding(msgStyle))
-	text := ansi.Truncate(strings.Join(strings.Split(msg.Msg, "\n"), " "), avail, "…")
+	text := ansi.Truncate(strings.Join(strings.Split(msg.Msg, "\n"), " "), avail, s.com.Styles.Display.Marks().Truncation)
 	return infoLine{text: ind + msgStyle.Render(padLine(text, avail)), rows: 1}
 }
 
@@ -303,9 +303,10 @@ func (s *Status) renderError(msg util.InfoMsg, width int) infoLine {
 
 	lines := strings.Split(ansi.Wrap(strings.TrimRight(msg.Msg, "\n"), avail, ""), "\n")
 	if len(lines) > errorLaneMaxRows {
+		mark := s.com.Styles.Display.Marks().Truncation
 		lines = lines[:errorLaneMaxRows]
 		tail := lines[len(lines)-1]
-		lines[len(lines)-1] = ansi.Truncate(tail, max(0, avail-1), "") + "…"
+		lines[len(lines)-1] = ansi.Truncate(tail, max(0, avail-ansi.StringWidth(mark)), "") + mark
 	}
 
 	var b strings.Builder

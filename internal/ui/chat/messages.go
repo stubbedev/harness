@@ -548,7 +548,7 @@ func (a *AssistantInfoItem) renderContent(width int) string {
 	// separator line); intermediate turns render a compact header.
 	isFinalTurn := finishData.Reason == message.FinishReasonEndTurn
 
-	icon := a.sty.Messages.AssistantInfoIcon.Render(styles.ModelIcon)
+	icon := a.sty.Messages.AssistantInfoIcon.Render(a.sty.Display.Marks().Model)
 	mainModelName := "Unknown Model"
 	if model := a.cfg.GetModel(a.message.Provider, a.message.Model); model != nil {
 		mainModelName = model.Name
@@ -558,7 +558,7 @@ func (a *AssistantInfoItem) renderContent(width int) string {
 	// request, with the arrow and any savings suffix subdued.
 	if a.message.PrismModelName != "" {
 		routedModel := a.sty.Messages.AssistantInfoModel.Render(a.message.PrismModelName)
-		arrow := a.sty.Messages.AssistantInfoProvider.Render("→")
+		arrow := a.sty.Messages.AssistantInfoProvider.Render(a.sty.Display.Marks().ArrowRight)
 		modelFormatted = fmt.Sprintf("%s %s %s", modelFormatted, arrow, routedModel)
 	}
 	if !isFinalTurn {

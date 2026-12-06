@@ -90,7 +90,7 @@ func (q *QueuedMessageItem) RawRender(width int) string {
 	content = strings.Join(rendered, message.QueuedPromptSeparator)
 
 	lines := strings.Split(content, "\n")
-	tag := q.sty.Resource.AdditionalText.Render(styles.QueuedIcon)
+	tag := q.sty.Resource.AdditionalText.Render(q.sty.Display.Marks().Queued)
 	if len(lines) > 0 && lines[0] != "" {
 		// The markdown wrapped before the tag was prepended, so the
 		// first line can now run past the width the renderer targeted;

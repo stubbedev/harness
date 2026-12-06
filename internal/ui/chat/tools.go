@@ -963,7 +963,7 @@ func toolHookDecisionContent(sty *styles.Styles, meta *hooks.HookMetadata, denia
 		return head
 	}
 	if !expanded {
-		reason := ansi.Truncate(oneLine(denial.Reason), max(width-lipgloss.Width(head)-1, 1), "…")
+		reason := ansi.Truncate(oneLine(denial.Reason), max(width-lipgloss.Width(head)-1, 1), sty.Display.Marks().Truncation)
 		return head + " " + sty.Tool.HookDeniedReason.Render(reason)
 	}
 	var out []string
@@ -991,7 +991,7 @@ func toolErrorBody(sty *styles.Styles, content string, width int) string {
 	content = common.RemapANSI16(content, sty.ANSI)
 	var out []string
 	for ln := range strings.SplitSeq(content, "\n") {
-		ln = ansi.Truncate(ln, max(width, 1), "…")
+		ln = ansi.Truncate(ln, max(width, 1), sty.Display.Marks().Truncation)
 		out = append(out, sty.Tool.ErrorMessage.Render(ln))
 	}
 	return strings.Join(out, "\n")
@@ -1006,12 +1006,12 @@ func toolErrorContent(sty *styles.Styles, result *message.ToolResult, width int)
 	if result.Canceled {
 		deniedTag := sty.Tool.WarnTag.Render("WARN")
 		deniedTagWidth := lipgloss.Width(deniedTag)
-		errContent = ansi.Truncate(errContent, width-deniedTagWidth-3, "…")
+		errContent = ansi.Truncate(errContent, width-deniedTagWidth-3, sty.Display.Marks().Truncation)
 		return fmt.Sprintf("%s %s", deniedTag, sty.Tool.WarnMessage.Render(errContent))
 	}
 	errTag := sty.Tool.ErrorTag.Render("ERROR")
 	tagWidth := lipgloss.Width(errTag)
-	errContent = ansi.Truncate(errContent, width-tagWidth-3, "…")
+	errContent = ansi.Truncate(errContent, width-tagWidth-3, sty.Display.Marks().Truncation)
 	return fmt.Sprintf("%s %s", errTag, sty.Tool.ErrorMessage.Render(errContent))
 }
 
@@ -1100,7 +1100,7 @@ func toolParamList(sty *styles.Styles, params []string, width int) string {
 	}
 
 	if width >= 0 {
-		output = ansi.Truncate(output, width, "…")
+		output = ansi.Truncate(output, width, sty.Display.Marks().Truncation)
 	}
 	return sty.Tool.ParamMain.Render(output)
 }
@@ -1154,7 +1154,7 @@ func toolOutputPlainContent(sty *styles.Styles, content string, width int, expan
 		}
 		ln = " " + ln
 		if lipgloss.Width(ln) > width {
-			ln = ansi.Truncate(ln, width, "…")
+			ln = ansi.Truncate(ln, width, sty.Display.Marks().Truncation)
 		}
 		out = append(out, sty.Tool.ContentLine.Width(width).Render(ln))
 	}
@@ -1164,7 +1164,7 @@ func toolOutputPlainContent(sty *styles.Styles, content string, width int, expan
 	if !expanded && wasTruncated {
 		out = append(out, sty.Tool.ContentTruncation.
 			Width(width).
-			Render(hiddenLinesHint(len(lines)-responseContextHeight, false)))
+			Render(hiddenLinesHint(sty, len(lines)-responseContextHeight, false)))
 	}
 
 	return strings.Join(out, "\n")
@@ -1202,7 +1202,7 @@ func toolOutputCodeContent(sty *styles.Styles, path, content string, offset, wid
 		lineNum := sty.Tool.ContentLineNumber.Render(fmt.Sprintf(numFmt, i+1+offset))
 
 		// Truncate accounting for padding that will be added.
-		ln = ansi.Truncate(ln, codeWidth-sty.Tool.ContentCodeLine.GetHorizontalPadding(), "…")
+		ln = ansi.Truncate(ln, codeWidth-sty.Tool.ContentCodeLine.GetHorizontalPadding(), sty.Display.Marks().Truncation)
 
 		codeLine := sty.Tool.ContentCodeLine.
 			Width(codeWidth).
@@ -1216,7 +1216,7 @@ func toolOutputCodeContent(sty *styles.Styles, path, content string, offset, wid
 		out = append(
 			out, sty.Tool.ContentCodeTruncation.
 				Width(width).
-				Render(hiddenLinesHint(len(lines)-maxLines, false)),
+				Render(hiddenLinesHint(sty, len(lines)-maxLines, false)),
 		)
 	}
 
@@ -1231,7 +1231,7 @@ func toolOutputImageContent(sty *styles.Styles, data, mediaType string) string {
 	return sty.Tool.Body.Render(fmt.Sprintf(
 		"%s %s %s %s",
 		sty.Tool.ResourceLoadedText.Render("Loaded Image"),
-		sty.Tool.ResourceLoadedIndicator.Render(styles.ArrowRightIcon),
+		sty.Tool.ResourceLoadedIndicator.Render(sty.Display.Marks().ArrowRight),
 		sty.Tool.MediaType.Render(mediaType),
 		sty.Tool.ResourceSize.Render(sizeStr),
 	))
@@ -1242,7 +1242,7 @@ func toolOutputSkillContent(sty *styles.Styles, name, description string) string
 	return sty.Tool.Body.Render(fmt.Sprintf(
 		"%s %s %s %s",
 		sty.Tool.ResourceLoadedText.Render("Loaded Skill"),
-		sty.Tool.ResourceLoadedIndicator.Render(styles.ArrowRightIcon),
+		sty.Tool.ResourceLoadedIndicator.Render(sty.Display.Marks().ArrowRight),
 		sty.Tool.ResourceName.Render(name),
 		sty.Tool.ResourceSize.Render(description),
 	))
@@ -1258,7 +1258,7 @@ func toolOutputHookIndicator(sty *styles.Styles, metadata string, width int) str
 		return ""
 	}
 
-	// Sanitize names (replace newlines with ¶) and compute max widths
+	// Sanitize names (replace newlines with the newline mark) and compute max widths
 	// for the name, matcher, and detail columns so they align. The name
 	// column is capped at maxHookNameWidth characters.
 	const maxHookNameWidth = 30
@@ -1268,7 +1268,7 @@ func toolOutputHookIndicator(sty *styles.Styles, metadata string, width int) str
 	maxMatcherWidth := 0
 	maxDetailWidth := 0
 	for i, hi := range h.Hooks {
-		sanitizedNames[i] = strings.ReplaceAll(hi.Name, "\n", "¶")
+		sanitizedNames[i] = strings.ReplaceAll(hi.Name, "\n", sty.Display.Marks().Newline)
 		w := lipgloss.Width(sty.Tool.HookName.Render(sanitizedNames[i]))
 		if w > maxNameWidth {
 			maxNameWidth = w
@@ -1297,7 +1297,7 @@ func toolOutputHookIndicator(sty *styles.Styles, metadata string, width int) str
 		if maxMatcherWidth > 0 {
 			fixed += 1 + maxMatcherWidth
 		}
-		fixed += 1 + lipgloss.Width(sty.Tool.HookArrow.Render(styles.ArrowRightIcon)) + 1
+		fixed += 1 + lipgloss.Width(sty.Tool.HookArrow.Render(sty.Display.Marks().ArrowRight)) + 1
 		fixed += maxDetailWidth
 		if budget := width - fixed; budget < maxNameWidth {
 			maxNameWidth = max(1, budget)
@@ -1311,7 +1311,7 @@ func toolOutputHookIndicator(sty *styles.Styles, metadata string, width int) str
 		lines = append(lines, hookFailureSummary(sty, failures, width))
 	}
 	for i, hi := range h.Hooks {
-		name := truncateHookName(sanitizedNames[i], maxNameWidth)
+		name := truncateHookName(sanitizedNames[i], maxNameWidth, sty.Display.Marks().Truncation)
 		lines = append(lines, renderHookLine(sty, hi, name, details[i], maxNameWidth, maxMatcherWidth))
 	}
 	return strings.Join(lines, "\n")
@@ -1342,13 +1342,13 @@ func hookFailureSummary(sty *styles.Styles, failures hooks.Failures, width int) 
 	summary := common.Plural(failures.Len(), "hook failure")
 	if first, ok := failures.First(); ok {
 		if first.Reason != "" {
-			summary += " · " + oneLine(first.Reason)
+			summary += " " + sty.Display.Marks().Separator + " " + oneLine(first.Reason)
 		} else if first.Hook != "" {
-			summary += " · " + first.Hook
+			summary += " " + sty.Display.Marks().Separator + " " + first.Hook
 		}
 	}
 	if width > 0 {
-		summary = ansi.Truncate(summary, max(width-lipgloss.Width(tag)-1, 1), "…")
+		summary = ansi.Truncate(summary, max(width-lipgloss.Width(tag)-1, 1), sty.Display.Marks().Truncation)
 	}
 	return tag + " " + sty.Tool.WarnMessage.Render(summary)
 }
@@ -1358,17 +1358,17 @@ func hookFailureSummary(sty *styles.Styles, failures hooks.Failures, width int) 
 // right-truncation for everything else. Left-truncation is only applied
 // when the name looks unambiguously like a path: absolute, single-line,
 // and contains no spaces.
-func truncateHookName(name string, maxWidth int) string {
+func truncateHookName(name string, maxWidth int, truncation string) string {
 	if ansi.StringWidth(name) <= maxWidth {
 		return name
 	}
 	if isLikelyPath(name) {
 		// ansi.TruncateLeft removes n graphemes from the start; pick n
-		// so the result plus the "…" prefix fits in maxWidth.
+		// so the result plus the truncation mark fits in maxWidth.
 		n := ansi.StringWidth(name) - maxWidth + 1
-		return ansi.TruncateLeft(name, n, "…")
+		return ansi.TruncateLeft(name, n, truncation)
 	}
-	return ansi.Truncate(name, maxWidth, "…")
+	return ansi.Truncate(name, maxWidth, truncation)
 }
 
 // isLikelyPath reports whether s looks unambiguously like a filesystem
@@ -1413,7 +1413,7 @@ func renderHookLine(sty *styles.Styles, hi hooks.HookInfo, rawName, detail strin
 		name,
 		namePad,
 		matcherPart,
-		arrowStyle.Render(styles.ArrowRightIcon),
+		arrowStyle.Render(sty.Display.Marks().ArrowRight),
 		detail,
 	)
 }
@@ -1498,7 +1498,7 @@ func toolOutputDiffContent(sty *styles.Styles, mode config.DiffMode, file, oldCo
 	if len(lines) > maxLines && !expanded {
 		truncMsg := sty.Tool.DiffTruncation.
 			Width(width).
-			Render(hiddenLinesHint(len(lines)-maxLines, false))
+			Render(hiddenLinesHint(sty, len(lines)-maxLines, false))
 		formatted = strings.Join(lines[:maxLines], "\n") + "\n" + truncMsg
 	}
 
@@ -1539,7 +1539,7 @@ func toolOutputEditDiffContent(sty *styles.Styles, mode config.DiffMode, file st
 	if len(lines) > maxLines && !expanded {
 		truncMsg := sty.Tool.DiffTruncation.
 			Width(width).
-			Render(hiddenLinesHint(len(lines)-maxLines, false))
+			Render(hiddenLinesHint(sty, len(lines)-maxLines, false))
 		// The hint closes the folded block, as it does for every other
 		// truncated body.
 		formatted = strings.Join(lines[:maxLines], "\n") + "\n" + truncMsg
@@ -1587,7 +1587,7 @@ func toolOutputMarkdownContent(sty *styles.Styles, content string, width int, ex
 		out = append(
 			out, sty.Tool.ContentTruncation.
 				Width(width).
-				Render(hiddenLinesHint(len(lines)-maxLines, false)),
+				Render(hiddenLinesHint(sty, len(lines)-maxLines, false)),
 		)
 	}
 

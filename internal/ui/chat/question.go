@@ -47,7 +47,7 @@ func (q *QuestionToolRenderContext) parseBlocks(content string) []questionBlock 
 func (q *QuestionToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *ToolRenderOpts) string {
 	return renderStandardTool(sty, width, opts, opts.Name, ToolOutcome{Duration: opts.Elapsed}, func() ([]string, bool) {
 		params, ok := q.parseParams(opts.ToolCall.Input)
-		return []string{questionSummary(params)}, ok
+		return []string{questionSummary(sty, params)}, ok
 	}, func() string {
 		body := formatQuestionAnswers(sty, q.parseBlocks(opts.Result.Content), width)
 		if body == "" {
@@ -58,15 +58,16 @@ func (q *QuestionToolRenderContext) RenderTool(sty *styles.Styles, width int, op
 }
 
 // questionSummary builds a short header summary from the question params.
-func questionSummary(params tools.QuestionParams) string {
+func questionSummary(sty *styles.Styles, params tools.QuestionParams) string {
+	mark := sty.Display.Marks().Truncation
 	n := len(params.Questions)
 	if n == 0 {
 		return ""
 	}
 	if n == 1 {
-		return stringext.Truncate(params.Questions[0].Question, 60, "…")
+		return stringext.Truncate(params.Questions[0].Question, 60, mark)
 	}
-	first := stringext.Truncate(params.Questions[0].Question, 40, "…")
+	first := stringext.Truncate(params.Questions[0].Question, 40, mark)
 	return fmt.Sprintf("%s (+%d more)", first, n-1)
 }
 
@@ -162,12 +163,12 @@ func formatQuestionAnswers(sty *styles.Styles, blocks []questionBlock, width int
 		// Show question text in subtle style, answer on same line.
 		qText := sty.Tool.TodoStatusNote.Render(b.question)
 		line := fmt.Sprintf("%s %s %s", icon, qText, answer)
-		line = ansi.Truncate(line, width, "…")
+		line = ansi.Truncate(line, width, sty.Display.Marks().Truncation)
 		lines = append(lines, line)
 
 		for _, note := range b.notes {
 			noteLine := sty.Tool.TodoStatusNote.Render("  ╰ " + note)
-			noteLine = ansi.Truncate(noteLine, width, "…")
+			noteLine = ansi.Truncate(noteLine, width, sty.Display.Marks().Truncation)
 			lines = append(lines, noteLine)
 		}
 	}

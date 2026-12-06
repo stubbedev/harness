@@ -58,20 +58,22 @@ const (
 	headerWaitingOnTool
 )
 
-// label is the chip's word, carrying a glyph so it reads as a state
-// rather than another piece of the directory trail.
-func (a headerActivity) label() string {
+// label is the chip's word, carrying a mark from the display vocabulary
+// so it reads as a state rather than another piece of the directory
+// trail.
+func (a headerActivity) label(t *styles.Styles) string {
+	marks := t.Display.Marks()
 	switch a {
 	case headerThinking:
-		return "● thinking"
+		return marks.Dot + " thinking"
 	case headerStreaming:
-		return "● streaming"
+		return marks.Dot + " streaming"
 	case headerRetrying:
-		return "↻ retrying"
+		return marks.Dot + " retrying"
 	case headerWaitingOnTool:
-		return "● waiting on tool"
+		return marks.Dot + " waiting on tool"
 	case headerIdle:
-		return "○ idle"
+		return marks.RadioOff + " idle"
 	default:
 		return ""
 	}
@@ -273,9 +275,9 @@ func (h *header) renderLine(width int, state headerState) string {
 	gap := availWidth - lipgloss.Width(left) - lipgloss.Width(right)
 	if gap < 1 {
 		maxLeft := max(0, availWidth-lipgloss.Width(right)-1)
-		left = ansi.Truncate(left, maxLeft, "…")
+		left = ansi.Truncate(left, maxLeft, h.com.Styles.Display.Marks().Truncation)
 		if lipgloss.Width(left)+lipgloss.Width(right) > availWidth {
-			right = ansi.Truncate(right, max(0, availWidth-lipgloss.Width(left)), "…")
+			right = ansi.Truncate(right, max(0, availWidth-lipgloss.Width(left)), h.com.Styles.Display.Marks().Truncation)
 		}
 		gap = availWidth - lipgloss.Width(left) - lipgloss.Width(right)
 	}
@@ -297,7 +299,7 @@ func renderHeaderState(t *styles.Styles, state headerState) (left, right string)
 		leftParts = append(leftParts, state.breadcrumb)
 	}
 	if state.title != "" {
-		leftParts = append(leftParts, t.Header.Wrapper.Render(ansi.Truncate(state.title, titleWidth, "…")))
+		leftParts = append(leftParts, t.Header.Wrapper.Render(ansi.Truncate(state.title, titleWidth, t.Display.Marks().Truncation)))
 	}
 	leftParts = append(leftParts, t.Header.WorkingDir.Render(state.cwd))
 	if state.git != "" {
@@ -309,13 +311,13 @@ func renderHeaderState(t *styles.Styles, state headerState) (left, right string)
 	// The chip is the persistent answer to "is it doing anything?", the
 	// question the editor placeholder and spinners only answer while in
 	// view.
-	if label := state.activity.label(); label != "" {
+	if label := state.activity.label(t); label != "" {
 		rightParts = append(rightParts, state.activity.style(t).Render(label))
 	}
 	// An active goal means the agent will keep taking turns on its own,
 	// which is worth knowing before typing into the session.
 	if state.goalActive {
-		rightParts = append(rightParts, t.Header.Goal.Render("◎ goal"))
+		rightParts = append(rightParts, t.Header.Goal.Render(t.Display.Marks().Dot+" goal"))
 	}
 	// Diagnostics are shown broken down by severity, the same rendered
 	// form the LSP section uses; the all-clear case renders nothing.
@@ -358,7 +360,7 @@ func renderHeaderState(t *styles.Styles, state headerState) (left, right string)
 		}
 	}
 
-	dot := t.Header.Separator.Render(" • ")
+	dot := t.Header.Separator.Render(" " + t.Display.Marks().Separator + " ")
 	left = strings.Join(leftParts, dot)
 	if len(rightParts) == 0 {
 		return left, ""

@@ -127,7 +127,7 @@ type KeyMap struct {
 	Completions CompletionsKeys
 
 	// Global key maps
-	Quit          key.Binding
+	Quit key.Binding
 	// DismissError drops the sticky error in the status bar.
 	DismissError  key.Binding
 	Help          key.Binding

@@ -80,7 +80,7 @@ type (
 	ActionSaveSummary struct {
 		SessionID string
 	}
-// ActionExportConversation is a message to export the whole session
+	// ActionExportConversation is a message to export the whole session
 	// transcript to a markdown file in the data directory.
 	ActionExportConversation struct {
 		SessionID string
@@ -137,6 +137,7 @@ type (
 		Args   commands.Args
 	}
 )
+
 // ActionCopyLastMessage copies the newest assistant answer to the
 // clipboard without leaving the editor.
 type ActionCopyLastMessage struct{}

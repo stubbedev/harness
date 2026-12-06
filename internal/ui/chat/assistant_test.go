@@ -363,7 +363,7 @@ func TestAssistantFoldsKeepOneHintWording(t *testing.T) {
 			match := hiddenLinesPattern.FindString(hint)
 			require.NotEmpty(t, match, "the hint must use the shared wording, got %q", hint)
 			hidden := hiddenCountOf(t, hint)
-			require.Equal(t, hiddenLinesHint(hidden, true), hint,
+			require.Equal(t, hiddenLinesHint(&sty, hidden, true), hint,
 				"the hint must be the shared helper's output for its own count")
 
 			require.Equal(t, 0, hints[0],

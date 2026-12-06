@@ -129,7 +129,7 @@ func skillsList(t *styles.Styles, items []skillStatusItem, width, maxItems int) 
 		remaining := len(items) - (maxItems - 1)
 		items = append(visibleItems, skillStatusItem{
 			name:  "more",
-			title: t.Resource.AdditionalText.Render(fmt.Sprintf("…and %d more", remaining)),
+			title: t.Resource.AdditionalText.Render(fmt.Sprintf("%sand %d more", t.Display.Marks().Truncation, remaining)),
 		})
 	}
 

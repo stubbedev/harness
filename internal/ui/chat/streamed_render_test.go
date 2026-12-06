@@ -144,7 +144,7 @@ func legacyThinkingBody(a *AssistantMessageItem, rendered string, total int) str
 		return rendered
 	}
 	tail, hidden := tailLines(rendered, limit, total)
-	return a.sty.Messages.ThinkingTruncationHint.Render(hiddenLinesHint(hidden, true)) + "\n\n" + tail
+	return a.sty.Messages.ThinkingTruncationHint.Render(hiddenLinesHint(a.sty, hidden, true)) + "\n\n" + tail
 }
 
 func TestRenderThinkingWindowMatchesFullDocumentSlice(t *testing.T) {

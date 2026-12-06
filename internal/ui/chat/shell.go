@@ -135,12 +135,12 @@ func NewPendingShellItem(sty *styles.Styles, display styles.Display, command str
 		pending:                  true,
 	}
 	s.anim = anim.New(anim.Settings{
-		ID:          id,
-		Label:       "Running",
-		Glyphs:      display.Glyphs(),
-		GradColorA:  sty.WorkingGradFromColor,
-		GradColorB:  sty.WorkingGradToColor,
-		LabelColor:  sty.WorkingLabelColor,
+		ID:         id,
+		Label:      "Running",
+		Glyphs:     display.Glyphs(),
+		GradColorA: sty.WorkingGradFromColor,
+		GradColorB: sty.WorkingGradToColor,
+		LabelColor: sty.WorkingLabelColor,
 	})
 	return s
 }
@@ -304,7 +304,7 @@ func (s *ShellItem) RawRender(width int) string {
 	// Truncate the command so the header, prompt and exit suffix
 	// included, stays within the content width.
 	budget := contentWidth - ansi.StringWidth(prompt) - 1 - lipgloss.Width(exitSuffix)
-	cmd = ansi.Truncate(cmd, max(budget, 0), "…")
+	cmd = ansi.Truncate(cmd, max(budget, 0), s.sty.Display.Marks().Truncation)
 	header := prompt + " " + s.sty.Messages.ShellCommand.Render(cmd) + exitSuffix
 
 	if s.pending && s.output.Len() == 0 {
@@ -356,7 +356,7 @@ func (s *ShellItem) outputBody(contentWidth int) (string, bool) {
 	// When streaming, hidden lines are above the visible tail, so show
 	// the notice before the output.
 	if s.out.hidden > 0 && s.pending {
-		body.WriteString(s.sty.Messages.ShellTruncation.Render(hiddenLinesHint(s.out.hidden, true)))
+		body.WriteString(s.sty.Messages.ShellTruncation.Render(hiddenLinesHint(s.sty, s.out.hidden, true)))
 		body.WriteString("\n")
 	}
 
@@ -367,7 +367,7 @@ func (s *ShellItem) outputBody(contentWidth int) (string, bool) {
 
 	// When finished, hidden lines are below, so show the notice after.
 	if s.out.hidden > 0 && !s.pending {
-		body.WriteString(s.sty.Messages.ShellTruncation.Render(hiddenLinesHint(s.out.hidden, false)))
+		body.WriteString(s.sty.Messages.ShellTruncation.Render(hiddenLinesHint(s.sty, s.out.hidden, false)))
 		return body.String(), true
 	}
 	return body.String(), false
@@ -377,9 +377,10 @@ func (s *ShellItem) outputBody(contentWidth int) (string, bool) {
 // the content width, and styled as output, newline included.
 func (s *ShellItem) outputLine(ln string, contentWidth int) string {
 	scrolled := ansi.GraphemeWidth.Cut(ln, s.xOffset, len(ln))
-	truncated := ansi.Truncate(scrolled, contentWidth, "…")
+	mark := s.sty.Display.Marks().Truncation
+	truncated := ansi.Truncate(scrolled, contentWidth, mark)
 	if s.xOffset > 0 && strings.TrimSpace(truncated) != "" {
-		truncated = "…" + truncated
+		truncated = mark + truncated
 	}
 	return s.sty.Messages.ShellOutput.Render(truncated) + "\n"
 }

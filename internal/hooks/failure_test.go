@@ -149,7 +149,8 @@ func TestRegistryCarriesDispatcherFailuresOnce(t *testing.T) {
 
 	dispatcher := &reportingDispatcher{
 		stubDispatcher{event: EventPreToolUse, name: "guard"},
-		[]Failure{{Hook: "broken",
+		[]Failure{{
+			Hook:   "broken",
 			Kind:   FailureLoad,
 			Reason: "init.lua: syntax error",
 		}},

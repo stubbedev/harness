@@ -51,14 +51,7 @@ func (m *UI) editorOwnsEscape() bool {
 }
 
 func (m *UI) canStop() bool {
-	return m.isAgentBusy() || len(m.pendingQueuedPrompts()) > 0 || len(m.runningSubagents) > 0
-}
-
-func (m *UI) pendingQueuedPrompts() []string {
-	if len(m.queuedPrompts) > 0 && m.queuedPromptsSession == m.currentSessionID() {
-		return m.queuedPrompts
-	}
-	return m.promptQueueItems
+	return m.isAgentBusy() || len(m.promptQueueItems) > 0 || len(m.runningSubagents) > 0
 }
 
 func (m *UI) handleEscape() (bool, tea.Cmd) {
@@ -88,9 +81,8 @@ func (m *UI) stopAgent() tea.Cmd {
 		return nil
 	}
 	m.cancelBangRuns()
-	dropped := slices.Clone(m.pendingQueuedPrompts())
-	m.reconcileQueuedPrompts(nil)
-	m.promptQueueItems = nil
+	dropped := slices.Clone(m.promptQueueItems)
+	m.clearQueuedPrompts()
 	m.invalidatePromptQueue()
 	m.agentBusyCache.set(false)
 	m.busyFetchGen++

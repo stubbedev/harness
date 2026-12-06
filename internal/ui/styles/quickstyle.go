@@ -614,7 +614,7 @@ func quickStyle(o quickStyleOpts) Styles {
 	}.Style()
 
 	// borders
-	s.ToolCallSuccess = lipgloss.NewStyle().Foreground(o.success).SetString(ToolSuccess)
+	s.ToolCallSuccess = lipgloss.NewStyle().Foreground(o.success).SetString(NerdIcons.Success)
 
 	s.Header.Percentage = muted
 	s.Header.WorkingDir = muted
@@ -628,7 +628,7 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.CompactDetails.Version = lipgloss.NewStyle().Foreground(o.separator)
 
 	// Tool rendering styles
-	s.Tool.IconSuccess = base.Foreground(o.success).SetString(ToolSuccess)
+	s.Tool.IconSuccess = base.Foreground(o.success).SetString(NerdIcons.Success)
 
 	// Tool names are understated grey in every ordinary state so the
 	// calls recede behind the chat messages; only failure states keep
@@ -688,7 +688,7 @@ func quickStyle(o quickStyleOpts) Styles {
 	// MCP styles
 	s.Tool.MCPName = base.Foreground(o.info)
 	s.Tool.MCPToolName = base.Foreground(o.infoMostSubtle)
-	s.Tool.MCPArrow = base.Foreground(o.info).SetString(ArrowRightIcon)
+	s.Tool.MCPArrow = base.Foreground(o.info).SetString(NerdIcons.ArrowRight)
 
 	// Loading indicators for images, skills
 	s.Tool.ResourceLoadedText = base.Foreground(o.success)
@@ -734,13 +734,13 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Editor.QuestionBody = lipgloss.NewStyle().Foreground(o.fgMoreSubtle)
 	s.Editor.QuestionNote = lipgloss.NewStyle().Foreground(o.fgMostSubtle)
 	s.Editor.QuestionCursorBar = lipgloss.NewStyle().Foreground(o.secondary)
-	s.Editor.QuestionCheckOn = lipgloss.NewStyle().Foreground(o.secondary).SetString(RadioOn)
-	s.Editor.QuestionCheckOff = lipgloss.NewStyle().Foreground(o.fgSubtle).SetString(RadioOff)
+	s.Editor.QuestionCheckOn = lipgloss.NewStyle().Foreground(o.secondary).SetString(NerdIcons.RadioOn)
+	s.Editor.QuestionCheckOff = lipgloss.NewStyle().Foreground(o.fgSubtle).SetString(NerdIcons.RadioOff)
 
 	// The selected radio carries the accent color and its label is
 	// emphasized, so selection reads without relying on the glyph alone.
-	s.Radio.On = lipgloss.NewStyle().Foreground(o.secondary).Bold(true).SetString(RadioOn)
-	s.Radio.Off = lipgloss.NewStyle().Foreground(o.fgSubtle).SetString(RadioOff)
+	s.Radio.On = lipgloss.NewStyle().Foreground(o.secondary).Bold(true).SetString(NerdIcons.RadioOn)
+	s.Radio.Off = lipgloss.NewStyle().Foreground(o.fgSubtle).SetString(NerdIcons.RadioOff)
 	s.Radio.Label = lipgloss.NewStyle().Foreground(o.fgBase)
 	s.Radio.LabelSelected = lipgloss.NewStyle().Foreground(o.secondary).Bold(true)
 
@@ -758,12 +758,12 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Resource.Heading = lipgloss.NewStyle().Foreground(o.fgMostSubtle)
 	s.Resource.Name = lipgloss.NewStyle().Foreground(o.fgMoreSubtle)
 	s.Resource.StatusText = lipgloss.NewStyle().Foreground(o.fgMostSubtle)
-	s.Resource.OfflineIcon = lipgloss.NewStyle().Foreground(o.bgMostVisible).SetString("●")
+	s.Resource.OfflineIcon = lipgloss.NewStyle().Foreground(o.bgMostVisible).SetString(NerdIcons.Dot)
 	s.Resource.BusyIcon = s.Resource.OfflineIcon.Foreground(o.busy)
 	s.Resource.ErrorIcon = s.Resource.OfflineIcon.Foreground(o.destructive)
 	s.Resource.OnlineIcon = s.Resource.OfflineIcon.Foreground(o.successMostSubtle)
 	s.Resource.NeedsAuthIcon = s.Resource.OfflineIcon.Foreground(o.attention)
-	s.Resource.DisabledIcon = lipgloss.NewStyle().Foreground(o.fgMoreSubtle).SetString("●")
+	s.Resource.DisabledIcon = lipgloss.NewStyle().Foreground(o.fgMoreSubtle).SetString(NerdIcons.Dot)
 	s.Resource.AdditionalText = lipgloss.NewStyle().Foreground(o.fgMostSubtle)
 	s.Resource.CapabilityCount = lipgloss.NewStyle().Foreground(o.fgMostSubtle)
 	s.Resource.RowTitleBase = lipgloss.NewStyle().Foreground(o.fgBase)
@@ -804,12 +804,15 @@ func quickStyle(o quickStyleOpts) Styles {
 
 	// Chat
 	messageFocussedBorder := lipgloss.Border{
-		Left: "▌",
+		Left: NerdIcons.RowBar,
+	}
+	messageBlurredBorder := lipgloss.Border{
+		Left: NerdIcons.RowBarQuiet,
 	}
 
 	s.Messages.NoContent = lipgloss.NewStyle().Foreground(o.fgBase)
 	s.Messages.UserBlurred = s.Messages.NoContent.PaddingLeft(1).BorderLeft(true).
-		BorderForeground(o.primary).BorderStyle(lipgloss.NormalBorder())
+		BorderForeground(o.primary).BorderStyle(messageBlurredBorder)
 	s.Messages.UserFocused = s.Messages.NoContent.PaddingLeft(1).BorderLeft(true).
 		BorderForeground(o.primary).BorderStyle(messageFocussedBorder)
 	s.Messages.AssistantBlurred = s.Messages.NoContent.PaddingLeft(2)

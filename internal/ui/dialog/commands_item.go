@@ -201,7 +201,7 @@ func (c *CommandItem) InfoText() string {
 			parts = append(parts, part)
 		}
 	}
-	return strings.Join(parts, " · ")
+	return strings.Join(parts, " "+c.t.Display.Marks().Separator+" ")
 }
 
 // SetHideInfo controls whether the shortcut hint column is shown. The
@@ -232,7 +232,7 @@ func (c *CommandItem) Render(width int) string {
 			descStyle = c.t.Dialog.SelectedItem
 		}
 		contentWidth := max(0, width-descStyle.GetHorizontalFrameSize())
-		description := ansi.Truncate(strings.TrimSpace(c.description), contentWidth, "…")
+		description := ansi.Truncate(strings.TrimSpace(c.description), contentWidth, c.t.Display.Marks().Truncation)
 		descVisWidth := lipgloss.Width(description)
 		gap := strings.Repeat(" ", max(0, contentWidth-descVisWidth))
 		if description == "" {

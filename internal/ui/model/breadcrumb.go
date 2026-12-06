@@ -16,9 +16,9 @@ func parentBreadcrumbLine(t *styles.Styles, color, title string, width int) stri
 	}
 
 	dot := t.SubagentDot(color)
-	prefix := " ↑ parent: "
+	prefix := " " + t.Display.Marks().Up + " parent: "
 	maxTitleWidth := max(width-lipgloss.Width(dot)-lipgloss.Width(prefix), 0)
-	truncated := ansi.Truncate(title, maxTitleWidth, "…")
+	truncated := ansi.Truncate(title, maxTitleWidth, t.Display.Marks().Truncation)
 
 	return dot + t.Resource.AdditionalText.Render(prefix+truncated)
 }

@@ -238,7 +238,7 @@ func (r *Rewind) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		header := ""
 		switch {
 		case r.loading:
-			header = st.Dialog.NormalItem.Render("Loading turns…")
+			header = st.Dialog.NormalItem.Render("Loading turns" + st.Display.Marks().Truncation)
 		case r.loadErr != nil:
 			header = st.Dialog.NormalItem.Render("Could not load turns.")
 		case len(r.turns) == 0:
@@ -247,16 +247,16 @@ func (r *Rewind) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		return r.draw(scr, area, "Rewind", header)
 	}
 	innerWidth := DialogInnerWidth(st, DialogWidth(st, area))
-	prompt := ansi.Truncate(strings.ReplaceAll(r.selected.Prompt, "\n", " "), max(0, innerWidth-st.Dialog.NormalItem.GetHorizontalFrameSize()), "…")
+	prompt := ansi.Truncate(strings.ReplaceAll(r.selected.Prompt, "\n", " "), max(0, innerWidth-st.Dialog.NormalItem.GetHorizontalFrameSize()), st.Display.Marks().Truncation)
 	return r.draw(scr, area, "Rewind: restore what?", st.Dialog.NormalItem.Render(prompt))
 }
 
 // rewindTurnRightLabel is the right-hand info a turn row shows: when
 // it was sent, and whether a working-tree snapshot backs it.
-func rewindTurnRightLabel(turn RewindTurn) string {
+func rewindTurnRightLabel(t *styles.Styles, turn RewindTurn) string {
 	info := humanize.Time(turn.CreatedAt)
 	if !turn.HasFiles {
-		info += " · no files"
+		info += " " + t.Display.Marks().Separator + " no files"
 	}
 	return info
 }
@@ -268,7 +268,7 @@ func rewindTurnItems(t *styles.Styles, turns []RewindTurn) []list.FilterableItem
 	items := make([]list.FilterableItem, len(turns))
 	for i, turn := range turns {
 		label := strings.ReplaceAll(turn.Prompt, "\n", " ")
-		items[i] = NewPickerItem(t, turn, label, rewindTurnRightLabel(turn), turn.Prompt)
+		items[i] = NewPickerItem(t, turn, label, rewindTurnRightLabel(t, turn), turn.Prompt)
 	}
 	return items
 }

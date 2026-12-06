@@ -747,6 +747,7 @@ type runSummary struct {
 
 // summarizeRun walks the calls once and returns the run's summary.
 func summarizeRun(tools []ToolMessageItem, sty *styles.Styles) runSummary {
+	marks := sty.Display.Marks()
 	var out runSummary
 	counts := make(map[string]int, len(tools))
 	failed := make(map[string]int, len(tools))
@@ -803,10 +804,10 @@ func summarizeRun(tools []ToolMessageItem, sty *styles.Styles) runSummary {
 	for _, name := range order {
 		part := name
 		if n := counts[name]; n > 1 {
-			part = fmt.Sprintf("%s ×%d", name, n)
+			part = fmt.Sprintf("%s %s%d", name, marks.Times, n)
 		}
 		if failed[name] > 0 {
-			part += " " + sty.Tool.NameError.Render(styles.ToolFailure)
+			part += " " + sty.Tool.NameError.Render(marks.Failure)
 		}
 		out.kinds = append(out.kinds, part)
 	}
@@ -829,6 +830,7 @@ func (g *ToolGroupMessageItem) ensureSummary(children uint64) {
 // of call, files and diff stat, and how long it took.
 func (g *ToolGroupMessageItem) header(width int, selected bool) string {
 	out := g.summary
+	marks := g.sty.Display.Marks()
 	// The verb color alone says how the run went: pending while live,
 	// normal once settled, error when it did not survive. While the
 	// cursor sits on the group row the verb says it in color; once it
@@ -853,7 +855,7 @@ func (g *ToolGroupMessageItem) header(width int, selected bool) string {
 	details := g.runDetails()
 	budget := width - lipgloss.Width(verb) - len(" ()")
 	for {
-		if ansi.StringWidth(joinDetails(text, details)) <= budget {
+		if ansi.StringWidth(joinDetails(text, details, marks.Separator)) <= budget {
 			break
 		}
 		drop := -1
@@ -870,7 +872,7 @@ func (g *ToolGroupMessageItem) header(width int, selected bool) string {
 		}
 		details = slices.Delete(details, drop, drop+1)
 	}
-	return ansi.Truncate(verb+" "+g.sty.Tool.Body.Render("("+joinDetails(text, details)+")"), max(width, 1), "…")
+	return ansi.Truncate(verb+" "+g.sty.Tool.Body.Render("("+joinDetails(text, details, marks.Separator)+")"), max(width, 1), marks.Truncation)
 }
 
 // Drop priorities for the header's optional clauses. Lower goes first.
@@ -891,10 +893,10 @@ type headerDetail struct {
 
 // joinDetails appends the run's clauses to text, kinds separated by
 // commas and every other clause by a middot.
-func joinDetails(text string, details []headerDetail) string {
+func joinDetails(text string, details []headerDetail, separator string) string {
 	prevKind := false
 	for _, d := range details {
-		sep := " · "
+		sep := " " + separator + " "
 		if d.kind && prevKind {
 			sep = ", "
 		}
@@ -972,12 +974,13 @@ func GroupVerbStyle(sty *styles.Styles, running, cancelled bool, failed, succeed
 // either. The line is truncated to width. Shared by the transcript's
 // expanded groups and the background task strip's nested lines.
 func ToolOneLiner(sty *styles.Styles, t ToolMessageItem, width int, selected bool) string {
+	marks := sty.Display.Marks()
 	status := t.EffectiveStatus()
 	nameStyle := toolNameStyle(sty, status, false, selected)
 	line := nameStyle.Render(t.DisplayName())
 	// A failed or canceled call says so with a glyph as well as color,
 	// so the one line that needs attention is legible without it.
-	if glyph := statusGlyph(status); glyph != "" {
+	if glyph := statusGlyph(marks, status); glyph != "" {
 		line = nameStyle.Render(glyph) + " " + line
 	}
 	if summary := ToolCallSummary(t.ToolCall(), t.WorkingDir()); summary != "" {
@@ -988,20 +991,20 @@ func ToolOneLiner(sty *styles.Styles, t ToolMessageItem, width int, selected boo
 	}
 	if elapsed := t.Elapsed(); elapsed > 0 && status != ToolStatusRunning {
 		if badge := ToolDurationBadge(elapsed); badge != "" {
-			return rightAlignSuffix(line, sty.Tool.StateWaiting.Render(badge), width)
+			return rightAlignSuffix(line, sty.Tool.StateWaiting.Render(badge), width, marks.Truncation)
 		}
 	}
-	return ansi.Truncate(line, max(width, 1), "…")
+	return ansi.Truncate(line, max(width, 1), marks.Truncation)
 }
 
 // statusGlyph is the one-liner mark for a status that color alone would
 // have to carry, or empty for the ordinary ones.
-func statusGlyph(status ToolStatus) string {
+func statusGlyph(marks styles.Icons, status ToolStatus) string {
 	switch status {
 	case ToolStatusError:
-		return styles.ToolFailure
+		return marks.Failure
 	case ToolStatusCanceled:
-		return styles.ToolCancelled
+		return marks.Cancelled
 	default:
 		return ""
 	}
@@ -1012,7 +1015,7 @@ func statusGlyph(status ToolStatus) string {
 // argument summary is worth a cut, not the loss of the duration. The
 // suffix is dropped only when what would remain of the line is too
 // short to say anything.
-func rightAlignSuffix(line, suffix string, width int) string {
+func rightAlignSuffix(line, suffix string, width int, truncation string) string {
 	width = max(width, 1)
 	const (
 		minGap  = 2
@@ -1020,9 +1023,9 @@ func rightAlignSuffix(line, suffix string, width int) string {
 	)
 	room := width - lipgloss.Width(suffix) - minGap
 	if room < minLine {
-		return ansi.Truncate(line, width, "…")
+		return ansi.Truncate(line, width, truncation)
 	}
-	line = ansi.Truncate(line, room, "…")
+	line = ansi.Truncate(line, room, truncation)
 	gap := width - lipgloss.Width(line) - lipgloss.Width(suffix)
 	return line + strings.Repeat(" ", gap) + suffix
 }

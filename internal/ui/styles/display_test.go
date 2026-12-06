@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/require"
 	"github.com/stubbedev/harness/internal/config"
 	"github.com/stubbedev/harness/internal/ui/anim"
@@ -27,10 +28,19 @@ func TestMarksPerGlyphSet(t *testing.T) {
 			"Queued": icons.Queued, "Model": icons.Model,
 			"Success": icons.Success, "Failure": icons.Failure,
 			"Cancelled": icons.Cancelled, "ArrowRight": icons.ArrowRight,
+			"Separator": icons.Separator, "Times": icons.Times,
+			"Newline": icons.Newline, "Up": icons.Up, "Down": icons.Down,
+			"Dot": icons.Dot, "RowBar": icons.RowBar,
+			"RowBarQuiet": icons.RowBarQuiet,
 		} {
 			require.NotEmpty(t, glyph, "%s: %s is unset", name, field)
 			require.Equal(t, 1, lipgloss.Width(glyph), "%s: %s is not one cell", name, field)
 		}
+		// The truncation marker is a suffix, so it is allowed more than
+		// one cell, but it is never empty: text cut to fit always says so.
+		require.NotEmpty(t, icons.Truncation, "%s: Truncation is unset", name)
+		require.NotEmpty(t, icons.RadioOn, "%s: RadioOn is unset", name)
+		require.NotEmpty(t, icons.RadioOff, "%s: RadioOff is unset", name)
 	}
 
 	// The default vocabulary keeps the style tokens; the fallbacks
@@ -49,7 +59,10 @@ func TestMarksPerGlyphSet(t *testing.T) {
 		sets["ascii"].Agent, sets["ascii"].MainAgent, sets["ascii"].Job,
 		sets["ascii"].Subagent, sets["ascii"].Queued, sets["ascii"].Model,
 		sets["ascii"].Success, sets["ascii"].Failure, sets["ascii"].Cancelled,
-		sets["ascii"].ArrowRight,
+		sets["ascii"].ArrowRight, sets["ascii"].Truncation, sets["ascii"].Separator,
+		sets["ascii"].Times, sets["ascii"].Newline, sets["ascii"].Up,
+		sets["ascii"].Down, sets["ascii"].Dot, sets["ascii"].RadioOn,
+		sets["ascii"].RadioOff, sets["ascii"].RowBar, sets["ascii"].RowBarQuiet,
 	} {
 		for _, r := range glyph {
 			require.Less(t, r, rune(0x80), "the ASCII vocabulary holds %q", glyph)
@@ -95,4 +108,44 @@ func TestDisplayForReadsEveryOption(t *testing.T) {
 	require.True(t, Display{}.Animates())
 	require.False(t, Display{}.Plain)
 	require.Equal(t, anim.UnicodeGlyphs, Display{}.Glyphs())
+}
+
+// TestSetDisplayRebindsBoundGlyphs is #212: a style that carries its own
+// mark - a status dot, a radio, a tool's success mark, an arrow, a row
+// bar - follows the display, so switching to a fallback vocabulary moves
+// every one of them and none is left on the Nerd Font glyph.
+func TestSetDisplayRebindsBoundGlyphs(t *testing.T) {
+	t.Parallel()
+
+	s := ThemeForProvider("")
+	require.Equal(t, NerdIcons.Dot, ansi.Strip(s.Resource.OnlineIcon.String()), "a theme binds the default vocabulary")
+
+	s.SetDisplay(Display{Icons: config.IconSetASCII})
+	want := ASCIIIcons
+	for name, pair := range map[string][2]string{
+		"tool success":       {ansi.Strip(s.ToolCallSuccess.String()), want.Success},
+		"tool icon success":  {ansi.Strip(s.Tool.IconSuccess.String()), want.Success},
+		"mcp arrow":          {ansi.Strip(s.Tool.MCPArrow.String()), want.ArrowRight},
+		"radio on":           {ansi.Strip(s.Radio.On.String()), want.RadioOn},
+		"radio off":          {ansi.Strip(s.Radio.Off.String()), want.RadioOff},
+		"question check on":  {ansi.Strip(s.Editor.QuestionCheckOn.String()), want.RadioOn},
+		"question check off": {ansi.Strip(s.Editor.QuestionCheckOff.String()), want.RadioOff},
+		"offline":            {ansi.Strip(s.Resource.OfflineIcon.String()), want.Dot},
+		"busy":               {ansi.Strip(s.Resource.BusyIcon.String()), want.Dot},
+		"error":              {ansi.Strip(s.Resource.ErrorIcon.String()), want.Dot},
+		"online":             {ansi.Strip(s.Resource.OnlineIcon.String()), want.Dot},
+		"needs auth":         {ansi.Strip(s.Resource.NeedsAuthIcon.String()), want.Dot},
+		"disabled":           {ansi.Strip(s.Resource.DisabledIcon.String()), want.Dot},
+		"focused bar":        {s.Messages.UserFocused.GetBorderStyle().Left, want.RowBar},
+		"quiet bar":          {s.Messages.UserBlurred.GetBorderStyle().Left, want.RowBarQuiet},
+		"tool call bar":      {s.Messages.ToolCallFocused.GetBorderStyle().Left, want.RowBar},
+		"tool call quiet bar": {
+			s.Messages.ToolCallHovered.GetBorderStyle().Left, want.RowBarQuiet,
+		},
+	} {
+		require.Equal(t, pair[1], pair[0], "%s does not follow the display", name)
+		for _, r := range pair[0] {
+			require.Less(t, r, rune(0x80), "%s is not seven-bit: %q", name, pair[0])
+		}
+	}
 }

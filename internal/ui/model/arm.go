@@ -4,7 +4,6 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
-
 )
 
 const quitTimerDuration = 1 * time.Second
@@ -50,4 +49,3 @@ func (m *UI) armQuit() tea.Cmd {
 		return quitTimerExpiredMsg{gen: gen}
 	})
 }
-

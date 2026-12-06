@@ -154,6 +154,12 @@ type Chat struct {
 	transcriptID string
 	viewStates   viewStateCache
 
+	// transcriptGen counts transcript replacements. A search's hits name
+	// rows of exactly one transcript, so each replacement bumps it and
+	// what was found in the transcript that is gone can no longer be
+	// taken for the one on screen.
+	transcriptGen uint64
+
 	// drawCache memoizes the decoded form of the last list.Render output so
 	// repeat frames with byte-identical content skip the per-cell ANSI
 	// reparse that uv.StyledString.Draw performs every call. See F9
@@ -570,7 +576,14 @@ func (m *Chat) SetMessages(transcriptID string, msgs ...chat.MessageItem) tea.Cm
 	items := m.foldToolGroups(msgs)
 	m.list.SetItems(items...)
 	m.rebuildIndices()
+	if m.transcriptID != transcriptID {
+		// A search hit is painted as a selection, which holds an item
+		// index of the transcript being replaced. This is the one place
+		// every replacement goes through, so the painting goes with it.
+		m.ClearSearchHighlight()
+	}
 	m.transcriptID = transcriptID
+	m.transcriptGen++
 	m.restoreViewState(m.viewStates.take(transcriptID))
 	return nil
 }
@@ -1091,8 +1104,13 @@ func (m *Chat) ScrollItemIntoView(index int) tea.Cmd {
 // SearchHit is one place a transcript search matched: a content line of
 // an item and the cells the match covers on it.
 type SearchHit struct {
-	// Item is the list index of the item the match renders in.
-	Item int
+	// Item is the ID of the item the match renders in. An item keeps its
+	// ID for as long as it exists, while its list index moves with every
+	// append and every replacement of the transcript, so the ID is what
+	// keeps a hit on its own row while the transcript streams, and what
+	// makes a hit from a replaced transcript resolve to nothing instead
+	// of to whatever row now holds its old index.
+	Item string
 	// Line is the content line within the item's raw render.
 	Line int
 	// Col and Width are the match's cells on that line.
@@ -1100,36 +1118,67 @@ type SearchHit struct {
 	Width int
 }
 
-// FindSearchHits returns every place query occurs in the transcript's
-// rendered text, in reading order: item by item, line by line, left to
-// right. It matches the rendered lines rather than the message data, so
-// a hit is always something the transcript actually shows, and it runs
-// the shared case-insensitive substring matcher.
-func (m *Chat) FindSearchHits(query string) []SearchHit {
-	if query == "" {
-		return nil
+// searchScan is one pass of a search over the transcript. It is captured
+// on the update loop, which only copies item references, so the rendering
+// and matching that make a pass expensive happen in a command instead.
+type searchScan struct {
+	// query is what this pass looks for, so a pass for a query the user
+	// has already typed past is recognisable the moment it lands.
+	query string
+	// transcript is the generation of the transcript the pass copies from.
+	transcript uint64
+	width      int
+	items      []searchScanItem
+}
+
+// searchScanItem is one item a pass renders, with the ID its hits carry.
+type searchScanItem struct {
+	id   string
+	item list.Item
+}
+
+// newSearchScan captures the transcript a search pass reads.
+func (m *Chat) newSearchScan() searchScan {
+	scan := searchScan{
+		transcript: m.transcriptGen,
+		width:      m.list.Width(),
+		items:      make([]searchScanItem, 0, m.list.Len()),
 	}
-	width := m.list.Width()
-	var hits []SearchHit
-	for idx := range m.list.Len() {
-		item := m.list.ItemAt(idx)
-		if item == nil {
+	for i := range m.list.Len() {
+		item, ok := m.list.ItemAt(i).(chat.MessageItem)
+		if !ok {
 			continue
 		}
+		scan.items = append(scan.items, searchScanItem{id: item.ID(), item: item})
+	}
+	return scan
+}
+
+// find returns every place the scan's query occurs in the transcript it
+// captured, in reading order: item by item, line by line, left to right.
+// It matches the rendered lines rather than the message data, so a hit is
+// always something the transcript actually shows, and it runs the shared
+// case-insensitive substring matcher.
+func (s searchScan) find() []SearchHit {
+	if s.query == "" {
+		return nil
+	}
+	var hits []SearchHit
+	for _, it := range s.items {
 		var rendered string
-		if rr, ok := item.(list.RawRenderable); ok {
-			rendered = rr.RawRender(width)
+		if rr, ok := it.item.(list.RawRenderable); ok {
+			rendered = rr.RawRender(s.width)
 		} else {
-			rendered = item.Render(width)
+			rendered = it.item.Render(s.width)
 		}
 		for lineNo, line := range strings.Split(rendered, "\n") {
 			plain := ansi.Strip(line)
-			for _, rng := range completions.Ranges(plain, query) {
+			for _, rng := range completions.Ranges(plain, s.query) {
 				start, end := list.BytePosToVisibleCharPos(plain, rng)
 				if end <= start {
 					continue
 				}
-				hits = append(hits, SearchHit{Item: idx, Line: lineNo, Col: start, Width: end - start})
+				hits = append(hits, SearchHit{Item: it.id, Line: lineNo, Col: start, Width: end - start})
 			}
 		}
 	}
@@ -1137,10 +1186,15 @@ func (m *Chat) FindSearchHits(query string) []SearchHit {
 }
 
 // ShowSearchHit paints a hit through the selection painting, so a search
-// match looks like a selection, and brings its item into view.
+// match looks like a selection, and brings its item into view. A hit whose
+// item the transcript no longer holds paints nothing.
 func (m *Chat) ShowSearchHit(hit SearchHit) tea.Cmd {
-	m.SetSelected(hit.Item)
-	m.setSelectionCells(hit.Item, hit.Line, hit.Col, hit.Col+hit.Width-1)
+	idx, ok := m.itemIndex(hit.Item)
+	if !ok {
+		return nil
+	}
+	m.SetSelected(idx)
+	m.setSelectionCells(idx, hit.Line, hit.Col, hit.Col+hit.Width-1)
 	return m.ScrollToSelected()
 }
 
@@ -1156,8 +1210,23 @@ func (m *Chat) ClearSearchHighlight() {
 type transcriptSearch struct {
 	query     completions.Search
 	submitted string
-	hits      []SearchHit
-	current   int
+	// hits are the last scan's matches, found in the transcript numbered
+	// hitsIn. The two are kept together because a hit names rows of one
+	// transcript and nothing else.
+	hits   []SearchHit
+	hitsIn uint64
+	// scan is the pass this search is waiting for, nil when none runs.
+	scan    *searchScan
+	current int
+}
+
+// searchScanMsg carries a finished scan back to the update loop. It names
+// its scan by identity rather than by a number: the search holds the one
+// scan it waits for, so a result from any other scan is not that value and
+// cannot be installed in its place.
+type searchScanMsg struct {
+	scan *searchScan
+	hits []SearchHit
 }
 
 // active reports whether a search is open or submitted, and so whether
@@ -1181,25 +1250,92 @@ func (m *UI) openTranscriptSearch() tea.Cmd {
 	s.query.Open()
 	s.submitted = ""
 	s.hits = nil
+	s.hitsIn = m.chat.transcriptGen
+	s.scan = nil
 	s.current = 0
 	m.updateSearchStatus()
 	return nil
 }
 
-// retargetTranscriptSearch recomputes the hits for the query typed so
-// far and puts the viewport on the first of them.
+// retargetTranscriptSearch starts a scan for the query typed so far. The
+// scan itself runs in a command, so typing never renders the transcript on
+// the update loop.
 func (m *UI) retargetTranscriptSearch() tea.Cmd {
 	s := &m.transcriptSearch
-	s.hits = m.chat.FindSearchHits(s.query.Query())
 	s.current = 0
-	m.updateSearchStatus()
-	if len(s.hits) == 0 {
+	if s.query.Query() == "" {
+		s.hits = nil
+		m.updateSearchStatus()
 		// Nothing matches: drop the painting the previous query left
 		// behind, so the transcript shows no current match.
 		m.chat.ClearSearchHighlight()
 		return nil
 	}
+	return m.requestSearchScan()
+}
+
+// requestSearchScan starts a scan for the query on screen unless one is
+// already running. A running scan is not abandoned but reused: when it
+// lands for a query the user has typed past, it starts the next pass. That
+// keeps at most one scan queued however fast the query grows.
+func (m *UI) requestSearchScan() tea.Cmd {
+	s := &m.transcriptSearch
+	query := s.displayQuery()
+	if query == "" || s.scan != nil {
+		return nil
+	}
+	scan := m.chat.newSearchScan()
+	scan.query = query
+	s.scan = &scan
+	return m.runSearchScan(&scan)
+}
+
+// runSearchScan is the command that performs a captured scan off the update
+// loop.
+func (m *UI) runSearchScan(scan *searchScan) tea.Cmd {
+	return func() tea.Msg {
+		return searchScanMsg{scan: scan, hits: scan.find()}
+	}
+}
+
+// installSearchScan takes a scan's hits as the search's, unless the search
+// has moved on since it asked for them.
+func (m *UI) installSearchScan(msg searchScanMsg) tea.Cmd {
+	s := &m.transcriptSearch
+	if s.scan != msg.scan {
+		// The search closed or replaced this scan before it landed, so
+		// there is no state left for its hits to describe.
+		return nil
+	}
+	s.scan = nil
+	if msg.scan.transcript != m.chat.transcriptGen || msg.scan.query != s.displayQuery() {
+		// The transcript was replaced or the query typed on while the
+		// scan ran: its hits describe neither what is on screen now nor
+		// what the search is looking for, so scan again for the current
+		// pair.
+		return m.requestSearchScan()
+	}
+	s.hits = msg.hits
+	s.hitsIn = msg.scan.transcript
+	s.current = 0
+	m.updateSearchStatus()
+	if len(s.hits) == 0 {
+		m.chat.ClearSearchHighlight()
+		return nil
+	}
 	return m.chat.ShowSearchHit(s.hits[0])
+}
+
+// searchHits returns the hits that still name rows of the transcript on
+// screen. A hit belongs to the transcript it was found in, so a replacement
+// takes the whole result out of play instead of leaving it to point at
+// whatever rows now hold its old indexes.
+func (m *UI) searchHits() []SearchHit {
+	s := &m.transcriptSearch
+	if s.hitsIn != m.chat.transcriptGen {
+		return nil
+	}
+	return s.hits
 }
 
 // commitTranscriptSearch keeps the hits found for the query and closes
@@ -1223,6 +1359,10 @@ func (m *UI) closeTranscriptSearch() tea.Cmd {
 	s.query.Close()
 	s.submitted = ""
 	s.hits = nil
+	// Dropping the scan in flight is what discards its result: it is the
+	// search's only reference to the pass, so nothing it finds can be
+	// installed once the search is gone.
+	s.scan = nil
 	s.current = 0
 	m.chat.ClearSearchHighlight()
 	m.status.ClearInfoMsg()
@@ -1234,12 +1374,13 @@ func (m *UI) closeTranscriptSearch() tea.Cmd {
 // keypress away whatever the direction.
 func (m *UI) stepTranscriptSearch(delta int) tea.Cmd {
 	s := &m.transcriptSearch
-	if len(s.hits) == 0 {
+	hits := m.searchHits()
+	if len(hits) == 0 {
 		return nil
 	}
-	s.current = (s.current + delta + len(s.hits)) % len(s.hits)
+	s.current = (s.current + delta + len(hits)) % len(hits)
 	m.updateSearchStatus()
-	return m.chat.ShowSearchHit(s.hits[s.current])
+	return m.chat.ShowSearchHit(hits[s.current])
 }
 
 // updateSearchStatus writes the search's position into the status bar:
@@ -1247,17 +1388,18 @@ func (m *UI) stepTranscriptSearch(delta int) tea.Cmd {
 // typed, and the no-match state both share.
 func (m *UI) updateSearchStatus() {
 	s := &m.transcriptSearch
+	hits := m.searchHits()
 	query := s.displayQuery()
 	switch {
 	case !s.active():
 		m.status.ClearInfoMsg()
 	case query == "":
 		m.status.SetInfoMsg(util.InfoMsg{Msg: "search transcript"})
-	case len(s.hits) == 0:
+	case len(hits) == 0:
 		m.status.SetInfoMsg(util.InfoMsg{Msg: "no matches: " + query})
 	default:
 		m.status.SetInfoMsg(util.InfoMsg{
-			Msg: fmt.Sprintf("%d of %d · %s", s.current+1, len(s.hits), query),
+			Msg: fmt.Sprintf("%d of %d · %s", s.current+1, len(hits), query),
 		})
 	}
 }
@@ -1502,6 +1644,7 @@ func (m *Chat) ClearMessages() {
 	m.saveViewState()
 	m.ClearHover()
 	m.transcriptID = ""
+	m.transcriptGen++
 	m.idInxMap = make(map[string]int)
 	m.scrollbarVisible = false
 	m.manualSelection = false

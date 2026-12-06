@@ -46,16 +46,16 @@ type ConfirmComponent struct {
 }
 
 // submitOption is one of the review step's two actions, in the order
-// they render.
+// they render. Its marker comes from the display vocabulary, so the
+// glyph is a property of the terminal rather than the action.
 type submitOption struct {
-	marker string
 	label  string
 	submit bool
 }
 
 var submitOptions = []submitOption{
-	{marker: "⏎", label: "Submit", submit: true},
-	{marker: "←", label: "Back"},
+	{label: "Submit", submit: true},
+	{label: "Back"},
 }
 
 // NewConfirmComponent creates a review step for a batch.
@@ -188,7 +188,7 @@ func (c *ConfirmComponent) body(width int) ([]questionRow, *tea.Cursor) {
 	answerColumn := questionTextColumn + labelWidth + 2
 
 	for i, label := range c.QuestionLabels {
-		label = ansi.Truncate(label, labelWidth, "…")
+		label = ansi.Truncate(label, labelWidth, c.Styles.Display.Marks().Truncation)
 		answer, answered := c.answerSummary(i)
 		answerStyle := c.Styles.Editor.QuestionUnselected
 		if !answered {
@@ -197,7 +197,7 @@ func (c *ConfirmComponent) body(width int) ([]questionRow, *tea.Cursor) {
 		gutter := strings.Repeat(" ", questionTextColumn)
 		pad := strings.Repeat(" ", labelWidth-lipgloss.Width(label))
 		l.add(gutter+c.Styles.Editor.QuestionBody.Render(label)+pad+"  "+
-			answerStyle.Render(ansi.Truncate(answer, max(l.width-answerColumn, 1), "…")), -1)
+			answerStyle.Render(ansi.Truncate(answer, max(l.width-answerColumn, 1), c.Styles.Display.Marks().Truncation)), -1)
 	}
 	l.blank()
 
@@ -211,14 +211,19 @@ func (c *ConfirmComponent) body(width int) ([]questionRow, *tea.Cursor) {
 		l.blank()
 	}
 
+	marks := c.Styles.Display.Marks()
 	for i, opt := range submitOptions {
 		selected := opt.submit == c.confirmYes
 		labelStyle := c.Styles.Editor.QuestionUnselected
-		marker := c.Styles.Editor.QuestionNote.Render(opt.marker)
+		mark := marks.ArrowRight
+		if opt.submit {
+			mark = marks.Success
+		}
+		marker := c.Styles.Editor.QuestionNote.Render(mark)
 		switch {
 		case selected:
 			labelStyle = c.Styles.Editor.QuestionSelected
-			marker = c.Styles.Editor.QuestionSelected.Render(opt.marker)
+			marker = c.Styles.Editor.QuestionSelected.Render(mark)
 		case i == c.hovered:
 			labelStyle = labelStyle.Bold(true)
 		}

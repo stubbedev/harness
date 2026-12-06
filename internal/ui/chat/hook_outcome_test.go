@@ -152,6 +152,6 @@ func TestFoldedEditDiffEndsWithHiddenLinesHint(t *testing.T) {
 	lines := strings.Split(out, "\n")
 
 	require.Contains(t, lines[0], "@@ -1,20 +1,20 @@", "the diff opens the block")
-	require.Contains(t, lines[len(lines)-1], hiddenLinesHint(1, false),
+	require.Contains(t, lines[len(lines)-1], hiddenLinesHint(sty, 1, false),
 		"the hint closes the block, as it does for every other body")
 }

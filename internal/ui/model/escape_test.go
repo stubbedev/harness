@@ -33,8 +33,7 @@ func TestEscapeTwiceStopsEverythingAndRestoresQueue(t *testing.T) {
 	ws := &countingWorkspace{ready: true, agentBusy: true, queued: []string{"first", "second"}}
 	m := newBusyUI(ws)
 	warmCaches(m, true)
-	m.promptQueueItems = []string{"first", "second"}
-	m.appendQueuedPrompt("first")
+	m.reconcileQueuedPrompts([]string{"first"})
 	m.appendQueuedPrompt("second")
 	require.NotNil(t, m.queuedPromptItem)
 	var bangCanceled bool
@@ -53,7 +52,6 @@ func TestEscapeTwiceStopsEverythingAndRestoresQueue(t *testing.T) {
 	require.True(t, bangCanceled, "a running bang command is canceled")
 	require.Empty(t, m.bangRuns)
 	require.Empty(t, m.promptQueueItems)
-	require.Empty(t, m.queuedPrompts)
 	require.Nil(t, m.queuedPromptItem, "the queued placeholder leaves the transcript")
 	require.Equal(t, "first\n\nsecond", m.textarea.Value(), "the dropped prompts return to the editor")
 	require.Equal(t, "press again to rewind", escHint(t, m))

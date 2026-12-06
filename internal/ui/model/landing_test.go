@@ -7,9 +7,56 @@ import (
 
 	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/require"
-
+	"github.com/stubbedev/harness/internal/catalog"
 	"github.com/stubbedev/harness/internal/config"
+	csync "github.com/stubbedev/harness/internal/csync"
 )
+
+// TestLandingSetupCallToAction is #174: a first run with no provider must
+// say what to do instead of showing a bare glyph and claiming it is ready.
+func TestLandingSetupCallToAction(t *testing.T) {
+	t.Parallel()
+
+	u := newTestUI()
+	u.keyMap = DefaultKeyMap()
+	u.state = uiLanding
+	u.com.Workspace = &testWorkspace{cfg: &config.Config{}}
+	u.updateLayoutAndSize()
+
+	require.True(t, u.needsSetup())
+	view := ansi.Strip(u.landingView())
+	require.Contains(t, view, u.setupPrompt(), "the landing screen names the fix")
+	require.Contains(t, view, u.keyMap.Models.Help().Key, "and the key that starts it")
+	require.Equal(t, u.setupPrompt(), u.readyPlaceholderText(), "the editor placeholder says the same thing")
+}
+
+// TestLandingWithoutSetupShowsModel is the other side: a configured
+// provider and model leave the call to action off the screen.
+func TestLandingWithoutSetupShowsModel(t *testing.T) {
+	t.Parallel()
+
+	providers := csync.NewMap[catalog.InferenceProvider, config.ProviderConfig]()
+	providers.Set("p", config.ProviderConfig{
+		ID:     "p",
+		Models: []catalog.Model{{ID: "m1", Name: "Model One"}},
+	})
+
+	u := newTestUI()
+	u.keyMap = DefaultKeyMap()
+	u.readyPlaceholder = "Ready!"
+	u.state = uiLanding
+	u.com.Workspace = &testWorkspace{cfg: &config.Config{
+		Providers: providers,
+		Models: map[config.SelectedModelType]config.SelectedModel{
+			config.SelectedModelTypeLarge: {Provider: "p", Model: "m1"},
+		},
+	}}
+	u.updateLayoutAndSize()
+
+	require.False(t, u.needsSetup())
+	require.NotContains(t, ansi.Strip(u.landingView()), u.setupPrompt())
+	require.Equal(t, "Ready!", u.readyPlaceholderText())
+}
 
 // TestLandingMarkHoldsPositionAcrossEditorGrowth pins the mark cache:
 // growing the prompt to several lines must not re-center the mark -

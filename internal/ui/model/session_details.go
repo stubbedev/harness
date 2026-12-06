@@ -110,7 +110,7 @@ func (m *UI) sessionDetailsView(area uv.Rectangle) string {
 			render.AddPart(lipgloss.JoinHorizontal(lipgloss.Top, row...))
 		}
 	}
-	render.AddPart(styles.CompactDetails.Version.Width(innerWidth).AlignHorizontal(lipgloss.Right).Render(ansi.Truncate(version.Version, innerWidth, "…")))
+	render.AddPart(styles.CompactDetails.Version.Width(innerWidth).AlignHorizontal(lipgloss.Right).Render(ansi.Truncate(version.Version, innerWidth, styles.Display.Marks().Truncation)))
 	return lipgloss.NewStyle().MaxWidth(width).MaxHeight(height).Render(render.Render())
 }
 

@@ -1547,3 +1547,34 @@ func TestResumeKeyContinuesTheInterruptedAgent(t *testing.T) {
 	}
 	assert.Empty(t, ws.resumedSession)
 }
+
+// TestTasksStripRendersSevenBitOnly is #212 and #237 for the background
+// tasks strip: with the ASCII display installed on the styles the model
+// was built from, the header's separator, the row icons, the footer's
+// arrows and the truncation marker are all 7-bit, so no rune the strip
+// draws needs a font the terminal lacks.
+func TestTasksStripRendersSevenBitOnly(t *testing.T) {
+	t.Parallel()
+	u := newTestUI()
+	u.state = uiChat
+	u.width = 60
+	u.com.Styles.SetDisplay(styles.Display{Icons: config.IconSetASCII})
+
+	ids := []string{"a1", "a2", "a3", "a4", "a5", "a6", "a7"}
+	for _, id := range ids {
+		bg := agentToolCall(id)
+		bg.Input = fmt.Sprintf(`{"prompt":"dig %s into a long prompt worth truncating %s"}`, id, id)
+		_ = u.upsertAgentTask(&message.Message{ID: "m", Role: message.Assistant}, bg)
+	}
+	u.taskCursor = len(ids) - 1
+	u.tasksAreaHeight()
+
+	out := ansi.Strip(u.tasksView)
+	require.Contains(t, out, "Agents | 7 running", "the header uses the ASCII separator")
+	require.Contains(t, out, "^ 2 above", "the footer uses the ASCII up arrow")
+	for _, line := range strings.Split(out, "\n") {
+		for _, r := range line {
+			require.Less(t, r, rune(0x80), "the tasks strip renders %q on an ASCII display: %q", r, line)
+		}
+	}
+}

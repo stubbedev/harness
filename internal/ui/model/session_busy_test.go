@@ -985,7 +985,7 @@ func TestAnotherSessionsRunLeavesThisOneIdle(t *testing.T) {
 	require.True(t, m.isAnyAgentBusy(), "the process-wide check still sees the run")
 
 	_ = m.sendReadyMessage("go")
-	require.Empty(t, m.queuedPrompts, "a prompt to an idle session is not queued")
+	require.Empty(t, m.promptQueueItems, "a prompt to an idle session is not queued")
 }
 
 // TestSessionSwitchTakesTheNewSessionsBusyState pins that a switch does

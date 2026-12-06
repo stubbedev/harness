@@ -353,7 +353,7 @@ func fileList(t *styles.Styles, cwd string, filesWithChanges []SessionFile, widt
 			suffix = " " + extraContent
 		}
 		maxPathWidth := max(width-lipgloss.Width(suffix), 0)
-		filePath = ansi.Truncate(filePath, maxPathWidth, "…")
+		filePath = ansi.Truncate(filePath, maxPathWidth, t.Display.Marks().Truncation)
 
 		line := t.Files.Path.Render(filePath)
 		if extraContent != "" {
@@ -366,7 +366,7 @@ func fileList(t *styles.Styles, cwd string, filesWithChanges []SessionFile, widt
 
 	if len(filesWithChanges) > maxItems {
 		remaining := len(filesWithChanges) - maxItems
-		renderedFiles = append(renderedFiles, t.Files.TruncationHint.Render("…"+common.MoreCount(remaining, "file")))
+		renderedFiles = append(renderedFiles, t.Files.TruncationHint.Render(t.Display.Marks().Truncation+common.MoreCount(remaining, "file")))
 	}
 
 	return lipgloss.JoinVertical(lipgloss.Left, renderedFiles...)

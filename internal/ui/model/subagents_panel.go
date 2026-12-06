@@ -68,7 +68,7 @@ func subagentsList(t *styles.Styles, items []subagentStatusItem, width, maxItems
 		remaining := len(items) - (maxItems - 1)
 		items = append(visibleItems, subagentStatusItem{
 			name:  "more",
-			title: t.Resource.AdditionalText.Render(fmt.Sprintf("…and %d more", remaining)),
+			title: t.Resource.AdditionalText.Render(fmt.Sprintf("%sand %d more", t.Display.Marks().Truncation, remaining)),
 		})
 	}
 

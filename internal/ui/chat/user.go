@@ -235,7 +235,7 @@ func renderTextAttachment(text string, width int, sty *styles.Styles) string {
 	}
 	head := lines[:attachmentHeadTailLines]
 	tail := lines[len(lines)-attachmentHeadTailLines:]
-	clamp := func(s string) string { return ansi.Truncate(s, width, "…") }
+	clamp := func(s string) string { return ansi.Truncate(s, width, sty.Display.Marks().Truncation) }
 	return strings.Join([]string{
 		strings.Join(mapLines(head, clamp), "\n"),
 		sty.Messages.PasteRule.Render(clamp(strings.Repeat("─", width))),

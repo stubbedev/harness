@@ -30,7 +30,7 @@ func TestQueuedPromptRendersImmediately(t *testing.T) {
 	require.Nil(t, m.chat.MessageItem("queued-prompt-1"))
 	_ = m.sendReadyMessage("steer this way")
 
-	require.Len(t, m.queuedPrompts, 1, "the prompt must appear in the transcript")
+	require.Len(t, m.promptQueueItems, 1, "the prompt must appear in the transcript")
 	item := m.chat.MessageItem("queued-prompt-1")
 	require.NotNil(t, item, "the placeholder must be in the chat list")
 	queued, ok := item.(*chat.QueuedMessageItem)
@@ -49,7 +49,7 @@ func TestQueuedPromptsJoinIntoSingleEntry(t *testing.T) {
 	_ = m.sendReadyMessage("first")
 	_ = m.sendReadyMessage("second")
 
-	require.Len(t, m.queuedPrompts, 2)
+	require.Len(t, m.promptQueueItems, 2)
 	item := m.chat.MessageItem("queued-prompt-1")
 	require.NotNil(t, item, "both prompts share the first placeholder")
 	require.Nil(t, m.chat.MessageItem("queued-prompt-2"), "no second placeholder is added")
@@ -67,7 +67,7 @@ func TestQueuedPromptMaterializesIntoRealMessage(t *testing.T) {
 	m, _ := newQueuedTestUI()
 
 	_ = m.sendReadyMessage("steer this way")
-	require.Len(t, m.queuedPrompts, 1)
+	require.Len(t, m.promptQueueItems, 1)
 
 	m.appendSessionMessage(message.Message{
 		ID:        "real-1",
@@ -76,7 +76,7 @@ func TestQueuedPromptMaterializesIntoRealMessage(t *testing.T) {
 		Parts:     []message.ContentPart{message.TextContent{Text: "steer this way"}},
 	})
 
-	assert.Empty(t, m.queuedPrompts, "the placeholder must be dropped")
+	assert.Empty(t, m.promptQueueItems, "the placeholder must be dropped")
 	assert.Nil(t, m.chat.MessageItem("queued-prompt-1"), "the placeholder leaves the list")
 	assert.NotNil(t, m.chat.MessageItem("real-1"), "the real message replaces it")
 }
@@ -90,7 +90,7 @@ func TestJoinedQueuedPromptsMaterializeTogether(t *testing.T) {
 
 	_ = m.sendReadyMessage("one")
 	_ = m.sendReadyMessage("two")
-	require.Len(t, m.queuedPrompts, 2)
+	require.Len(t, m.promptQueueItems, 2)
 
 	m.appendSessionMessage(message.Message{
 		ID:        "real-joined",
@@ -101,7 +101,7 @@ func TestJoinedQueuedPromptsMaterializeTogether(t *testing.T) {
 		},
 	})
 
-	assert.Empty(t, m.queuedPrompts, "the joined message consumes every queued prompt")
+	assert.Empty(t, m.promptQueueItems, "the joined message consumes every queued prompt")
 	assert.Nil(t, m.chat.MessageItem("queued-prompt-1"), "the placeholder leaves the list")
 	assert.NotNil(t, m.chat.MessageItem("real-joined"))
 }
@@ -118,7 +118,7 @@ func TestQueuedPromptReconcileWithAuthoritativeQueue(t *testing.T) {
 	// The authoritative fetch confirms the local entry and adds one
 	// queued from another client.
 	m.reconcileQueuedPrompts([]string{"mine", "from another client"})
-	require.Len(t, m.queuedPrompts, 2)
+	require.Len(t, m.promptQueueItems, 2)
 	item := m.chat.MessageItem("queued-prompt-1")
 	require.NotNil(t, item, "reconcile keeps the single placeholder")
 	assert.Equal(t,
@@ -128,7 +128,7 @@ func TestQueuedPromptReconcileWithAuthoritativeQueue(t *testing.T) {
 	// The queue drains: both leave without user messages (e.g. cleared),
 	// so the placeholder drops.
 	m.reconcileQueuedPrompts(nil)
-	assert.Empty(t, m.queuedPrompts)
+	assert.Empty(t, m.promptQueueItems)
 	assert.Nil(t, m.chat.MessageItem("queued-prompt-1"))
 }
 
@@ -141,15 +141,38 @@ func TestQueuedPromptReconcileKeepsDuplicates(t *testing.T) {
 
 	_ = m.sendReadyMessage("again")
 	_ = m.sendReadyMessage("again")
-	require.Len(t, m.queuedPrompts, 2)
+	require.Len(t, m.promptQueueItems, 2)
 
 	m.reconcileQueuedPrompts([]string{"again", "again"})
-	assert.Len(t, m.queuedPrompts, 2, "two identical queued prompts keep two entries")
+	assert.Len(t, m.promptQueueItems, 2, "two identical queued prompts keep two entries")
 	item := m.chat.MessageItem("queued-prompt-1")
 	require.NotNil(t, item)
 	assert.Equal(t,
 		"again"+message.QueuedPromptSeparator+"again",
 		item.(*chat.QueuedMessageItem).Text())
+}
+
+// TestQueuedPromptOptimismIsOneRecord pins that the queue is a single
+// record: a prompt submitted locally is the optimistic tail of the
+// authoritative queue rather than a list of its own, and a reconcile
+// confirms the whole queue.
+func TestQueuedPromptOptimismIsOneRecord(t *testing.T) {
+	pinTTLs(t)
+	m, _ := newQueuedTestUI()
+
+	_ = m.sendReadyMessage("mine")
+	require.Equal(t, []string{"mine"}, m.promptQueueItems)
+	assert.True(t, m.queuedPromptIsOptimistic(0), "no fetch has confirmed it yet")
+
+	m.reconcileQueuedPrompts([]string{"mine", "from another client"})
+	require.Len(t, m.promptQueueItems, 2)
+	assert.False(t, m.queuedPromptIsOptimistic(0))
+	assert.False(t, m.queuedPromptIsOptimistic(1), "the fetch confirmed the whole queue")
+
+	_ = m.sendReadyMessage("queued later")
+	require.Len(t, m.promptQueueItems, 3)
+	assert.False(t, m.queuedPromptIsOptimistic(1))
+	assert.True(t, m.queuedPromptIsOptimistic(2), "a later submit is optimistic again")
 }
 
 const queuedTestChild = "m1$$c1"
@@ -194,7 +217,7 @@ func TestQueuedPromptNeverPaintsIntoAgentView(t *testing.T) {
 
 	assert.False(t, hasQueuedPlaceholder(m), "the agent transcript must not show the main session's queue")
 	assert.NotNil(t, m.chat.MessageItem("child-prompt"), "the agent transcript is on screen")
-	assert.Len(t, m.queuedPrompts, 2, "the queue is still tracked for the main transcript")
+	assert.Len(t, m.promptQueueItems, 2, "the queue is still tracked for the main transcript")
 }
 
 // TestQueuedPromptReturnsWithMainTranscript pins that leaving for an
@@ -230,7 +253,7 @@ func TestQueuedPromptDrainedWhileAgentViewedIsNotRestored(t *testing.T) {
 		Parts:     []message.ContentPart{message.TextContent{Text: "queued for main"}},
 	}
 	_, _ = m.Update(pubsub.Event[message.Message]{Type: pubsub.CreatedEvent, Payload: drained})
-	assert.Empty(t, m.queuedPrompts, "the drained prompt is consumed even off screen")
+	assert.Empty(t, m.promptQueueItems, "the drained prompt is consumed even off screen")
 
 	showMainView(m, drained)
 	assert.False(t, hasQueuedPlaceholder(m), "no stale placeholder next to the real message")
@@ -247,6 +270,6 @@ func TestQueuedPromptsDroppedOnSessionSwitch(t *testing.T) {
 	m.session = &session.Session{ID: "s2"}
 	_ = m.setSessionMessages(nil)
 
-	assert.Empty(t, m.queuedPrompts)
+	assert.Empty(t, m.promptQueueItems)
 	assert.False(t, hasQueuedPlaceholder(m))
 }
