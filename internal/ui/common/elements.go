@@ -174,25 +174,27 @@ func Status(t *styles.Styles, opts StatusOpts, width int) string {
 }
 
 // Section renders a section header with a title; the remaining width is
-// empty space (right-aligned info, when given, keeps its position).
+// empty space. Right-aligned info keeps its position and is truncated
+// rather than dropped when it cannot fit.
 func Section(t *styles.Styles, text string, width int, info ...string) string {
-	length := lipgloss.Width(text) + 1
-	remainingWidth := width - length
-
-	var infoText string
-	if len(info) > 0 {
-		infoText = strings.Join(info, " ")
-		if len(infoText) > 0 {
-			infoText = " " + infoText
-			remainingWidth -= lipgloss.Width(infoText)
-		}
-	}
-
 	text = t.Section.Title.Render(text)
-	if remainingWidth > 0 {
-		text = text + " " + strings.Repeat(" ", remainingWidth) + infoText
+	if width > 0 {
+		text = ansi.Truncate(text, width, "…")
 	}
-	return text
+	infoText := strings.TrimSpace(strings.Join(info, " "))
+	if infoText == "" {
+		return text
+	}
+
+	available := width - lipgloss.Width(text) - 2
+	if available <= 0 {
+		return text
+	}
+	if lipgloss.Width(infoText) > available {
+		infoText = ansi.Truncate(infoText, available, "…")
+	}
+	gap := max(width-lipgloss.Width(text)-lipgloss.Width(infoText)-1, 1)
+	return text + strings.Repeat(" ", gap) + " " + infoText
 }
 
 // DialogTitle renders a dialog title, padded with empty space to the

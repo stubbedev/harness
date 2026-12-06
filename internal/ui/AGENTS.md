@@ -1,4 +1,4 @@
-| `chat/search.go`      | Glob, Grep, LS, Web Search                     |# UI Development Instructions
+# UI Development Instructions
 
 ## General Guidelines
 

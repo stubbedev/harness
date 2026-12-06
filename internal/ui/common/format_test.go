@@ -3,7 +3,9 @@ package common
 import (
 	"testing"
 
+	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/require"
+	"github.com/stubbedev/harness/internal/ui/styles"
 )
 
 func TestFormatCount(t *testing.T) {
@@ -72,4 +74,18 @@ func TestPadToWidth(t *testing.T) {
 	require.Equal(t, "abcdef", PadToWidth("abcdef", 4))
 	require.Equal(t, "\x1b[31mab\x1b[0m  ", PadToWidth("\x1b[31mab\x1b[0m", 4))
 	require.Equal(t, "", PadToWidth("", 0))
+}
+
+func TestSectionKeepsInfoWhenItCannotFit(t *testing.T) {
+	t.Parallel()
+
+	sty := styles.CharmtonePantera()
+	rendered := ansi.Strip(Section(&sty, "Title", 20, "12 items"))
+
+	require.Contains(t, rendered, "Title")
+	require.Contains(t, rendered, "12 items", "right-aligned info must not disappear")
+	require.LessOrEqual(t, ansi.StringWidth(rendered), 20)
+
+	narrow := ansi.Strip(Section(&sty, "A very long section title", 20, "12 items"))
+	require.LessOrEqual(t, ansi.StringWidth(narrow), 20)
 }

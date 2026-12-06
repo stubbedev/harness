@@ -440,7 +440,7 @@ Custom subagents can opt into [worktree isolation](worktree-isolation.md) with
 options:
   tui:
     theme: charmtone # charmtone | catppuccin-mocha | gruvbox-dark
-    compact_mode: false # hide the sidebar
+    compact_mode: false # tool calls render as one-line rows only
     diff_mode: unified # unified | split
     mouse: true # false lets the terminal or tmux own selection and copy
     scrollbar: default # default | always | never
@@ -482,7 +482,7 @@ item" in the model picker, the session list and the command palette at once
 — and the `dialog.<name>.*` actions below them belong to one dialog each.
 
 Not rebindable yet: the textarea's movement and editing keys (word-jump,
-delete-word, ...) beyond `editor.line_start`, and bang-mode `!` entry/exit.
+delete-word, ...) beyond `editor.line_start`.
 
 `chat.cancel` counts presses made in the editor within a short window: the
 second stops everything the session's agent is doing, the third opens the
@@ -600,10 +600,10 @@ rewind picker. `editor.escape` only leaves prompt-history browsing.
 
 > [!NOTE]
 > Several keys are intentionally shared across scopes (e.g. `enter` sends in
-> the editor and digs in within the chat, `ctrl+f` adds an image attachment
-> from both). Rebinding an action only affects that action; if two actions
-> end up on the same key, the first handler in the editor/chat dispatch order
-> wins.
+> the editor and digs in within the chat, `ctrl+v` pastes text and an image
+> attachment from both). Rebinding an action only affects that action; if two
+> actions end up on the same key, the first handler in the editor/chat
+> dispatch order wins.
 
 ### Memory
 

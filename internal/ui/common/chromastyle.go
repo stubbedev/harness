@@ -22,6 +22,19 @@ var (
 	chromaStyleByBg map[[3]uint8]*chroma.Style
 )
 
+// InvalidateChromaStyle drops every memoized chroma style. A theme is
+// applied by mutating the shared *Styles value, which the pointer the
+// cache compares cannot see, so the code that applies a theme must call
+// this. Without it a switched theme keeps its old colours for diffs and
+// code views while markdown blocks switch.
+func InvalidateChromaStyle() {
+	chromaStyleMu.Lock()
+	defer chromaStyleMu.Unlock()
+	chromaStyleFor = nil
+	chromaStyleBase = nil
+	chromaStyleByBg = nil
+}
+
 // ChromaStyle returns the chroma style for the given theme, memoized. When
 // bg is non-nil the style's background is overridden with it (also
 // memoized per color). The cache resets whenever the active theme changes.
