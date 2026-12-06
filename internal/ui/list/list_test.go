@@ -73,11 +73,7 @@ func TestItemIndexAtPosition_ClampsToWidth(t *testing.T) {
 // that nothing is under the pointer - which would leave a drag whose
 // endpoint landed there stranded on the previous item.
 func TestItemIndexAtPosition_SnapsGapRows(t *testing.T) {
-	t.Parallel()
-
 	t.Run("one-line gap snaps to the row above", func(t *testing.T) {
-		t.Parallel()
-
 		// 2-line items and a one-line gap: rows 0-1 item a, row 2 the
 		// gap, rows 3-4 item b, row 5 the gap, rows 6-7 item c.
 		l := NewList(newMultiLineItem("a", 2), newMultiLineItem("b", 2), newMultiLineItem("c", 2))
@@ -94,8 +90,6 @@ func TestItemIndexAtPosition_SnapsGapRows(t *testing.T) {
 	})
 
 	t.Run("a wide gap snaps to the nearer neighbour", func(t *testing.T) {
-		t.Parallel()
-
 		// 2-line items and a 3-line gap: rows 0-1 item a, rows 2-4 the
 		// gap, rows 5-6 item b.
 		l := NewList(newMultiLineItem("a", 2), newMultiLineItem("b", 2))
@@ -116,8 +110,6 @@ func TestItemIndexAtPosition_SnapsGapRows(t *testing.T) {
 	})
 
 	t.Run("a gap row alone in the viewport still snaps", func(t *testing.T) {
-		t.Parallel()
-
 		// Scrolled so the viewport's only row is the gap after item a.
 		l := NewList(newMultiLineItem("a", 3), newMultiLineItem("b", 3))
 		l.SetGap(1)
@@ -136,8 +128,6 @@ func TestItemIndexAtPosition_SnapsGapRows(t *testing.T) {
 // checked against the item its text belongs to, with the viewport both
 // aligned to the top of the content and scrolled into the middle of it.
 func TestItemIndexAtPosition_MapsReverseOrder(t *testing.T) {
-	t.Parallel()
-
 	l := NewList(
 		newMultiLineItem("a", 2),
 		newMultiLineItem("b", 3),
@@ -1280,10 +1270,7 @@ func newSubSelectionList(t *testing.T) (*List, *subSelectionItem) {
 // bring the sub-selection's own lines on screen, not settle for any
 // visible part of the item.
 func TestScrollToSelected_FollowsSubSelection(t *testing.T) {
-	t.Parallel()
-
 	t.Run("range below the viewport uncovers its bottom", func(t *testing.T) {
-		t.Parallel()
 		l, item := newSubSelectionList(t)
 		item.subStart, item.subEnd = 28, 29
 
@@ -1294,7 +1281,6 @@ func TestScrollToSelected_FollowsSubSelection(t *testing.T) {
 	})
 
 	t.Run("range above the viewport aligns its top", func(t *testing.T) {
-		t.Parallel()
 		l, item := newSubSelectionList(t)
 		l.offsetLine = 20
 		item.subStart, item.subEnd = 2, 3
@@ -1306,7 +1292,6 @@ func TestScrollToSelected_FollowsSubSelection(t *testing.T) {
 	})
 
 	t.Run("range in view leaves the viewport alone", func(t *testing.T) {
-		t.Parallel()
 		l, item := newSubSelectionList(t)
 		l.offsetLine = 25
 		item.subStart, item.subEnd = 28, 29
@@ -1317,7 +1302,6 @@ func TestScrollToSelected_FollowsSubSelection(t *testing.T) {
 	})
 
 	t.Run("range taller than the viewport top-aligns", func(t *testing.T) {
-		t.Parallel()
 		l, item := newSubSelectionList(t)
 		item.subStart, item.subEnd = 10, 25
 
@@ -1327,7 +1311,6 @@ func TestScrollToSelected_FollowsSubSelection(t *testing.T) {
 	})
 
 	t.Run("ScrollItemIntoView shares the rule", func(t *testing.T) {
-		t.Parallel()
 		l, item := newSubSelectionList(t)
 		item.subStart, item.subEnd = 28, 29
 

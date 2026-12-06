@@ -471,9 +471,7 @@ func streamShellOutput(ctx context.Context, run *ptyRunner, callID, command stri
 	shellStreamBegin(callID)
 	done := make(chan struct{})
 	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		ticker := time.NewTicker(shellStreamPollInterval)
 		defer ticker.Stop()
 		lastLen := -1
@@ -499,7 +497,7 @@ func streamShellOutput(ctx context.Context, run *ptyRunner, callID, command stri
 				shellStreamSet(callID, run.clean(string(pending), echo))
 			}
 		}
-	}()
+	})
 	return func() {
 		close(done)
 		wg.Wait()

@@ -335,9 +335,12 @@ func (s *Session) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 
 	var cur *tea.Cursor
 	rc := NewRenderContext(t, width)
-	bodyIndex := -1
+	var bodyIndex int
 	rc.Title = "Sessions"
 	switch s.sessionsMode {
+	case sessionsModeNormal:
+		// The normal mode returns before this point: it is a picker,
+		// not one of the confirmation panels.
 	case sessionsModeDeleting:
 		rc.TitleStyle = t.Dialog.Sessions.DeletingTitle
 		rc.TitleGradientFromColor = t.Dialog.Sessions.DeletingTitleGradientFromColor

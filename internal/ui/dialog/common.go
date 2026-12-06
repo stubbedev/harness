@@ -478,11 +478,9 @@ func (rc *RenderContext) Render() string {
 	// the panel's top border row when bottom-anchored, the floating
 	// box's top border otherwise.
 	rc.partTops = make(map[int]int, len(rc.Parts))
-	top := 0
+	top := 1
 	if placementTop() {
 		top = dialogStyle.GetBorderTopSize() + dialogStyle.GetPaddingTop()
-	} else {
-		top = 1
 	}
 	for _, r := range rows {
 		if r.part >= 0 {

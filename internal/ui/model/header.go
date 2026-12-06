@@ -161,7 +161,6 @@ func (h *header) drawHeader(
 	scr uv.Screen,
 	area uv.Rectangle,
 	session *session.Session,
-	width int,
 	diagnostics lsp.DiagnosticCounts,
 	breadcrumb string,
 ) {

@@ -38,7 +38,7 @@ func TestDiffFormatterSplitOnlyWhenTheWidthFits(t *testing.T) {
 	require.Equal(t, narrowUnified, narrow,
 		"a split that does not fit must fall back to the unified layout")
 
-	for _, line := range strings.Split(ansi.Strip(wide), "\n") {
+	for line := range strings.SplitSeq(ansi.Strip(wide), "\n") {
 		require.LessOrEqual(t, ansi.StringWidth(line), SplitDiffMinWidth+40,
 			"a split line must stay inside the width it was rendered at")
 	}

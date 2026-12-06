@@ -461,9 +461,6 @@ func (m *UI) refreshTasksViewAt(now time.Time) {
 // refreshTasksView is the clock-reading shorthand for refreshTasksViewAt.
 // Callers that already hold a frame timestamp (the spinner tick) should
 // pass it instead.
-func (m *UI) refreshTasksView() {
-	m.refreshTasksViewAt(time.Now())
-}
 
 // agentTaskByChildSession returns the task running the given child
 // session, or nil.

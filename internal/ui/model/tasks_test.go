@@ -1572,7 +1572,7 @@ func TestTasksStripRendersSevenBitOnly(t *testing.T) {
 	out := ansi.Strip(u.tasksView)
 	require.Contains(t, out, "Agents | 7 running", "the header uses the ASCII separator")
 	require.Contains(t, out, "^ 2 above", "the footer uses the ASCII up arrow")
-	for _, line := range strings.Split(out, "\n") {
+	for line := range strings.SplitSeq(out, "\n") {
 		for _, r := range line {
 			require.Less(t, r, rune(0x80), "the tasks strip renders %q on an ASCII display: %q", r, line)
 		}

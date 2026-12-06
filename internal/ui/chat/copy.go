@@ -24,6 +24,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -195,8 +196,7 @@ func copyMessageText(msg *message.Message) string {
 // goes through [copyMessageText], so every route copies the same text
 // whether or not the transcript is focused.
 func LastAssistantCopyText(messages []*message.Message) (string, bool) {
-	for i := len(messages) - 1; i >= 0; i-- {
-		msg := messages[i]
+	for _, msg := range slices.Backward(messages) {
 		if msg == nil || msg.Role != message.Assistant {
 			continue
 		}

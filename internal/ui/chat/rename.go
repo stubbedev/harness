@@ -21,9 +21,9 @@ func (r *RenameToolRenderContext) RenderTool(sty *styles.Styles, width int, opts
 	outcome := ToolOutcome{Duration: opts.Elapsed}
 	if opts.Result != nil {
 		line, _, _ := strings.Cut(opts.Result.Content, "\n")
-		if idx := strings.LastIndex(line, " in "); idx >= 0 {
+		if _, after, ok := strings.CutLast(line, " in "); ok {
 			var files int
-			if _, err := fmt.Sscanf(line[idx+len(" in "):], "%d file(s):", &files); err == nil {
+			if _, err := fmt.Sscanf(after, "%d file(s):", &files); err == nil {
 				outcome.Files = files
 			}
 		}

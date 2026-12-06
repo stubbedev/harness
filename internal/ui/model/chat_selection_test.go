@@ -105,7 +105,7 @@ func TestChat_MouseClickPinsManualSelection(t *testing.T) {
 func TestChat_SelectionReachesReleasePoint(t *testing.T) {
 	t.Parallel()
 	u := newFrameTestUI(t)
-	u.chat.SetMessages("", &focusableTestItem{testMessageItem: testMessageItem{id: "a", text: "abcdefghijklmnop"}})
+	u.chat.SetMessages("", &focusableTestItem{id: "a", text: "abcdefghijklmnop"})
 	u.updateLayoutAndSize()
 	u.chat.ScrollToTop()
 

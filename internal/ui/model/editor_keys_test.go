@@ -15,7 +15,6 @@ import (
 // the upward edge - the transcript's own top row, not row zero of the
 // screen - was unreachable.
 func TestMouseMotionEdgeScrollStaysInsideTranscript(t *testing.T) {
-	t.Parallel()
 	u := newFrameTestUI(t)
 	require.Greater(t, u.layout.main.Dy(), 2, "the fixture needs a transcript with an interior row")
 
@@ -52,8 +51,6 @@ func TestMouseMotionEdgeScrollStaysInsideTranscript(t *testing.T) {
 // on ctrl+d and ctrl+end do not fire while the prompt has focus: forward
 // delete and end-of-input are the editor's keys there.
 func TestCtrlDAndCtrlEndStayWithTheEditor(t *testing.T) {
-	t.Parallel()
-
 	newEditorUI := func(t *testing.T) *UI {
 		u := newFrameTestUI(t)
 		u.session = &session.Session{ID: "session", Title: "Editor keys"}

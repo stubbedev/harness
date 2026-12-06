@@ -854,10 +854,7 @@ func (g *ToolGroupMessageItem) header(width int, selected bool) string {
 	// the kinds. The count and failure count are never dropped.
 	details := g.runDetails()
 	budget := width - lipgloss.Width(verb) - len(" ()")
-	for {
-		if ansi.StringWidth(joinDetails(text, details, marks.Separator)) <= budget {
-			break
-		}
+	for ansi.StringWidth(joinDetails(text, details, marks.Separator)) > budget {
 		drop := -1
 		for i, d := range details {
 			if d.drop == 0 {

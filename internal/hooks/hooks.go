@@ -122,10 +122,12 @@ func (d *Decision) UnmarshalJSON(data []byte) error {
 	default:
 		parsed, err := ParseDecision(name)
 		if err != nil {
+			// Unparsable output is a decision the hook made badly, not an
+			// error of ours: it reports as an invalid decision.
 			*d = DecisionInvalid
-			return nil
+		} else {
+			*d = parsed
 		}
-		*d = parsed
 	}
 	return nil
 }

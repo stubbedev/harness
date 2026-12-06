@@ -1324,7 +1324,6 @@ func (m *UI) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				cmds = append(cmds, cmd)
 			}
 		}
-
 	}
 
 	// This logic gets triggered on any message type, but should it?
@@ -2551,7 +2550,8 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 	if key.Matches(msg, m.keyMap.Dialog.Close) {
 		switch {
 		case m.focus == uiFocusEditor && m.historySearch.Active():
-			return tea.Batch(append(cmds, m.closeHistorySearch())...)
+			m.closeHistorySearch()
+			return tea.Batch(cmds...)
 		case m.focus == uiFocusMain && m.transcriptSearch.active():
 			return tea.Batch(append(cmds, m.closeTranscriptSearch())...)
 		}
@@ -2736,17 +2736,13 @@ func (m *UI) handleEditorKeyMsg(msg tea.KeyPressMsg) tea.Cmd {
 			if m.state == uiLanding && !m.bangMode {
 				if sess, ok := m.landingRecent.Selected(); ok {
 					m.textarea.Reset()
-					if cmd := m.handleTextareaHeightChange(prevHeight); cmd != nil {
-						cmds = append(cmds, cmd)
-					}
-					return m.loadSession(sess.ID)
+					cmds = append(cmds, m.handleTextareaHeightChange(prevHeight), m.loadSession(sess.ID))
+					return tea.Batch(cmds...)
 				}
 			}
 			m.textarea.Reset()
-			if cmd := m.handleTextareaHeightChange(prevHeight); cmd != nil {
-				cmds = append(cmds, cmd)
-			}
-			return nil
+			cmds = append(cmds, m.handleTextareaHeightChange(prevHeight))
+			return tea.Batch(cmds...)
 		}
 
 		return m.submitDraft(draft)
@@ -2939,7 +2935,7 @@ func (m *UI) handleChatKeyMsg(msg tea.KeyPressMsg) tea.Cmd {
 	}
 	switch {
 	case key.Matches(msg, m.keyMap.Chat.Search):
-		cmds = append(cmds, m.openTranscriptSearch())
+		m.openTranscriptSearch()
 	case key.Matches(msg, m.keyMap.Chat.SearchNext):
 		cmds = append(cmds, m.stepTranscriptSearch(1))
 	case key.Matches(msg, m.keyMap.Chat.SearchPrev):
@@ -4565,11 +4561,12 @@ func (m *UI) quit() tea.Cmd {
 		m.quitArm.clear()
 		return util.ReportWarn("A run is in progress · press " + m.keyMap.Chat.Cancel.Help().Key +
 			" twice to stop it, then quit")
+	default:
+		return tea.Batch(
+			util.ReportWarn("Press "+m.keyMap.Quit.Help().Key+" again to quit"),
+			m.armQuit(),
+		)
 	}
-	return tea.Batch(
-		util.ReportWarn("Press "+m.keyMap.Quit.Help().Key+" again to quit"),
-		m.armQuit(),
-	)
 }
 
 // quitHint returns the quit binding labelled with what its next press
@@ -4584,6 +4581,7 @@ func (m *UI) quitHint() key.Binding {
 		quit.SetHelp(keys.HelpKeys(quit), "discard draft")
 	case quitBlocked:
 		quit.SetHelp(keys.HelpKeys(quit), "stop the run first")
+	default:
 	}
 	return quit
 }

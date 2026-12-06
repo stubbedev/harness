@@ -151,7 +151,7 @@ func resultDiagnosticCounts(content, path string) (lsp.DiagnosticCounts, bool) {
 	if path != "" {
 		label = "Current file"
 	}
-	for _, line := range strings.Split(summary, "\n") {
+	for line := range strings.SplitSeq(summary, "\n") {
 		if !strings.HasPrefix(line, label+":") {
 			continue
 		}

@@ -35,7 +35,7 @@ func drawHeaderLine(t *testing.T, com *common.Common, sess *session.Session, dia
 	t.Helper()
 	const w = 120
 	scr := uv.NewScreenBuffer(w, 1)
-	newHeader(com).drawHeader(scr, uv.Rect(0, 0, w, 1), sess, w, diagnostics, "")
+	newHeader(com).drawHeader(scr, uv.Rect(0, 0, w, 1), sess, diagnostics, "")
 	return strings.TrimRight(ansi.Strip(scr.Render()), " ")
 }
 

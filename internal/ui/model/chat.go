@@ -1245,7 +1245,7 @@ func (s *transcriptSearch) displayQuery() string {
 }
 
 // openTranscriptSearch starts a search over the transcript.
-func (m *UI) openTranscriptSearch() tea.Cmd {
+func (m *UI) openTranscriptSearch() {
 	s := &m.transcriptSearch
 	s.query.Open()
 	s.submitted = ""
@@ -1254,7 +1254,6 @@ func (m *UI) openTranscriptSearch() tea.Cmd {
 	s.scan = nil
 	s.current = 0
 	m.updateSearchStatus()
-	return nil
 }
 
 // retargetTranscriptSearch starts a scan for the query typed so far. The

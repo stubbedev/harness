@@ -167,9 +167,8 @@ func (m *UI) openHistorySearch() {
 }
 
 // closeHistorySearch closes the search and leaves the draft alone.
-func (m *UI) closeHistorySearch() tea.Cmd {
+func (m *UI) closeHistorySearch() {
 	m.historySearch.Close()
-	return nil
 }
 
 // pickHistorySearch puts the selected prompt in the editor, the way
@@ -202,7 +201,8 @@ func (m *UI) handleHistorySearchKey(msg tea.KeyPressMsg) (tea.Cmd, bool) {
 		m.historySearch.SelectNext()
 		return nil, true
 	case key.Matches(msg, m.keyMap.Dialog.Close):
-		return m.closeHistorySearch(), true
+		m.closeHistorySearch()
+		return nil, true
 	case key.Matches(msg, m.keyMap.Editor.SendMessage):
 		return m.pickHistorySearch(), true
 	}

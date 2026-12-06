@@ -92,7 +92,7 @@ func TestHeaderMemoInvalidation(t *testing.T) {
 
 	draw := func(width int, diagnostics lsp.DiagnosticCounts, breadcrumb string) string {
 		scr := uv.NewScreenBuffer(width, 1)
-		h.drawHeader(scr, uv.Rect(0, 0, width, 1), sess, width, diagnostics, breadcrumb)
+		h.drawHeader(scr, uv.Rect(0, 0, width, 1), sess, diagnostics, breadcrumb)
 		return scr.Render()
 	}
 
@@ -132,7 +132,7 @@ func TestHeaderMemoMatchesFreshRender(t *testing.T) {
 
 	h := newHeader(com)
 	scr := uv.NewScreenBuffer(120, 1)
-	h.drawHeader(scr, uv.Rect(0, 0, 120, 1), sess, 120, lsp.DiagnosticCounts{}, "")
+	h.drawHeader(scr, uv.Rect(0, 0, 120, 1), sess, lsp.DiagnosticCounts{}, "")
 	memo := strings.TrimRight(ansi.Strip(scr.Render()), " ")
 
 	require.Equal(t, fresh, memo)

@@ -18,7 +18,7 @@ import (
 // terminal, naming the surface and the line that carried it.
 func requireSevenBit(t *testing.T, surface, rendered string) {
 	t.Helper()
-	for _, line := range strings.Split(ansi.Strip(rendered), "\n") {
+	for line := range strings.SplitSeq(ansi.Strip(rendered), "\n") {
 		for _, r := range line {
 			require.Less(t, r, rune(0x80), "%s renders %q on an ASCII display: %q", surface, r, line)
 		}
