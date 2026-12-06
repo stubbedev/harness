@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/stubbedev/harness/internal/filepathext"
@@ -68,6 +69,92 @@ type BackgroundJob struct {
 // implementation; a nil starter means the tool cannot offer the option.
 type BackgroundJobStarter interface {
 	StartBackgroundJob(ctx context.Context, sessionID, command, workingDir string) (BackgroundJob, error)
+}
+
+// shellStreamWindow is how much of a running command's output is kept
+// for the transcript's live tail. The result the call returns is the
+// source of truth once it settles; this window only feeds the view while
+// the command runs, so it is bounded rather than growing with everything
+// ever printed.
+const shellStreamWindow = 32 << 10
+
+// shellStreamPollInterval is how often a running command's undrained
+// output is sampled for the live view. The terminal buffer is read, never
+// consumed, so a sample never takes output away from the call that owns
+// the command; a sample the call drains first simply drops from the
+// stream, and the final result still carries every byte.
+const shellStreamPollInterval = 100 * time.Millisecond
+
+// shellStream is one running call's retained output tail.
+type shellStream struct {
+	output  string
+	version uint64
+}
+
+var (
+	shellStreamsMu sync.Mutex
+	shellStreams   = map[string]*shellStream{}
+)
+
+// shellStreamBegin registers a running call's live stream. A call with no
+// id cannot be matched to a transcript row, so it gets no stream.
+func shellStreamBegin(callID string) {
+	if callID == "" {
+		return
+	}
+	shellStreamsMu.Lock()
+	shellStreams[callID] = &shellStream{}
+	shellStreamsMu.Unlock()
+}
+
+// shellStreamSet replaces a running call's retained tail. Replacing rather
+// than appending keeps the transcript's view derived from one bounded
+// snapshot, so a partial line or a redrawn cursor cannot be stitched twice.
+func shellStreamSet(callID, output string) {
+	if callID == "" {
+		return
+	}
+	output = shellStreamTail(output)
+	shellStreamsMu.Lock()
+	if s := shellStreams[callID]; s != nil && s.output != output {
+		s.output = output
+		s.version++
+	}
+	shellStreamsMu.Unlock()
+}
+
+// shellStreamEnd drops a call's live stream: the settled result is what the
+// row must render from then on.
+func shellStreamEnd(callID string) {
+	shellStreamsMu.Lock()
+	delete(shellStreams, callID)
+	shellStreamsMu.Unlock()
+}
+
+// ShellStreamOutput returns the retained tail of a running shell call's
+// output and a version that grows whenever it changes. ok is false when the
+// call has no live stream, so the row renders exactly as it did before.
+func ShellStreamOutput(callID string) (output string, version uint64, ok bool) {
+	shellStreamsMu.Lock()
+	defer shellStreamsMu.Unlock()
+	s, ok := shellStreams[callID]
+	if !ok {
+		return "", 0, false
+	}
+	return s.output, s.version, true
+}
+
+// shellStreamTail keeps only the last shellStreamWindow bytes, starting at
+// a line boundary so the retained text is made of whole lines.
+func shellStreamTail(output string) string {
+	if len(output) <= shellStreamWindow {
+		return output
+	}
+	output = output[len(output)-shellStreamWindow:]
+	if i := strings.IndexByte(output, '\n'); i >= 0 {
+		output = output[i+1:]
+	}
+	return output
 }
 
 type ShellOutcome string
@@ -297,7 +384,9 @@ func NewShellTool(workingDir, owner string, questions question.Service, tracker 
 			case params.Reset:
 				result, err = session.Reset(ctx)
 			case params.Command != "":
+				stopStream := streamShellOutput(ctx, session, call.ID, params.Command)
 				result, err = session.Type(ctx, params.Command, waitSeconds)
+				stopStream()
 			default:
 				result, err = session.PollFor(ctx, waitSeconds)
 			}
@@ -362,6 +451,60 @@ func NewShellTool(workingDir, owner string, questions question.Service, tracker 
 			return fantasy.WithResponseMetadata(fantasy.NewTextResponse(sb.String()), metadata), nil
 		},
 	)
+}
+
+// streamShellOutput mirrors a running command's undrained output into the
+// live stream registry, so the transcript can show it as it arrives. The
+// sample is read through the terminal's Pending and cleaned the same way a
+// result is, which keeps the command's echo and the shell's sentinel out of
+// the view. stop ends the stream; the call's own result is authoritative
+// from then on.
+func streamShellOutput(ctx context.Context, run *ptyRunner, callID, command string) (stop func()) {
+	if callID == "" {
+		return func() {}
+	}
+	terminal, err := run.terminal(ctx)
+	if err != nil {
+		return func() {}
+	}
+	echo := strings.Split(strings.TrimSuffix(command, "\n"), "\n")
+	shellStreamBegin(callID)
+	done := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		ticker := time.NewTicker(shellStreamPollInterval)
+		defer ticker.Stop()
+		lastLen := -1
+		for {
+			select {
+			case <-done:
+				return
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				// A full-screen program's raw stream is a redraw log,
+				// not output; the settled result shows its screen.
+				if terminal.AltScreen() {
+					continue
+				}
+				pending := terminal.Pending()
+				// Cleaning is linear in the undrained buffer, so a
+				// tick that found nothing new has nothing to do.
+				if len(pending) == lastLen {
+					continue
+				}
+				lastLen = len(pending)
+				shellStreamSet(callID, run.clean(string(pending), echo))
+			}
+		}
+	}()
+	return func() {
+		close(done)
+		wg.Wait()
+		shellStreamEnd(callID)
+	}
 }
 
 // runBackgroundShell starts a job and answers the call at once: the job

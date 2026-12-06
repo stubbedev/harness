@@ -13,8 +13,21 @@ import (
 // Shell Tool
 // -----------------------------------------------------------------------------
 
+// shellStreamOutput reads the live tail of a running shell call; it is a
+// variable so a test can drive the renderer without a terminal session.
+var shellStreamOutput = tools.ShellStreamOutput
+
 // ShellToolRenderContext renders shell tool messages.
-type ShellToolRenderContext struct{}
+type ShellToolRenderContext struct {
+	// live is the tail of a running command's output, rebuilt from the
+	// tool's bounded stream snapshot whenever its version moves. It
+	// exists only while the call is pending; the settled result is
+	// rendered from the result, never from here.
+	live        *ShellItem
+	liveID      string
+	liveVersion uint64
+	liveSet     bool
+}
 
 // RenderTool implements the [ToolRenderer] interface.
 func (b *ShellToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *ToolRenderOpts) string {
@@ -32,7 +45,11 @@ func (b *ShellToolRenderContext) RenderTool(sty *styles.Styles, width int, opts 
 			return backgroundShellView(sty, width, opts, cmd, "")
 		}
 		if strings.TrimSpace(cmd) != "" {
-			return pendingToolView(sty, opts, opts.Name, common.StripShellDisplayPrefix(cmd), width)
+			header := pendingToolView(sty, opts, opts.Name, common.StripShellDisplayPrefix(cmd), width)
+			if body := b.liveOutput(sty, opts, cmd, width); body != "" {
+				return joinToolParts(header, body)
+			}
+			return header
 		}
 		return pendingToolView(sty, opts, opts.Name, "", width)
 	}
@@ -127,6 +144,32 @@ func backgroundShellView(sty *styles.Styles, width int, opts *ToolRenderOpts, cm
 		return header
 	}
 	return joinToolParts(header, toolOutputTerminalContent(sty, opts.Result.Content, width, opts.ExpandedContent))
+}
+
+// liveOutput renders the tail of a running command's output, or "" when
+// the call has no live stream (the row then renders exactly as it did
+// before streaming existed). The snapshot replaces the previous one rather
+// than appending to it, so a dropped or restarted stream cannot duplicate
+// lines; the settled result remains the single source of truth.
+func (b *ShellToolRenderContext) liveOutput(sty *styles.Styles, opts *ToolRenderOpts, cmd string, width int) string {
+	if opts.Compact {
+		return ""
+	}
+	output, version, ok := shellStreamOutput(opts.ToolCall.ID)
+	if !ok || output == "" {
+		return ""
+	}
+	if b.live == nil || b.liveID != opts.ToolCall.ID {
+		b.live = NewPendingShellItem(sty, opts.Display, cmd)
+		b.liveID = opts.ToolCall.ID
+		b.liveSet = false
+	}
+	if !b.liveSet || b.liveVersion != version {
+		b.live.replaceOutput(output)
+		b.liveVersion = version
+		b.liveSet = true
+	}
+	return b.live.OutputBody(width)
 }
 
 // shellCommandDisplay renders a command for a header: the display

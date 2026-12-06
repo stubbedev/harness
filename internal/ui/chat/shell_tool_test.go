@@ -95,3 +95,30 @@ func TestBackgroundShellStreamsTheCommand(t *testing.T) {
 	require.Contains(t, plain, "Job go test ./internal/ui")
 	require.NotContains(t, plain, "Shell")
 }
+
+// TestShellToolShowsTheLiveStream pins that a pending shell call draws the
+// output its live stream reports, and that a call without one renders the
+// shape it always did.
+func TestShellToolShowsTheLiveStream(t *testing.T) {
+	previous := shellStreamOutput
+	t.Cleanup(func() { shellStreamOutput = previous })
+
+	shellStreamOutput = func(callID string) (string, uint64, bool) {
+		if callID != "t1" {
+			return "", 0, false
+		}
+		return "step 1\nstep 2\n", 1, true
+	}
+
+	sty := groupStyles()
+	call := message.ToolCall{ID: "t1", Name: "shell", Input: `{"command":"make"}`}
+	plain := ansi.Strip(NewToolMessageItem(sty, "msg", call, nil, false).Render(80))
+	require.Contains(t, plain, "step 1")
+	require.Contains(t, plain, "step 2")
+
+	shellStreamOutput = func(string) (string, uint64, bool) { return "", 0, false }
+	without := ansi.Strip(NewToolMessageItem(sty, "msg", call, nil, false).Render(80))
+	require.NotContains(t, without, "step 1")
+	require.Contains(t, without, "Waiting for tool response",
+		"a dropped stream degrades to the pending view, not to a broken row")
+}

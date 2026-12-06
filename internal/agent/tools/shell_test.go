@@ -16,6 +16,32 @@ import (
 	"github.com/stubbedev/harness/internal/filetracker"
 )
 
+// TestShellStreamKeepsABoundedTail pins the live stream's contract: it
+// retains only the tail, keeps whole lines, and reports a version that only
+// moves when the retained output changes.
+func TestShellStreamKeepsABoundedTail(t *testing.T) {
+	t.Parallel()
+
+	const callID = "stream-tail"
+	shellStreamBegin(callID)
+	t.Cleanup(func() { shellStreamEnd(callID) })
+
+	shellStreamSet(callID, strings.Repeat("x", shellStreamWindow)+"\nlast line\n")
+	output, version, ok := ShellStreamOutput(callID)
+	require.True(t, ok)
+	require.LessOrEqual(t, len(output), shellStreamWindow)
+	require.Contains(t, output, "last line")
+	require.NotContains(t, output, strings.Repeat("x", shellStreamWindow), "the head must be dropped")
+
+	shellStreamSet(callID, output)
+	_, unchanged, _ := ShellStreamOutput(callID)
+	require.Equal(t, version, unchanged, "an unchanged snapshot must not move the version")
+
+	shellStreamEnd(callID)
+	_, _, ok = ShellStreamOutput(callID)
+	require.False(t, ok, "a settled call has no live stream")
+}
+
 func TestShellTool_DefaultAutoBackgroundThreshold(t *testing.T) {
 	requireTerminalSession(t)
 	workingDir := t.TempDir()

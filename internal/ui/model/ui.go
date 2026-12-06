@@ -32,6 +32,7 @@ import (
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/ultraviolet/layout"
 	"github.com/charmbracelet/ultraviolet/screen"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/charmbracelet/x/editor"
 	xstrings "github.com/charmbracelet/x/exp/strings"
 	"github.com/stubbedev/harness/internal/agent/notify"
@@ -592,7 +593,12 @@ func New(com *common.Common, initialSessionID string, continueLast bool) *UI {
 	bindEditorKeys(&ta, keyMap)
 	ta.Focus()
 
-	ch := NewChat(com, com.Config().Options.TUI.ScrollbarMode())
+	// The transcript's configuration (compact mode, diff layout, glyph,
+	// animation and colour settings) is resolved once here and carried by
+	// the chat and the items it builds, so no consumer reads the raw
+	// option and drifts from the rest.
+	chatOpts := ChatOptionsFor(com.Config())
+	ch := NewChat(com, chatOpts)
 	ch.SetItemKeymap(chat.ItemKeymap{
 		Copy:        keyMap.Chat.Copy,
 		ScrollLeft:  keyMap.Chat.ScrollLeft,
@@ -664,8 +670,6 @@ func New(com *common.Common, initialSessionID string, continueLast bool) *UI {
 	ui.textarea.Placeholder = ui.readyPlaceholder
 	ui.status = status
 
-	// Initialize compact mode from config
-
 	// set initial state
 	ui.setState(uiLanding, uiFocusEditor)
 
@@ -734,10 +738,11 @@ func (m *UI) loadInitialSession() tea.Cmd {
 
 // sendNotification returns a command that sends a notification if allowed by policy.
 func (m *UI) sendNotification(n notification.Notification) tea.Cmd {
-	if !m.shouldSendNotification() {
+	if m.notifyBackend == nil {
+		// No backend until the first capability report; the router's
+		// delivery policy lives behind it, so there is nothing to ask.
 		return nil
 	}
-
 	return m.notifyBackend.Send(n)
 }
 
@@ -804,7 +809,21 @@ func selectNotificationBackend(caps common.Capabilities, cfg *config.Config) not
 
 func (m *UI) updateNotificationBackend() {
 	cfg := m.com.Config()
-	m.notifyBackend = selectNotificationBackend(m.caps, cfg)
+	m.notifyBackend = m.notificationRouter(selectNotificationBackend(m.caps, cfg))
+}
+
+// notificationRouter wraps a backend with the delivery policy and the
+// sticky error lane: an error the terminal cannot surface still reaches
+// the user, so no call site has to decide what to do when a notification
+// cannot be delivered.
+func (m *UI) notificationRouter(backend notification.Backend) notification.Backend {
+	return notification.NewRouter(backend, m.shouldSendNotification, m.reportUndelivered)
+}
+
+// reportUndelivered lands a notification that cannot be delivered in the
+// status bar's error lane.
+func (m *UI) reportUndelivered(n notification.Notification) {
+	m.status.SetError(util.InfoMsg{Type: util.InfoTypeError, Msg: n.Text()})
 }
 
 // shouldSendNotification returns true if notifications should be sent based on
@@ -2211,7 +2230,7 @@ func (m *UI) handleAction(action dialog.Action) tea.Cmd {
 			opts.Notifications = msg.Style
 			chosen := *cfg
 			chosen.Options = &opts
-			m.notifyBackend = selectNotificationBackend(m.caps, &chosen)
+			m.notifyBackend = m.notificationRouter(selectNotificationBackend(m.caps, &chosen))
 			style := msg.Style
 			cmds = append(cmds, func() tea.Msg {
 				if err := m.com.Workspace.SetConfigField(config.ScopeGlobal, "options.notifications", style); err != nil {
@@ -2984,6 +3003,12 @@ func (m *UI) View() tea.View {
 	v.WindowTitle = home.Short(m.com.Workspace.WorkingDir())
 
 	v.Content, v.Cursor = m.frameContent()
+	// options.tui.color never: the frame is the one place every colour
+	// leaves the UI, so stripping it here cannot be bypassed by a
+	// component that renders its own styled text.
+	if m.chat.opts.Display.Plain {
+		v.Content = ansi.Strip(v.Content)
+	}
 	m.applyProgressBar(&v)
 	return v
 }
@@ -3464,6 +3489,11 @@ type layoutSpec struct {
 // current state.
 func (m *UI) layoutSpec(w, h int) layoutSpec {
 	spec := layoutSpec{width: w, height: h, state: m.state, helpRows: 1}
+	if m.status != nil {
+		// The error lane draws above the hint row, so the layout must
+		// reserve what it needs before the frame is composed.
+		spec.helpRows += m.status.ExtraRows(w)
+	}
 	if m.status != nil && m.status.ShowingAll() {
 		var helpKeyMap help.KeyMap = m
 		for _, row := range helpKeyMap.FullHelp() {
@@ -4230,7 +4260,7 @@ func (m *UI) runShellCommandInternal(command string, isFirstMessage bool) tea.Cm
 	contentWidth := min(m.layout.main.Dx()-2, 120)
 
 	// Append a pending shell item immediately so the user sees feedback.
-	pendingItem := chat.NewPendingShellItem(m.com.Styles, command)
+	pendingItem := chat.NewPendingShellItem(m.com.Styles, m.chat.opts.Display, command)
 	// Bang mode runs without the agent, so re-enable the animation clock
 	// that a non-busy session reload may have frozen.
 	m.chat.SetAnimationsAllowed(true)
@@ -4612,6 +4642,7 @@ func (m *UI) handleAgentNotification(n notify.Notification) tea.Cmd {
 	switch n.Type {
 	case notify.TypeAgentFinished:
 		common.StopTurn()
+		m.status.ClearError()
 		cmds = append(cmds, m.sendNotification(notification.Notification{
 			Title:   "Agent is waiting...",
 			Message: fmt.Sprintf("Agent's turn completed in \"%s\"", n.SessionTitle),
@@ -4623,8 +4654,9 @@ func (m *UI) handleAgentNotification(n notify.Notification) tea.Cmd {
 		// were status-bar only), so an away user learns the run
 		// actually failed instead of finding a silent error later.
 		cmds = append(cmds, m.sendNotification(notification.Notification{
-			Title:   "Agent run failed",
-			Message: n.Message,
+			Title:    "Agent run failed",
+			Message:  n.Message,
+			Urgency:  notification.UrgencyCritical,
 		}))
 	case notify.TypeAgentRetrying:
 		// Transient edge, not terminal: the run is still in flight

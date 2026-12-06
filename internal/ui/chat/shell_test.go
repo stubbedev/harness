@@ -45,7 +45,7 @@ func TestPendingShellItemRendersStreamedOutput(t *testing.T) {
 	t.Parallel()
 
 	sty := styles.CharmtonePantera()
-	item := NewPendingShellItem(&sty, "ping -c 3 localhost")
+	item := NewPendingShellItem(&sty, styles.Display{}, "ping -c 3 localhost")
 
 	require.NotContains(t, ansi.Strip(item.Render(80)), "bytes from",
 		"freshly created pending item should have no output yet")
@@ -65,7 +65,7 @@ func TestPendingShellItemShowsTail(t *testing.T) {
 	t.Parallel()
 
 	sty := styles.CharmtonePantera()
-	item := NewPendingShellItem(&sty, "seq 30")
+	item := NewPendingShellItem(&sty, styles.Display{}, "seq 30")
 
 	for i := 1; i <= 30; i++ {
 		item.AppendOutput(strconv.Itoa(i) + "\n")
@@ -81,7 +81,7 @@ func TestCompletedShellItemRendersOutput(t *testing.T) {
 	t.Parallel()
 
 	sty := styles.CharmtonePantera()
-	item := NewPendingShellItem(&sty, "echo hi")
+	item := NewPendingShellItem(&sty, styles.Display{}, "echo hi")
 	item.Complete("hi\n", 0)
 
 	require.Contains(t, ansi.Strip(item.Render(80)), "hi")
@@ -91,7 +91,7 @@ func TestShellItemPreservesOutputAcrossChunks(t *testing.T) {
 	t.Parallel()
 
 	sty := styles.CharmtonePantera()
-	item := NewPendingShellItem(&sty, "printf")
+	item := NewPendingShellItem(&sty, styles.Display{}, "printf")
 	item.AppendOutput("first\n\x1b[")
 	item.AppendOutput("31msecond\x1b[0m\n")
 
@@ -103,7 +103,7 @@ func TestShellItemCompleteReplacesPartialOutputAndIgnoresLateChunks(t *testing.T
 	t.Parallel()
 
 	sty := styles.CharmtonePantera()
-	item := NewPendingShellItem(&sty, "printf")
+	item := NewPendingShellItem(&sty, styles.Display{}, "printf")
 	item.AppendOutput("partial\n")
 	item.Complete("complete\nresult\n", 0)
 	item.AppendOutput("late duplicate\n")
@@ -116,7 +116,7 @@ func TestPendingShellItemPreservesANSIBoundaryInCollapsedTail(t *testing.T) {
 	t.Parallel()
 
 	sty := styles.CharmtonePantera()
-	item := NewPendingShellItem(&sty, "seq 12")
+	item := NewPendingShellItem(&sty, styles.Display{}, "seq 12")
 	item.AppendOutput("1\n2\n\x1b[")
 	item.AppendOutput("31m3\x1b[0m\n4\n5\n6\n7\n8\n9\n10\n11\n12\n")
 
@@ -130,7 +130,7 @@ func TestCompletedShellItemShowsHeadAndAccurateCount(t *testing.T) {
 	t.Parallel()
 
 	sty := styles.CharmtonePantera()
-	item := NewPendingShellItem(&sty, "seq 12")
+	item := NewPendingShellItem(&sty, styles.Display{}, "seq 12")
 	item.Complete("1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n\x1b[0m\n", 0)
 
 	rendered := ansi.Strip(item.RawRender(80))
@@ -149,7 +149,7 @@ func TestShellOutputWindows(t *testing.T) {
 	t.Parallel()
 
 	sty := styles.CharmtonePantera()
-	item := NewPendingShellItem(&sty, "seq 12")
+	item := NewPendingShellItem(&sty, styles.Display{}, "seq 12")
 	for i := 1; i <= 12; i++ {
 		item.AppendOutput(strconv.Itoa(i) + "\n")
 	}
@@ -173,7 +173,7 @@ func TestShellItemTrailingTrimFollowsStreamEnd(t *testing.T) {
 	t.Parallel()
 
 	sty := styles.CharmtonePantera()
-	item := NewPendingShellItem(&sty, "printf")
+	item := NewPendingShellItem(&sty, styles.Display{}, "printf")
 
 	item.AppendOutput("a   ")
 	require.Equal(t, "a", shellRenderedLines(t, item, 40)[1], "trailing padding is trimmed while nothing follows it")
@@ -286,7 +286,7 @@ func sameColor(a, b color.Color) bool {
 func pendingShellWithOutput(tb testing.TB, sty *styles.Styles, size int) *ShellItem {
 	tb.Helper()
 
-	item := NewPendingShellItem(sty, "benchmark")
+	item := NewPendingShellItem(sty, styles.Display{}, "benchmark")
 	var out strings.Builder
 	for i := 0; out.Len() < size; i++ {
 		fmt.Fprintf(&out, "%06d %s\n", i, strings.Repeat("x", 72))
@@ -306,7 +306,7 @@ func BenchmarkShellItemAppendOutput(b *testing.B) {
 			b.SetBytes(outputSize)
 			b.ResetTimer()
 			for b.Loop() {
-				item := NewPendingShellItem(&sty, "benchmark")
+				item := NewPendingShellItem(&sty, styles.Display{}, "benchmark")
 				for written := 0; written < outputSize; written += chunkSize {
 					remaining := outputSize - written
 					if remaining < chunkSize {
@@ -329,7 +329,7 @@ func TestShellItemScrollClampCoversWidestVisibleLine(t *testing.T) {
 	t.Parallel()
 
 	sty := styles.CharmtonePantera()
-	item := NewPendingShellItem(&sty, "seq")
+	item := NewPendingShellItem(&sty, styles.Display{}, "seq")
 	item.AppendOutput(strings.Repeat("x", 200) + "\n")
 	for i := range 12 {
 		item.AppendOutput("line " + strconv.Itoa(i) + "\n")
@@ -342,7 +342,7 @@ func TestShellItemScrollClampCoversWidestVisibleLine(t *testing.T) {
 		"the wide line is behind the fold, so there is nothing to scroll to")
 
 	// A wide line inside the window sets the clamp.
-	wide := NewPendingShellItem(&sty, "seq")
+	wide := NewPendingShellItem(&sty, styles.Display{}, "seq")
 	for i := range 4 {
 		wide.AppendOutput("line " + strconv.Itoa(i) + "\n")
 	}
@@ -373,7 +373,7 @@ func BenchmarkShellItemTickByOutputSize(b *testing.B) {
 
 func BenchmarkShellItemCollapsedRender(b *testing.B) {
 	sty := styles.CharmtonePantera()
-	item := NewPendingShellItem(&sty, "benchmark")
+	item := NewPendingShellItem(&sty, styles.Display{}, "benchmark")
 	item.AppendOutput(strings.Repeat("0123456789abcdef\n", (1<<20)/17))
 
 	b.ReportAllocs()
@@ -381,4 +381,25 @@ func BenchmarkShellItemCollapsedRender(b *testing.B) {
 	for b.Loop() {
 		benchmarkShellOutput = item.RawRender(120)
 	}
+}
+
+// TestPendingShellItemSettlesToTheSameRowAsAFreshItem pins that streaming is
+// only a live view: once the result arrives, the row must be byte for byte
+// the one an item that never streamed renders.
+func TestPendingShellItemSettlesToTheSameRowAsAFreshItem(t *testing.T) {
+	t.Parallel()
+
+	sty := styles.CharmtonePantera()
+	const command = "make"
+	const output = "compile a\ncompile b\n"
+
+	streamed := NewPendingShellItem(&sty, styles.Display{}, command)
+	streamed.AppendOutput("compile a\n")
+	require.Contains(t, ansi.Strip(streamed.OutputBody(messageContentWidth(80))), "compile a",
+		"a chunk must reach the pending item's output window")
+	streamed.AppendOutput("compile b\n")
+	streamed.Complete(output, 0)
+
+	fresh := NewShellItem(&sty, command, output, 0)
+	require.Equal(t, fresh.Render(80), streamed.Render(80))
 }

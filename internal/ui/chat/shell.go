@@ -120,7 +120,7 @@ func NewShellItem(sty *styles.Styles, command, output string, exitCode int) Mess
 
 // NewPendingShellItem creates a ShellItem in a pending/running state that
 // displays a spinner until Complete is called with the results.
-func NewPendingShellItem(sty *styles.Styles, command string) *ShellItem {
+func NewPendingShellItem(sty *styles.Styles, display styles.Display, command string) *ShellItem {
 	v := list.NewVersioned()
 	id := fmt.Sprintf("shell-%d-%s", shellSeq.Add(1), command)
 	s := &ShellItem{
@@ -137,7 +137,7 @@ func NewPendingShellItem(sty *styles.Styles, command string) *ShellItem {
 	s.anim = anim.New(anim.Settings{
 		ID:          id,
 		Label:       "Running",
-		PulseGlyphs: anim.DefaultPulseGlyphs,
+		Glyphs:      display.Glyphs(),
 		GradColorA:  sty.WorkingGradFromColor,
 		GradColorB:  sty.WorkingGradToColor,
 		LabelColor:  sty.WorkingLabelColor,
@@ -312,10 +312,43 @@ func (s *ShellItem) RawRender(width int) string {
 		return header + "\n" + s.anim.Render()
 	}
 
+	body, closed := s.outputBody(contentWidth)
+	if body == "" {
+		return header
+	}
+	if closed {
+		// The settled fold ends with its own notice, whose newline the
+		// header must not trim.
+		return header + "\n" + body
+	}
+
+	result := header + "\n" + strings.TrimRight(body, "\n")
+
+	// While streaming, keep the spinner pinned below the latest output.
+	if s.pending {
+		result += "\n" + s.anim.Render()
+	}
+
+	return result
+}
+
+// OutputBody renders the visible output window without the prompt header,
+// for a live view that draws its own header. width is the content width the
+// window gets, which is what a tool body is handed. The window is tail-first
+// while the stream runs, exactly as RawRender draws it.
+func (s *ShellItem) OutputBody(width int) string {
+	body, _ := s.outputBody(width)
+	return strings.TrimRight(body, "\n")
+}
+
+// outputBody builds the output window, and reports whether the settled
+// truncation notice closed it (so the caller must keep its trailing
+// newline rather than trimming it).
+func (s *ShellItem) outputBody(contentWidth int) (string, bool) {
 	s.out.reshape(s.expandedContent, s.pending)
 	s.maxLineWidth = max(0, s.out.width-contentWidth)
 	if s.out.count == 0 {
-		return header
+		return "", false
 	}
 
 	var body strings.Builder
@@ -335,17 +368,9 @@ func (s *ShellItem) RawRender(width int) string {
 	// When finished, hidden lines are below, so show the notice after.
 	if s.out.hidden > 0 && !s.pending {
 		body.WriteString(s.sty.Messages.ShellTruncation.Render(hiddenLinesHint(s.out.hidden, false)))
-		return header + "\n" + body.String()
+		return body.String(), true
 	}
-
-	result := header + "\n" + strings.TrimRight(body.String(), "\n")
-
-	// While streaming, keep the spinner pinned below the latest output.
-	if s.pending {
-		result += "\n" + s.anim.Render()
-	}
-
-	return result
+	return body.String(), false
 }
 
 // outputLine renders one processed line: scrolled by xOffset, truncated to
