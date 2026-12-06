@@ -1,13 +1,18 @@
 package chat
 
 import (
+	"fmt"
+	"image/color"
 	"strconv"
 	"strings"
 	"testing"
 
+	"charm.land/lipgloss/v2"
+	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/require"
 	"github.com/stubbedev/harness/internal/ui/common"
+	"github.com/stubbedev/harness/internal/ui/list"
 	"github.com/stubbedev/harness/internal/ui/styles"
 )
 
@@ -136,16 +141,158 @@ func TestCompletedShellItemShowsHeadAndAccurateCount(t *testing.T) {
 	require.Equal(t, "… (2 lines hidden) [click or space to expand]", lines[11])
 }
 
+// TestShellOutputWindows pins where the visible window sits: a streaming
+// command shows its newest lines under the count of the ones that scrolled
+// past, a settled one shows its oldest first, and expanding drops the fold
+// entirely.
 func TestShellOutputWindows(t *testing.T) {
 	t.Parallel()
 
-	const output = "1\n2\n3\n4\n5"
-	require.Equal(t, "1\n2", firstLines(output, 2))
-	require.Equal(t, "4\n5", lastLines(output, 2))
-	require.Equal(t, output, firstLines(output, 10))
-	require.Equal(t, output, lastLines(output, 10))
-	require.Empty(t, firstLines(output, 0))
-	require.Empty(t, lastLines(output, 0))
+	sty := styles.CharmtonePantera()
+	item := NewPendingShellItem(&sty, "seq 12")
+	for i := 1; i <= 12; i++ {
+		item.AppendOutput(strconv.Itoa(i) + "\n")
+	}
+
+	streaming := shellRenderedLines(t, item, 80)
+	require.Equal(t, "$ seq 12", streaming[0])
+	require.Contains(t, streaming[1], "2 earlier lines", "older lines are summarized above the tail")
+	require.Equal(t, []string{"3", "4", "5", "6", "7", "8", "9", "10", "11", "12"}, streaming[2:])
+
+	item.ToggleExpanded()
+	expanded := shellRenderedLines(t, item, 80)
+	require.Equal(t, []string{
+		"1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12",
+	}, expanded[1:], "expanding shows every line, with no fold notice")
+}
+
+// TestShellItemTrailingTrimFollowsStreamEnd pins the incremental processing:
+// the stream's trailing whitespace is only trimmed once it is the end of the
+// output, so a chunk boundary inside a padded line must not eat its padding.
+func TestShellItemTrailingTrimFollowsStreamEnd(t *testing.T) {
+	t.Parallel()
+
+	sty := styles.CharmtonePantera()
+	item := NewPendingShellItem(&sty, "printf")
+
+	item.AppendOutput("a   ")
+	require.Equal(t, "a", shellRenderedLines(t, item, 40)[1], "trailing padding is trimmed while nothing follows it")
+
+	item.AppendOutput("b\n")
+	require.Equal(t, "a   b", shellRenderedLines(t, item, 40)[1], "padding inside the line survives output arriving behind it")
+}
+
+// TestShellItemSelectionMatchesPlainMessage pins issue #218: highlight
+// columns are content space, so the item must paint its selection where a
+// plain message item of the same content paints it. The shell used to prefix
+// its two-cell bar first and highlight afterwards, which painted the cells
+// two columns left of the drag and of what the copy path selects.
+func TestShellItemSelectionMatchesPlainMessage(t *testing.T) {
+	t.Parallel()
+
+	sty := styles.CharmtonePantera()
+	const width = 40
+
+	item := NewShellItem(&sty, "echo", "hello world", 0).(*ShellItem)
+	// Line 0 is the command header, so the output line is content line 1.
+	item.SetHighlight(1, 2, 1, 7)
+	shellCols := selectionCols(t, &sty, item.Render(width), width)
+
+	// The reference: the plain message item shape, which highlights at the
+	// content width and only then prefixes the row's chrome.
+	plain := defaultHighlighter(&sty, list.NewVersioned())
+	plain.SetHighlight(0, 2, 0, 7)
+	content := plain.renderHighlighted("hello world", messageContentWidth(width), 1)
+	plainCols := selectionCols(t, &sty, prefixLines(content, strings.Repeat(" ", MessageLeftPaddingTotal)), width)
+
+	require.Len(t, plainCols[0], 5, "the reference must paint the dragged columns")
+	require.Equal(t, plainCols[0], shellCols[1],
+		"the shell selection must paint where a plain message item paints it")
+}
+
+// TestShellItemTickCostDoesNotScaleWithOutput pins issue #201: one animation
+// tick re-renders a pending item, and that render must cost the visible
+// window rather than the whole output. Timing is the thing that regressed -
+// the old code rescanned every byte written so far on each tick - and the
+// spread has to be wide, because styling the window is a fixed cost that
+// drowns the scan out on a small item.
+func TestShellItemTickCostDoesNotScaleWithOutput(t *testing.T) {
+	// Not parallel: testing.Benchmark refuses to run in a parallel test.
+	sty := styles.CharmtonePantera()
+	tick := func(size int) float64 {
+		item := pendingShellWithOutput(t, &sty, size)
+		res := testing.Benchmark(func(b *testing.B) {
+			for b.Loop() {
+				item.Advance()
+				benchmarkShellOutput = item.Render(120)
+			}
+		})
+		return float64(res.NsPerOp())
+	}
+
+	small, large := tick(1<<20), tick(16<<20)
+	require.Less(t, large, small*3+2000,
+		"a tick on a 16 MB item must cost about what a tick on a 1 MB item costs: %.0fns vs %.0fns", large, small)
+}
+
+// shellRenderedLines renders item at width and returns its painted lines with
+// the ANSI stripped and the pending spinner's row dropped.
+func shellRenderedLines(t *testing.T, item *ShellItem, width int) []string {
+	t.Helper()
+	lines := strings.Split(ansi.Strip(item.RawRender(width)), "\n")
+	if item.pending {
+		lines = lines[:len(lines)-1]
+	}
+	return lines
+}
+
+// selectionCols draws rendered into a screen buffer and returns, per row, the
+// columns whose background is the selection's, so a test can compare painted
+// selection geometry across items.
+func selectionCols(t *testing.T, sty *styles.Styles, rendered string, width int) map[int][]int {
+	t.Helper()
+
+	height := lipgloss.Height(rendered)
+	scr := uv.NewScreenBuffer(width, height)
+	uv.NewStyledString(rendered).Draw(scr, uv.Rect(0, 0, width, height))
+
+	bg := list.ToStyle(sty.TextSelection).Bg
+	cols := make(map[int][]int, height)
+	for y := range height {
+		line := scr.Line(y)
+		for x := range width {
+			cell := line.At(x)
+			if cell != nil && sameColor(cell.Style.Bg, bg) {
+				cols[y] = append(cols[y], x)
+			}
+		}
+	}
+	return cols
+}
+
+// sameColor compares two colors by value, so a color that a render re-parsed
+// from SGR codes still matches the style it came from.
+func sameColor(a, b color.Color) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	ar, ag, ab, aa := a.RGBA()
+	br, bg, bb, ba := b.RGBA()
+	return ar == br && ag == bg && ab == bb && aa == ba
+}
+
+// pendingShellWithOutput returns a pending item that has streamed roughly
+// size bytes of numbered output lines.
+func pendingShellWithOutput(tb testing.TB, sty *styles.Styles, size int) *ShellItem {
+	tb.Helper()
+
+	item := NewPendingShellItem(sty, "benchmark")
+	var out strings.Builder
+	for i := 0; out.Len() < size; i++ {
+		fmt.Fprintf(&out, "%06d %s\n", i, strings.Repeat("x", 72))
+	}
+	item.AppendOutput(out.String())
+	return item
 }
 
 func BenchmarkShellItemAppendOutput(b *testing.B) {
@@ -169,6 +316,46 @@ func BenchmarkShellItemAppendOutput(b *testing.B) {
 					}
 				}
 				benchmarkShellOutput = item.output.String()
+			}
+		})
+	}
+}
+
+// TestShellItemScrollClampCoversWidestWrittenLine pins that the clamp is the
+// width of the widest line the command wrote, tracked as output arrives, not
+// of the visible window alone: a long line behind the collapsed fold stays
+// reachable by scrolling right.
+func TestShellItemScrollClampCoversWidestWrittenLine(t *testing.T) {
+	t.Parallel()
+
+	sty := styles.CharmtonePantera()
+	item := NewPendingShellItem(&sty, "seq")
+	item.AppendOutput(strings.Repeat("x", 200) + "\n")
+	for i := range 12 {
+		item.AppendOutput("line " + strconv.Itoa(i) + "\n")
+	}
+
+	const width = 80
+	item.RawRender(width)
+	item.ScrollHorizontal(500)
+	require.Equal(t, 200-messageContentWidth(width), item.xOffset,
+		"the widest line written sets the scroll clamp, even out of view")
+}
+
+// BenchmarkShellItemTickByOutputSize reports what one animation tick costs
+// (advance the spinner, then render as the list does) as the output grows:
+// the sizes must all land within a small factor of each other.
+func BenchmarkShellItemTickByOutputSize(b *testing.B) {
+	sty := styles.CharmtonePantera()
+	for _, size := range []int{100 << 10, 1 << 20, 16 << 20} {
+		b.Run(fmt.Sprintf("%dKB", size>>10), func(b *testing.B) {
+			item := pendingShellWithOutput(b, &sty, size)
+
+			b.ReportAllocs()
+			b.ResetTimer()
+			for b.Loop() {
+				item.Advance()
+				benchmarkShellOutput = item.Render(120)
 			}
 		})
 	}

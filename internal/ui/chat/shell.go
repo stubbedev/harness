@@ -2,6 +2,7 @@ package chat
 
 import (
 	"fmt"
+	"image/color"
 	"strings"
 	"sync/atomic"
 
@@ -24,6 +25,48 @@ const (
 	shellHScrollStep       = 5
 )
 
+// shellOutput is everything a shell command has written, in the form the
+// transcript draws it: every finished line remapped, stripped of cursor
+// control and measured once, plus the line still being written. Appending
+// a chunk processes only the lines it completes, so an animation tick on a
+// pending item costs its visible window rather than all output so far.
+type shellOutput struct {
+	palette [16]color.Color
+
+	// lines holds the finished lines in order. A line stops changing once
+	// its newline arrives: the stream's trailing whitespace and bare resets
+	// are trimmed off its last line only, so nothing in front of it can
+	// move again.
+	lines []string
+
+	// maxW is the widest finished line, in cells; width adds the line still
+	// being written. Horizontal scrolling clamps against it, so it grows as
+	// output arrives instead of being remeasured per render.
+	maxW  int
+	width int
+
+	// blankRun counts the finished lines at the end of lines that trim away
+	// to nothing, and lastTrimmed is the processed form of the line in front
+	// of them: together they name the line the output ends on.
+	blankRun    int
+	lastTrimmed string
+
+	// tail accumulates the bytes since the last newline, so only a partial
+	// line is ever reprocessed. tailLine is its processed form and tailBlank
+	// reports that it trims away to nothing and so adds no line.
+	tail      strings.Builder
+	tailLine  string
+	tailBlank bool
+
+	// The window the item draws: lines[lo:hi] and then last, with hidden
+	// counting the lines the collapsed fold leaves out. reshape fills these
+	// and is the only writer.
+	lo, hi int
+	last   string
+	count  int
+	hidden int
+}
+
 // ShellItem renders a bang-mode shell command result in the chat with a
 // vertical bar on the left and plain-text output.
 type ShellItem struct {
@@ -32,16 +75,19 @@ type ShellItem struct {
 	*cachedMessageItem
 	*focusableMessageItem
 
-	id       string
-	command  string
+	id      string
+	command string
+	// output is the raw stream, kept for the copy path; out is the same
+	// stream processed for drawing.
 	output   strings.Builder
+	out      shellOutput
 	exitCode int
 	// failed marks a command that could not be run at all, so it has no
 	// exit code to show.
 	failed          bool
 	expandedContent bool
 	xOffset         int
-	maxLineWidth    int // computed during render, used to clamp xOffset
+	maxLineWidth    int // refreshed by RawRender from out.width, clamps xOffset
 	sty             *styles.Styles
 	pending         bool
 	anim            *anim.Anim
@@ -64,6 +110,7 @@ func NewShellItem(sty *styles.Styles, command, output string, exitCode int) Mess
 		focusableMessageItem:     newFocusableMessageItem(v),
 		id:                       fmt.Sprintf("shell-%d-%s", shellSeq.Add(1), command),
 		command:                  command,
+		out:                      shellOutput{palette: sty.ANSI},
 		exitCode:                 exitCode,
 		sty:                      sty,
 	}
@@ -83,6 +130,7 @@ func NewPendingShellItem(sty *styles.Styles, command string) *ShellItem {
 		focusableMessageItem:     newFocusableMessageItem(v),
 		id:                       id,
 		command:                  command,
+		out:                      shellOutput{palette: sty.ANSI},
 		sty:                      sty,
 		pending:                  true,
 	}
@@ -135,6 +183,7 @@ func (s *ShellItem) AppendOutput(chunk string) {
 		return
 	}
 	s.output.WriteString(chunk)
+	s.out.append(chunk)
 	s.Bump()
 }
 
@@ -142,6 +191,8 @@ func (s *ShellItem) replaceOutput(output string) {
 	s.output.Reset()
 	s.output.Grow(len(output))
 	s.output.WriteString(output)
+	s.out.reset()
+	s.out.append(output)
 }
 
 func (s *ShellItem) ID() string          { return s.id }
@@ -163,7 +214,13 @@ func (s *ShellItem) Advance() bool {
 }
 
 func (s *ShellItem) Render(width int) string {
+	// Selection columns are content space, like every other item's: the
+	// highlight runs over the unprefixed content at the content width, and
+	// the bar goes on afterwards. Prefixing first would apply the chrome
+	// offset a second time and paint the selection two columns off.
+	contentWidth := messageContentWidth(width)
 	content := s.RawRender(width)
+	highlighted := s.renderHighlighted(content, contentWidth, lipgloss.Height(content))
 
 	var prefix string
 	if s.focused {
@@ -171,13 +228,7 @@ func (s *ShellItem) Render(width int) string {
 	} else {
 		prefix = s.sty.Messages.ShellBarBlurred.Render()
 	}
-	lines := strings.Split(content, "\n")
-	for i, ln := range lines {
-		lines[i] = prefix + ln
-	}
-	out := strings.Join(lines, "\n")
-
-	return s.renderHighlighted(out, width, lipgloss.Height(out))
+	return prefixLines(highlighted, prefix)
 }
 
 // HandleMouseClick implements MouseClickable so clicks select this item.
@@ -262,80 +313,29 @@ func (s *ShellItem) RawRender(width int) string {
 		return header + "\n" + s.anim.Render()
 	}
 
-	if s.output.Len() == 0 {
+	s.out.reshape(s.expandedContent, s.pending)
+	s.maxLineWidth = max(0, s.out.width-contentWidth)
+	if s.out.count == 0 {
 		return header
 	}
-
-	// Remap raw ANSI 16-color codes onto legible Charmtone colors so
-	// dark terminal defaults don't render illegibly on Harness's
-	// background.
-	// Strip trailing whitespace and bare ANSI resets before remapping.
-	// Programs like `task` emit "\x1b[0m\n" after their last line of
-	// output; trimming only "\n" misses these because the reset bytes
-	// sit between the content and the newline.
-	fullOutput := s.output.String()
-	raw := fullOutput
-	for {
-		trimmed := strings.TrimRight(raw, " \t\r\n")
-		trimmed = strings.TrimSuffix(trimmed, "\x1b[0m")
-		if trimmed == raw {
-			break
-		}
-		raw = trimmed
-	}
-	if raw == "" {
-		return header
-	}
-
-	// Count lines from the trimmed output directly so truncation
-	// logic cannot drift from the trimming loop above.
-	totalLines := strings.Count(raw, "\n") + 1
-	truncatedCount := 0
-	if !s.expandedContent && totalLines > shellMaxCollapsedLines {
-		truncatedCount = totalLines - shellMaxCollapsedLines
-		if s.pending {
-			raw = lastLines(raw, shellMaxCollapsedLines)
-		} else {
-			raw = firstLines(raw, shellMaxCollapsedLines)
-		}
-	}
-
-	raw = common.StripCursorControl(raw)
-	output := common.RemapANSI16(raw, s.sty.ANSI)
-	lines := strings.Split(output, "\n")
-
-	// Compute max line width for scroll clamping.
-	maxW := 0
-	for _, ln := range lines {
-		w := ansi.StringWidth(ln)
-		if w > maxW {
-			maxW = w
-		}
-	}
-	s.maxLineWidth = max(0, maxW-contentWidth)
 
 	var body strings.Builder
 
 	// When streaming, hidden lines are above the visible tail, so show
 	// the notice before the output.
-	if truncatedCount > 0 && s.pending {
-		body.WriteString(s.sty.Messages.ShellTruncation.Render(hiddenLinesHint(truncatedCount, true)))
+	if s.out.hidden > 0 && s.pending {
+		body.WriteString(s.sty.Messages.ShellTruncation.Render(hiddenLinesHint(s.out.hidden, true)))
 		body.WriteString("\n")
 	}
 
-	for _, ln := range lines {
-		scrolled := ansi.GraphemeWidth.Cut(ln, s.xOffset, len(ln))
-		truncated := ansi.Truncate(scrolled, contentWidth, "…")
-		if s.xOffset > 0 && strings.TrimSpace(truncated) != "" {
-			truncated = "…" + truncated
-		}
-		body.WriteString(s.sty.Messages.ShellOutput.Render(truncated))
-		body.WriteString("\n")
+	for i := s.out.lo; i < s.out.hi; i++ {
+		body.WriteString(s.outputLine(s.out.lines[i], contentWidth))
 	}
+	body.WriteString(s.outputLine(s.out.last, contentWidth))
 
 	// When finished, hidden lines are below, so show the notice after.
-	if truncatedCount > 0 && !s.pending && !s.expandedContent {
-		body.WriteString(s.sty.Messages.ShellTruncation.Render(hiddenLinesHint(truncatedCount, false)))
+	if s.out.hidden > 0 && !s.pending {
+		body.WriteString(s.sty.Messages.ShellTruncation.Render(hiddenLinesHint(s.out.hidden, false)))
 		return header + "\n" + body.String()
 	}
 
@@ -349,38 +349,132 @@ func (s *ShellItem) RawRender(width int) string {
 	return result
 }
 
-func firstLines(s string, count int) string {
-	if count <= 0 {
-		return ""
+// outputLine renders one processed line: scrolled by xOffset, truncated to
+// the content width, and styled as output, newline included.
+func (s *ShellItem) outputLine(ln string, contentWidth int) string {
+	scrolled := ansi.GraphemeWidth.Cut(ln, s.xOffset, len(ln))
+	truncated := ansi.Truncate(scrolled, contentWidth, "…")
+	if s.xOffset > 0 && strings.TrimSpace(truncated) != "" {
+		truncated = "…" + truncated
 	}
-	end := 0
-	for i := range count {
-		next := strings.IndexByte(s[end:], '\n')
-		if next < 0 {
-			return s
-		}
-		end += next
-		if i == count-1 {
-			return s[:end]
-		}
-		end++
-	}
-	return s
+	return s.sty.Messages.ShellOutput.Render(truncated) + "\n"
 }
 
-func lastLines(s string, count int) string {
-	if count <= 0 {
-		return ""
+// reset drops the output and starts an empty stream.
+func (o *shellOutput) reset() {
+	o.lines = o.lines[:0]
+	o.maxW, o.width = 0, 0
+	o.blankRun, o.lastTrimmed = 0, ""
+	o.tail.Reset()
+	o.tailLine, o.tailBlank = "", true
+	o.lo, o.hi, o.last, o.count, o.hidden = 0, 0, "", 0, 0
+}
+
+// append writes a chunk of output, processing only the lines it completes
+// and keeping the rest as the partial last line.
+func (o *shellOutput) append(chunk string) {
+	for {
+		i := strings.IndexByte(chunk, '\n')
+		if i < 0 {
+			o.tail.WriteString(chunk)
+			return
+		}
+		if o.tail.Len() == 0 {
+			o.finish(chunk[:i])
+		} else {
+			o.finish(o.tail.String() + chunk[:i])
+			o.tail.Reset()
+		}
+		chunk = chunk[i+1:]
 	}
-	start := len(s)
-	for range count {
-		previous := strings.LastIndexByte(s[:start], '\n')
-		if previous < 0 {
+}
+
+// finish processes one completed line and folds it into the running totals.
+func (o *shellOutput) finish(raw string) {
+	o.lines = append(o.lines, o.process(raw))
+	if trimmed := trimShellTail(raw); trimmed != "" {
+		o.blankRun = 0
+		o.lastTrimmed = o.process(trimmed)
+		o.maxW = max(o.maxW, ansi.StringWidth(o.lastTrimmed))
+	} else {
+		o.blankRun++
+	}
+}
+
+// process turns one raw line into the cells the transcript paints: cursor
+// control goes first, then ANSI 16-color codes are remapped onto legible
+// Charmtone colors so dark terminal defaults don't render illegibly on
+// Harness's background. Lines are processed one at a time, so an escape
+// sequence broken across a newline is not carried over to the next line;
+// no terminal would honour such a sequence either.
+func (o *shellOutput) process(raw string) string {
+	return common.RemapANSI16(common.StripCursorControl(raw), o.palette)
+}
+
+// reshape recomputes the window the item draws. It is the one place the
+// fold and the streaming tail turn into a line range, and it runs per
+// render over constant state: the widest line and the stream's last line
+// travel with the output, so nothing here rescans it.
+func (o *shellOutput) reshape(expanded, streaming bool) {
+	o.tailLine, o.tailBlank = "", true
+	o.width = o.maxW
+	if o.tail.Len() > 0 {
+		if trimmed := trimShellTail(o.tail.String()); trimmed != "" {
+			o.tailLine, o.tailBlank = o.process(trimmed), false
+			o.width = max(o.width, ansi.StringWidth(o.tailLine))
+		}
+	}
+
+	o.count = len(o.lines)
+	last := o.lastTrimmed
+	if !o.tailBlank {
+		// A line still being written sits behind the finished ones, so
+		// trailing blank lines are interior lines and stay.
+		o.count++
+		last = o.tailLine
+	} else {
+		o.count -= o.blankRun
+	}
+	if o.count == 0 {
+		o.lo, o.hi, o.last, o.hidden = 0, 0, "", 0
+		return
+	}
+
+	// While streaming the fold hides what scrolled past above; once the
+	// command settles it hides the rest below.
+	start, end := 0, o.count-1
+	o.hidden = 0
+	if !expanded && o.count > shellMaxCollapsedLines {
+		o.hidden = o.count - shellMaxCollapsedLines
+		if streaming {
+			start = o.count - shellMaxCollapsedLines
+		} else {
+			end = shellMaxCollapsedLines - 1
+		}
+	}
+	o.lo, o.hi = start, end
+	if end == o.count-1 {
+		o.last = last
+	} else {
+		// The window stops short of the end, so its final line keeps the
+		// padding the stream's own last line would have had trimmed.
+		o.last = o.lines[end]
+	}
+}
+
+// trimShellTail removes the trailing whitespace and bare ANSI resets a
+// program leaves after its last line of output. Programs like `task` emit
+// "\x1b[0m\n" after the content, so trimming only "\n" would miss them:
+// the reset bytes sit between the content and the newline.
+func trimShellTail(s string) string {
+	for {
+		trimmed := strings.TrimRight(s, " \t\r\n")
+		trimmed = strings.TrimSuffix(trimmed, "\x1b[0m")
+		if trimmed == s {
 			return s
 		}
-		start = previous
+		s = trimmed
 	}
-	return s[start+1:]
 }
 
 // copyText is the clipboard form of a bang command: one shell
