@@ -12,7 +12,6 @@ import (
 	"github.com/aymanbagabas/go-udiff"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/stubbedev/harness/internal/ui/xchroma"
-	"github.com/zeebo/xxh3"
 )
 
 const (
@@ -20,9 +19,13 @@ const (
 	lineNumPadding     = 1
 )
 
+// file is one side of a diff. raw is what the caller supplied and stays
+// untouched; text is the canonicalised form the renderer works from, so
+// re-normalising never compounds.
 type file struct {
-	path    string
-	content string
+	path string
+	raw  string
+	text string
 }
 
 type layout int
@@ -66,21 +69,34 @@ type DiffView struct {
 	// Cache lexer to avoid expensive file pattern matching on every line
 	cachedLexer chroma.Lexer
 
-	// Cache highlighted lines to avoid re-highlighting the same content
-	// Key: hash of (content + background color), Value: highlighted string
-	syntaxCache map[string]string
+	// Cache highlighted lines to avoid re-highlighting the same content.
+	// Keyed by the line's text and the background it is painted on.
+	syntaxCache map[syntaxKey]string
+	formatters  map[uint32]chroma.Formatter
+
+	// normalised records that both file contents have been canonicalised
+	// for the current tab width, so a re-render does not copy them again.
+	normalised         bool
+	normalisedTabWidth int
 }
 
-// New creates a new DiffView with default settings.
+// New creates a new DiffView with the default dark style.
 func New() *DiffView {
+	return NewStyled(DefaultDarkStyle())
+}
+
+// NewStyled creates a new DiffView with the given style, without building
+// the default one first.
+func NewStyled(style Style) *DiffView {
 	dv := &DiffView{
 		layout:       layoutUnified,
 		contextLines: udiff.DefaultContextLines,
 		lineNumbers:  true,
 		tabWidth:     8,
-		syntaxCache:  make(map[string]string),
+		syntaxCache:  make(map[syntaxKey]string),
+		formatters:   make(map[uint32]chroma.Formatter),
 	}
-	dv.style = DefaultDarkStyle()
+	dv.style = style
 	return dv
 }
 
@@ -98,7 +114,7 @@ func (dv *DiffView) Split() *DiffView {
 
 // Before sets the "before" file for the DiffView.
 func (dv *DiffView) Before(path, content string) *DiffView {
-	dv.before = file{path: path, content: content}
+	dv.before = file{path: path, raw: content}
 	// Clear caches when content changes
 	dv.clearCaches()
 	return dv
@@ -106,7 +122,7 @@ func (dv *DiffView) Before(path, content string) *DiffView {
 
 // After sets the "after" file for the DiffView.
 func (dv *DiffView) After(path, content string) *DiffView {
-	dv.after = file{path: path, content: content}
+	dv.after = file{path: path, raw: content}
 	// Clear caches when content changes
 	dv.clearCaches()
 	return dv
@@ -123,6 +139,7 @@ func (dv *DiffView) clearCaches() {
 	dv.cachedLexer = nil
 	dv.clearSyntaxCache()
 	dv.isComputed = false
+	dv.normalised = false
 }
 
 // ContextLines sets the number of context lines for the DiffView.
@@ -176,7 +193,10 @@ func (dv *DiffView) InfiniteYScroll(infiniteYScroll bool) *DiffView {
 // TabWidth sets the tab width. Only relevant for code that contains tabs, like
 // Go code.
 func (dv *DiffView) TabWidth(tabWidth int) *DiffView {
-	dv.tabWidth = tabWidth
+	if dv.tabWidth != tabWidth {
+		dv.tabWidth = tabWidth
+		dv.clearCaches()
+	}
 	return dv
 }
 
@@ -191,18 +211,13 @@ func (dv *DiffView) ChromaStyle(style *chroma.Style) *DiffView {
 
 // clearSyntaxCache clears the syntax highlighting cache.
 func (dv *DiffView) clearSyntaxCache() {
-	if dv.syntaxCache != nil {
-		// Clear the map but keep it allocated
-		for k := range dv.syntaxCache {
-			delete(dv.syntaxCache, k)
-		}
-	}
+	clear(dv.syntaxCache)
+	clear(dv.formatters)
 }
 
 // String returns the string representation of the DiffView.
 func (dv *DiffView) String() string {
-	dv.normalizeLineEndings()
-	dv.replaceTabs()
+	dv.normalise()
 	if err := dv.computeDiff(); err != nil {
 		return err.Error()
 	}
@@ -236,18 +251,30 @@ func (dv *DiffView) String() string {
 	}
 }
 
-// normalizeLineEndings ensures the file contents use Unix-style line endings.
-func (dv *DiffView) normalizeLineEndings() {
-	dv.before.content = strings.ReplaceAll(dv.before.content, "\r\n", "\n")
-	dv.after.content = strings.ReplaceAll(dv.after.content, "\r\n", "\n")
+// normalise canonicalises both file contents once per content or tab
+// width change. A re-render of an unchanged diff must not copy two full
+// files again.
+func (dv *DiffView) normalise() {
+	if dv.normalised && dv.normalisedTabWidth == dv.tabWidth {
+		return
+	}
+	tabs := strings.Repeat(" ", dv.tabWidth)
+	dv.before.text = normaliseContent(dv.before.raw, tabs)
+	dv.after.text = normaliseContent(dv.after.raw, tabs)
+	dv.normalised = true
+	dv.normalisedTabWidth = dv.tabWidth
 }
 
-// replaceTabs replaces tabs in the before and after file contents with spaces
-// according to the specified tab width.
-func (dv *DiffView) replaceTabs() {
-	spaces := strings.Repeat(" ", dv.tabWidth)
-	dv.before.content = strings.ReplaceAll(dv.before.content, "\t", spaces)
-	dv.after.content = strings.ReplaceAll(dv.after.content, "\t", spaces)
+// normaliseContent applies the canonical line endings and tab expansion,
+// returning the input untouched when it needs neither.
+func normaliseContent(content, tabs string) string {
+	if strings.Contains(content, "\r\n") {
+		content = strings.ReplaceAll(content, "\r\n", "\n")
+	}
+	if strings.Contains(content, "\t") {
+		content = strings.ReplaceAll(content, "\t", tabs)
+	}
+	return content
 }
 
 // computeDiff computes the differences between the "before" and "after" files.
@@ -257,13 +284,13 @@ func (dv *DiffView) computeDiff() error {
 	}
 	dv.isComputed = true
 	dv.edits = udiff.Lines(
-		dv.before.content,
-		dv.after.content,
+		dv.before.text,
+		dv.after.text,
 	)
 	dv.unified, dv.err = udiff.ToUnifiedDiff(
 		dv.before.path,
 		dv.after.path,
-		dv.before.content,
+		dv.before.text,
 		dv.edits,
 		dv.contextLines,
 	)
@@ -752,8 +779,7 @@ func (dv *DiffView) hightlightCode(source string, bgColor color.Color) string {
 		return source
 	}
 
-	// Create cache key from content and background color
-	cacheKey := dv.createSyntaxCacheKey(source, bgColor)
+	cacheKey := syntaxCacheKey(source, bgColor)
 
 	// Check if we already have this highlighted
 	if cached, exists := dv.syntaxCache[cacheKey]; exists {
@@ -781,18 +807,20 @@ func (dv *DiffView) hightlightCode(source string, bgColor color.Color) string {
 	return result
 }
 
-// createSyntaxCacheKey creates a cache key from source content and background color.
-// We use a simple hash to keep memory usage reasonable.
-func (dv *DiffView) createSyntaxCacheKey(source string, bgColor color.Color) string {
-	// Convert color to string representation
-	r, g, b, a := bgColor.RGBA()
-	colorStr := fmt.Sprintf("%d,%d,%d,%d", r, g, b, a)
+// syntaxKey identifies a highlighted line: its text plus the packed RGBA
+// of the background it was painted on, per-instance and swept with the
+// syntax cache.
+type syntaxKey struct {
+	source string
+	bg     uint32
+}
 
-	// Create a hash of the content + color to use as cache key
-	h := xxh3.New()
-	h.Write([]byte(source))
-	h.Write([]byte(colorStr))
-	return fmt.Sprintf("%x", h.Sum(nil))
+func syntaxCacheKey(source string, bgColor color.Color) syntaxKey {
+	r, g, b, a := bgColor.RGBA()
+	return syntaxKey{
+		source: source,
+		bg:     r<<24 | g<<16 | b<<8 | a,
+	}
 }
 
 func (dv *DiffView) getChromaLexer() chroma.Lexer {
@@ -806,7 +834,7 @@ func (dv *DiffView) getChromaLexer() chroma.Lexer {
 		dv.cachedLexer = l
 		return dv.cachedLexer
 	}
-	l := lexers.Analyse(dv.before.content)
+	l := lexers.Analyse(dv.before.text)
 	if l == nil {
 		l = lexers.Fallback
 	}
@@ -815,7 +843,13 @@ func (dv *DiffView) getChromaLexer() chroma.Lexer {
 }
 
 func (dv *DiffView) getChromaFormatter(bgColor color.Color) chroma.Formatter {
-	return xchroma.Formatter(bgColor, processChromaValue)
+	key := syntaxCacheKey("", bgColor).bg
+	if f, ok := dv.formatters[key]; ok {
+		return f
+	}
+	f := xchroma.Formatter(bgColor, processChromaValue)
+	dv.formatters[key] = f
+	return f
 }
 
 func processChromaValue(value string) string {
