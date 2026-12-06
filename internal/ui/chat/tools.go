@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"net/url"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -147,6 +149,54 @@ func (o *ToolRenderOpts) IsPending() bool {
 // IsCanceled returns true if the tool status is canceled.
 func (o *ToolRenderOpts) IsCanceled() bool {
 	return o.Status == ToolStatusCanceled
+}
+
+// ToolOutcome is what a settled call produced, as quantities rather than
+// prose. A renderer fills the fields it knows and the header renders them
+// in one fixed order, so every tool reports its result the same way.
+type ToolOutcome struct {
+	// ExitCode is a shell call's exit status; only a non-zero one is
+	// shown, because it is the only one worth reporting.
+	ExitCode *int
+	// HTTPStatus is a fetch's response status.
+	HTTPStatus int
+	// Bytes and Lines describe a response body, a file or a match set.
+	Bytes int64
+	Lines int
+	// Results counts matches, references or diagnostics.
+	Results int
+	// Files counts files touched.
+	Files int
+	// Duration is how long the call took; zero when unknown.
+	Duration time.Duration
+}
+
+// params renders the outcome as the header's parenthesised suffix.
+func (o ToolOutcome) params() []string {
+	var params []string
+	add := func(v string) { params = append(params, "", v) }
+	if o.ExitCode != nil && *o.ExitCode != 0 {
+		add(fmt.Sprintf("exit %d", *o.ExitCode))
+	}
+	if o.HTTPStatus > 0 {
+		add(strconv.Itoa(o.HTTPStatus))
+	}
+	if o.Bytes > 0 {
+		add(common.FormatBytes(o.Bytes))
+	}
+	if o.Lines > 0 {
+		add(common.Plural(o.Lines, "line"))
+	}
+	if o.Results > 0 {
+		add(common.Plural(o.Results, "result"))
+	}
+	if o.Files > 0 {
+		add(common.Plural(o.Files, "file"))
+	}
+	if badge := ToolDurationBadge(o.Duration); badge != "" {
+		add(badge)
+	}
+	return params
 }
 
 // HasResult returns true if the result is not nil.
@@ -841,7 +891,7 @@ func toolEarlyStateContent(sty *styles.Styles, opts *ToolRenderOpts, width int) 
 	var msg string
 	switch opts.Status {
 	case ToolStatusError:
-		msg = toolErrorContent(sty, opts.Result, width)
+		msg = toolErrorStateContent(sty, opts.Result, width, opts.ExpandedContent)
 	case ToolStatusCanceled:
 		msg = sty.Tool.StateCancelled.Render("Canceled.")
 	case ToolStatusRunning:
@@ -856,6 +906,30 @@ func toolEarlyStateContent(sty *styles.Styles, opts *ToolRenderOpts, width int) 
 		return "", false
 	}
 	return msg, true
+}
+
+// toolErrorStateContent renders a failed call: one line while the call is
+// folded, and the message's own lines once it is expanded. A compiler or
+// test failure is the most actionable text the transcript ever carries,
+// so folding must not be the only way to read it.
+func toolErrorStateContent(sty *styles.Styles, result *message.ToolResult, width int, expanded bool) string {
+	if !expanded || result == nil || result.Canceled {
+		return toolErrorContent(sty, result, width)
+	}
+	return joinToolParts(sty.Tool.ErrorTag.Render("ERROR"), toolErrorBody(sty, result.Content, width))
+}
+
+// toolErrorBody renders an error message with its line structure intact.
+func toolErrorBody(sty *styles.Styles, content string, width int) string {
+	content = stringext.NormalizeSpace(content)
+	content = common.StripCursorControl(content)
+	content = common.RemapANSI16(content, sty.ANSI)
+	var out []string
+	for ln := range strings.SplitSeq(content, "\n") {
+		ln = ansi.Truncate(ln, max(width, 1), "…")
+		out = append(out, sty.Tool.ErrorMessage.Render(ln))
+	}
+	return strings.Join(out, "\n")
 }
 
 // toolErrorContent formats an error message with an ERROR or WARN tag.
@@ -989,6 +1063,13 @@ func toolHeader(sty *styles.Styles, name string, width int, opts *ToolRenderOpts
 	return prefix + toolParamList(sty, params, remainingWidth)
 }
 
+// toolHeaderWith builds a header that also reports the call's outcome.
+// Renderers pass the numbers they know; the badge wording, order and
+// formatting live in [ToolOutcome] so no renderer invents its own.
+func toolHeaderWith(sty *styles.Styles, name string, width int, opts *ToolRenderOpts, outcome ToolOutcome, params ...string) string {
+	return toolHeader(sty, name, width, opts, append(slices.Clone(params), outcome.params()...)...)
+}
+
 // toolOutputPlainContent renders plain text with optional expansion support.
 func toolOutputPlainContent(sty *styles.Styles, content string, width int, expanded bool) string {
 	content = stringext.NormalizeSpace(content)
@@ -1018,7 +1099,7 @@ func toolOutputPlainContent(sty *styles.Styles, content string, width int, expan
 	if !expanded && wasTruncated {
 		out = append(out, sty.Tool.ContentTruncation.
 			Width(width).
-			Render(truncationHint(len(lines)-responseContextHeight)))
+			Render(hiddenLinesHint(len(lines)-responseContextHeight, false)))
 	}
 
 	return strings.Join(out, "\n")
@@ -1070,7 +1151,7 @@ func toolOutputCodeContent(sty *styles.Styles, path, content string, offset, wid
 		out = append(
 			out, sty.Tool.ContentCodeTruncation.
 				Width(width).
-				Render(truncationHint(len(lines)-maxLines)),
+				Render(hiddenLinesHint(len(lines)-maxLines, false)),
 		)
 	}
 
@@ -1253,6 +1334,14 @@ func hookDetail(sty *styles.Styles, hi hooks.HookInfo) string {
 			return sty.Tool.HookDenied.Render(denialMessage) + " " + sty.Tool.HookDeniedReason.Render(hi.Reason)
 		}
 		return sty.Tool.HookDenied.Render(denialMessage)
+	case "invalid":
+		// The hook ran but said something unusable, so it is not
+		// guarding anything: say so instead of reporting OK.
+		failed := sty.Tool.WarnTag.Render("WARN")
+		if hi.Reason != "" {
+			return failed + " " + sty.Tool.WarnMessage.Render(hi.Reason)
+		}
+		return failed
 	case "allow":
 		result := sty.Tool.HookOK.Render(okMessage)
 		if hi.InputRewrite {
@@ -1319,7 +1408,7 @@ func toolOutputDiffContent(sty *styles.Styles, file, oldContent, newContent stri
 	if len(lines) > maxLines && !expanded {
 		truncMsg := sty.Tool.DiffTruncation.
 			Width(width).
-			Render(truncationHint(len(lines) - maxLines))
+			Render(hiddenLinesHint(len(lines) - maxLines, false))
 		formatted = strings.Join(lines[:maxLines], "\n") + "\n" + truncMsg
 	}
 
@@ -1361,7 +1450,7 @@ func toolOutputEditDiffContent(sty *styles.Styles, file string, meta tools.EditR
 	if len(lines) > maxLines && !expanded {
 		truncMsg := sty.Tool.DiffTruncation.
 			Width(width).
-			Render(truncationHint(len(lines) - maxLines))
+			Render(hiddenLinesHint(len(lines) - maxLines, false))
 		formatted = truncMsg + "\n" + strings.Join(lines[:maxLines], "\n")
 	}
 
@@ -1407,7 +1496,7 @@ func toolOutputMarkdownContent(sty *styles.Styles, content string, width int, ex
 		out = append(
 			out, sty.Tool.ContentTruncation.
 				Width(width).
-				Render(truncationHint(len(lines)-maxLines)),
+				Render(hiddenLinesHint(len(lines)-maxLines, false)),
 		)
 	}
 

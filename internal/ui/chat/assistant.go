@@ -19,19 +19,14 @@ import (
 	"github.com/stubbedev/harness/internal/ui/styles"
 )
 
-// truncationHint is the text shown when an assistant message is
-// truncated in the collapsed state.
-func truncationHint(hidden int) string {
+// hiddenLinesHint names the lines a fold hides, in the one wording the
+// transcript uses. above says the hidden lines are earlier in the block
+// (a tail window) rather than its tail.
+func hiddenLinesHint(hidden int, above bool) string {
+	if above {
+		return fmt.Sprintf("… %d earlier lines hidden [click or %s for full view]", hidden, expandKey())
+	}
 	return fmt.Sprintf("… (%d lines hidden) [click or %s to expand]", hidden, expandKey())
-}
-
-// tailWindowHint is shown above a tail-windowed thinking
-// block to advertise that earlier lines exist and that the user can
-// promote the view to a full expansion. The promotion is wired through
-// the existing ToggleExpanded path (click / space) — F5 deliberately
-// does not add a new keybinding.
-func tailWindowHint(hidden int) string {
-	return fmt.Sprintf("… %d earlier lines hidden [click or %s for full view]", hidden, expandKey())
 }
 
 func expandKey() string {
@@ -648,9 +643,12 @@ func (a *AssistantMessageItem) renderThinking(thinking string, width int) string
 	var body string
 	switch a.thinkingViewMode {
 	case thinkingCollapsed:
-		body = a.thinkingWindow(rendered, maxCollapsedThinkingHeight, truncationHint)
+		body = a.thinkingWindow(rendered, maxCollapsedThinkingHeight, false)
 	case thinkingTailWindow:
-		body = a.thinkingWindow(rendered, maxExpandedThinkingTailLines, tailWindowHint)
+		// The tail window keeps the most recent lines and hides the
+		// earlier ones, so the hint names them as earlier and offers
+		// the full view the ToggleExpanded path already grants.
+		body = a.thinkingWindow(rendered, maxExpandedThinkingTailLines, true)
 	default:
 		body = rendered.String()
 	}
@@ -676,12 +674,12 @@ func (a *AssistantMessageItem) renderThinking(thinking string, width int) string
 	return result
 }
 
-func (a *AssistantMessageItem) thinkingWindow(rendered streamedRender, limit int, hintText func(hidden int) string) string {
+func (a *AssistantMessageItem) thinkingWindow(rendered streamedRender, limit int, above bool) string {
 	if rendered.lines <= limit {
 		return rendered.String()
 	}
 	tail, hidden := rendered.tail(limit)
-	return a.sty.Messages.ThinkingTruncationHint.Render(hintText(hidden)) + "\n\n" + tail
+	return a.sty.Messages.ThinkingTruncationHint.Render(hiddenLinesHint(hidden, above)) + "\n\n" + tail
 }
 
 // renderMarkdown renders content as markdown. F8 routes the call

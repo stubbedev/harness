@@ -57,15 +57,12 @@ func (b *ShellToolRenderContext) RenderTool(sty *styles.Styles, width int, opts 
 		cmd = "(poll session)"
 	}
 	cmd = shellCommandDisplay(sty, cmd)
-	toolParams := []string{cmd}
-	// Show how long the command ran (or has been running) beside the
-	// command: bash calls can take minutes and the bare header gives no
-	// sense of it.
-	if badge := ToolDurationBadge(opts.Elapsed); badge != "" {
-		toolParams = append(toolParams, "", badge)
-	}
-
-	header := toolHeader(sty, opts.Name, width, opts, toolParams...)
+	// The header reports the call's outcome: a non-zero exit and how long
+	// it ran. Both come from the same badge formatter as every other tool.
+	header := toolHeaderWith(sty, opts.Name, width, opts, ToolOutcome{
+		ExitCode: meta.ExitCode,
+		Duration: opts.Elapsed,
+	}, cmd)
 	if opts.Compact {
 		return header
 	}
@@ -78,16 +75,31 @@ func (b *ShellToolRenderContext) RenderTool(sty *styles.Styles, width int, opts 
 		return header
 	}
 
-	output := meta.Output
-	if output == "" && opts.Result.Content != tools.ShellNoOutput {
-		output = opts.Result.Content
-	}
+	output := shellDisplayOutput(opts.Result.Content, meta.Output)
 	if output == "" {
 		return header
 	}
 
 	body := toolOutputTerminalContent(sty, output, width, opts.ExpandedContent)
 	return joinToolParts(header, body)
+}
+
+// shellDisplayOutput returns what a shell call shows: the agent's notes
+// about the call (a dead shell, the out-of-memory note, a non-zero exit)
+// followed by the command's own output. The agent builds both into the
+// result content, so the notes are recovered from the part that precedes
+// the output, and the trailing working-directory tag is left out: the
+// header already says where the call ran.
+func shellDisplayOutput(content, output string) string {
+	body, _, _ := strings.Cut(content, "\n\n<cwd>")
+	if output == "" || output == tools.ShellNoOutput {
+		return body
+	}
+	notes, ok := strings.CutSuffix(body, output)
+	if !ok {
+		return output
+	}
+	return notes + output
 }
 
 // backgroundShellView renders a call that started a background job

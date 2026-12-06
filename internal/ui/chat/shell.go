@@ -317,11 +317,9 @@ func (s *ShellItem) RawRender(width int) string {
 	var body strings.Builder
 
 	// When streaming, hidden lines are above the visible tail, so show
-	// the "more lines" notice before the output.
+	// the notice before the output.
 	if truncatedCount > 0 && s.pending {
-		body.WriteString(s.sty.Messages.ShellTruncation.Render(
-			fmt.Sprintf("… %d earlier lines", truncatedCount),
-		))
+		body.WriteString(s.sty.Messages.ShellTruncation.Render(hiddenLinesHint(truncatedCount, true)))
 		body.WriteString("\n")
 	}
 
@@ -337,9 +335,7 @@ func (s *ShellItem) RawRender(width int) string {
 
 	// When finished, hidden lines are below, so show the notice after.
 	if truncatedCount > 0 && !s.pending && !s.expandedContent {
-		body.WriteString(s.sty.Messages.ShellTruncation.Render(
-			fmt.Sprintf("… %d more lines", truncatedCount),
-		))
+		body.WriteString(s.sty.Messages.ShellTruncation.Render(hiddenLinesHint(truncatedCount, false)))
 		return header + "\n" + body.String()
 	}
 

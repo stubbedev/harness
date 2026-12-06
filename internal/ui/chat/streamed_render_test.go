@@ -132,12 +132,12 @@ func TestPrefixLinesAllocatesOnce(t *testing.T) {
 func legacyThinkingBody(a *AssistantMessageItem, rendered string, total int) string {
 	rendered = strings.TrimSpace(rendered)
 	var limit int
-	hint := truncationHint
+	above := false
 	switch a.thinkingViewMode {
 	case thinkingCollapsed:
 		limit = maxCollapsedThinkingHeight
 	case thinkingTailWindow:
-		limit, hint = maxExpandedThinkingTailLines, tailWindowHint
+		limit, above = maxExpandedThinkingTailLines, true
 	default:
 		return rendered
 	}
@@ -145,7 +145,7 @@ func legacyThinkingBody(a *AssistantMessageItem, rendered string, total int) str
 		return rendered
 	}
 	tail, hidden := tailLines(rendered, limit, total)
-	return a.sty.Messages.ThinkingTruncationHint.Render(hint(hidden)) + "\n\n" + tail
+	return a.sty.Messages.ThinkingTruncationHint.Render(hiddenLinesHint(hidden, above)) + "\n\n" + tail
 }
 
 func TestRenderThinkingWindowMatchesFullDocumentSlice(t *testing.T) {
