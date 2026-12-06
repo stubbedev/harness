@@ -91,3 +91,10 @@ func (m InfoMsg) IsEmpty() bool {
 	var zero InfoMsg
 	return m == zero
 }
+
+// IsError reports whether the message reports a failure. Errors are the
+// one severity that must not expire: the status bar keeps them until they
+// are dismissed or the next turn succeeds.
+func (m InfoMsg) IsError() bool {
+	return m.Type == InfoTypeError
+}

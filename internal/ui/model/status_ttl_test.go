@@ -11,13 +11,15 @@ import (
 // TestStatusClearOnlyExpiresItsOwnMessage pins that a clear tick belongs
 // to the message it was armed for. Each message used to schedule a
 // generation-less clear, so a toast posted a second after an error cut
-// that error's time on screen short.
+// that error's time on screen short. Both messages are toast-lane ones:
+// an error no longer has a lifetime to cut short (see
+// TestErrorLaneIgnoresTTL).
 func TestStatusClearOnlyExpiresItsOwnMessage(t *testing.T) {
 	t.Parallel()
 	u := newFrameTestUI(t)
 
 	clearFirst := u.status.ShowInfoMsg(util.InfoMsg{Type: util.InfoTypeInfo, Msg: "first", TTL: time.Millisecond})
-	clearSecond := u.status.ShowInfoMsg(util.InfoMsg{Type: util.InfoTypeError, Msg: "second", TTL: time.Millisecond})
+	clearSecond := u.status.ShowInfoMsg(util.InfoMsg{Type: util.InfoTypeWarn, Msg: "second", TTL: time.Millisecond})
 	require.NotNil(t, clearFirst)
 	require.NotNil(t, clearSecond)
 

@@ -14,7 +14,9 @@
 //   - Users can explicitly set options.notifications in the config (auto/native/osc/bell/disabled)
 //   - Auto mode: SSH sessions use OSC backend (auto-detects OSC 99 vs 777)
 //   - Auto mode: Local sessions use native OS notifications
-//   - If focus events are not supported in local sessions, notifications are disabled (NoopBackend)
+//   - Auto mode: where focus events are unsupported, notifications are disabled
+//     (NoopBackend) and whatever cannot be delivered falls back to the status
+//     bar (see Router)
 package notification
 
 import tea "charm.land/bubbletea/v2"
@@ -23,7 +25,37 @@ import tea "charm.land/bubbletea/v2"
 type Notification struct {
 	Title   string
 	Message string
+	// Urgency is how loudly the notification demands attention. An
+	// error is critical so the OS - where the backend can carry it -
+	// ranks it above routine chatter.
+	Urgency Urgency
 }
+
+// Text is the notification's title and message as one line, for the
+// surfaces that show it as a single status message.
+func (n Notification) Text() string {
+	if n.Title == "" {
+		return n.Message
+	}
+	if n.Message == "" {
+		return n.Title
+	}
+	return n.Title + ": " + n.Message
+}
+
+// Urgency is the priority a notification carries. Backends that can
+// express it do (OSC 99's u= field); the rest fall back to whatever
+// signal they have.
+type Urgency uint8
+
+const (
+	// UrgencyNormal is a routine notification: a turn finished, a form
+	// is waiting.
+	UrgencyNormal Urgency = iota
+	// UrgencyCritical is a failure the user has to know about even if
+	// they are away from the terminal.
+	UrgencyCritical
+)
 
 // Backend defines the interface for sending desktop notifications.
 // Implementations return a tea.Cmd that performs the notification, allowing

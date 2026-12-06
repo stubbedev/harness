@@ -104,7 +104,7 @@ func (b *OSCBackend) Send(n Notification) tea.Cmd {
 }
 
 func (b *OSCBackend) sendOSC99(n Notification) tea.Cmd {
-	slog.Debug("Sending OSC 99 notification", "title", n.Title, "message", n.Message)
+	slog.Debug("Sending OSC 99 notification", "title", n.Title, "message", n.Message, "urgency", n.Urgency)
 
 	var sb strings.Builder
 	b.notifySeq++
@@ -112,24 +112,38 @@ func (b *OSCBackend) sendOSC99(n Notification) tea.Cmd {
 
 	appName := "Harness"
 	notificationType := "harness-notification"
+	urgency := osc99Urgency(n.Urgency)
 
-	sb.WriteString(ansi.DesktopNotification(n.Title, "i="+id, "d=0", "p=title", "a="+appName, "t="+notificationType))
+	sb.WriteString(ansi.DesktopNotification(n.Title, "i="+id, "d=0", "p=title", "a="+appName, "t="+notificationType, urgency))
 	if n.Message != "" {
-		sb.WriteString(ansi.DesktopNotification(n.Message, "i="+id, "d=0", "p=body", "a="+appName, "t="+notificationType))
+		sb.WriteString(ansi.DesktopNotification(n.Message, "i="+id, "d=0", "p=body", "a="+appName, "t="+notificationType, urgency))
 	}
 
 	if len(b.icon) > 0 {
 		encoded := base64.StdEncoding.EncodeToString(b.icon)
-		sb.WriteString(ansi.DesktopNotification(encoded, "i="+id, "d=0", "p=icon", "e=1", "a="+appName, "t="+notificationType))
+		sb.WriteString(ansi.DesktopNotification(encoded, "i="+id, "d=0", "p=icon", "e=1", "a="+appName, "t="+notificationType, urgency))
 	}
 
-	sb.WriteString(ansi.DesktopNotification("", "i="+id, "d=1", "a="+appName, "t="+notificationType))
+	sb.WriteString(ansi.DesktopNotification("", "i="+id, "d=1", "a="+appName, "t="+notificationType, urgency))
 
 	return tea.Raw(sb.String())
+}
+
+// osc99Urgency maps an urgency to OSC 99's u= field: 0 low, 1 normal,
+// 2 critical (the protocol's own default is normal).
+func osc99Urgency(u Urgency) string {
+	if u >= UrgencyCritical {
+		return "u=2"
+	}
+	return "u=1"
 }
 
 func (b *OSCBackend) sendOSC777(n Notification) tea.Cmd {
 	slog.Debug("Sending OSC 777 notification", "title", n.Title, "message", n.Message)
 
+	// OSC 777 has no urgency field. It is the only protocol here that
+	// shows text without a capability handshake, so a critical
+	// notification still reaches the user through its message; the
+	// terminal cannot rank it any louder than that.
 	return tea.Raw(ansi.URxvtExt("notify", n.Title, n.Message))
 }

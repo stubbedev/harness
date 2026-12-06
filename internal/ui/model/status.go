@@ -20,15 +20,48 @@ import (
 // DefaultStatusTTL is the default time-to-live for status messages.
 const DefaultStatusTTL = 5 * time.Second
 
+// errorLaneMaxRows caps the sticky lane. An error is shown in full up to
+// this many rows - the old one-line truncation is what made a failure
+// unreadable - and its tail is elided past that, so a stack trace cannot
+// take the transcript's rows on a short terminal.
+const errorLaneMaxRows = 6
+
+// statusLane is the band of the status bar a message occupies.
+type statusLane int
+
+const (
+	// laneToast is the transient band: it borrows the hint row, so a
+	// passing note never costs the transcript a row.
+	laneToast statusLane = iota
+	// laneError is the sticky band above the hint row. It has no TTL
+	// and is drawn in full, so the last failure stays readable until
+	// it is dismissed or the next turn succeeds.
+	laneError
+)
+
+// laneFor is the single rule that decides where a message goes: severity
+// picks the lane. Every setter and the draw path read it, so "which lane"
+// is answered once instead of by a chain of type tests.
+func laneFor(msg util.InfoMsg) statusLane {
+	if msg.IsError() {
+		return laneError
+	}
+	return laneToast
+}
+
 // Status is the status bar and help model.
 type Status struct {
 	com    *common.Common
 	help   help.Model
 	helpKm help.KeyMap
-	msg    util.InfoMsg
-	// gen is the generation of the message showing: it advances with
-	// every SetInfoMsg, so a clear armed for an earlier message can be
-	// recognised as stale (see ExpireInfoMsg).
+	// msg is the transient lane's message and err the sticky error
+	// lane's; the lane is decided when the message is set, so drawing
+	// only places them.
+	msg util.InfoMsg
+	err util.InfoMsg
+	// gen is the generation of the toast showing: it advances with
+	// every SetInfoMsg for that lane, so a clear armed for an earlier
+	// message can be recognised as stale (see ExpireInfoMsg).
 	gen uint64
 
 	// helpLine memoizes the keymap's rendered help line. Draw runs on
@@ -38,6 +71,12 @@ type Status struct {
 	helpLine string
 	helpKey  statusHelpKey
 	helpSet  bool
+
+	// toastLine and errorLine memoize each lane's rendered rows on the
+	// message, the width and the lane's styles, so a steady frame does
+	// no string work at all (see infoLineKey).
+	toastLine infoLine
+	errorLine infoLine
 }
 
 // statusHelpKey identifies the rendered help line. Width is the draw
@@ -54,6 +93,31 @@ type statusHelpKey struct {
 	styles    uint64
 }
 
+// infoLine is one lane's rendered rows.
+type infoLine struct {
+	key infoLineKey
+	// text is the rendered block: rows lines, the first carrying the
+	// indicator and every row padded to the lane's width.
+	text string
+	rows int
+	set  bool
+	// renders counts rebuilds. A steady frame must not move it, which
+	// is what keeps "the message is formatted once" testable.
+	renders uint64
+}
+
+// infoLineKey is everything a lane's row depends on: the message, the
+// width it is wrapped and padded to, the severity (which picks the
+// colour inside the lane) and a fingerprint of the styles, so a theme
+// switch is not served the old colours.
+type infoLineKey struct {
+	lane  statusLane
+	typ   util.InfoType
+	msg   string
+	width int
+	style uint64
+}
+
 // NewStatus creates a new status bar and help model.
 func NewStatus(com *common.Common, km help.KeyMap) *Status {
 	s := new(Status)
@@ -64,9 +128,14 @@ func NewStatus(com *common.Common, km help.KeyMap) *Status {
 	return s
 }
 
-// SetInfoMsg sets the status info message, stamped with the next
-// generation so a clear armed for an earlier message cannot wipe it.
+// SetInfoMsg sets the status info message in the lane its severity picks,
+// stamped with the next generation so a clear armed for an earlier
+// message cannot wipe it.
 func (s *Status) SetInfoMsg(msg util.InfoMsg) {
+	if laneFor(msg) == laneError {
+		s.SetError(msg)
+		return
+	}
 	s.gen++
 	s.msg = msg
 }
@@ -75,7 +144,14 @@ func (s *Status) SetInfoMsg(msg util.InfoMsg) {
 // clears it after its TTL (DefaultStatusTTL when it carries none). The
 // clear is stamped with the message's own generation: a message posted
 // after it keeps the full TTL it was given.
+//
+// An error arms no clear: it takes the sticky lane, where nothing but a
+// dismissal or a successful turn removes it.
 func (s *Status) ShowInfoMsg(msg util.InfoMsg) tea.Cmd {
+	if laneFor(msg) == laneError {
+		s.SetError(msg)
+		return nil
+	}
 	if msg.TTL <= 0 {
 		msg.TTL = DefaultStatusTTL
 	}
@@ -83,7 +159,8 @@ func (s *Status) ShowInfoMsg(msg util.InfoMsg) tea.Cmd {
 	return clearInfoMsgCmd(msg.TTL, s.gen)
 }
 
-// ClearInfoMsg clears the status info message.
+// ClearInfoMsg clears the transient status message. The sticky error is
+// not a transient message and survives it.
 func (s *Status) ClearInfoMsg() {
 	s.msg = util.InfoMsg{}
 }
@@ -97,6 +174,42 @@ func (s *Status) ExpireInfoMsg(generation uint64) {
 	if generation == s.gen {
 		s.ClearInfoMsg()
 	}
+}
+
+// SetError pins an error in the sticky lane. It carries no TTL and no
+// generation: only DismissError or the next successful turn removes it,
+// which is what makes the last failure recoverable instead of lost.
+func (s *Status) SetError(msg util.InfoMsg) {
+	msg.Type = util.InfoTypeError
+	msg.TTL = 0
+	s.err = msg
+}
+
+// ClearError drops the sticky error.
+func (s *Status) ClearError() {
+	s.err = util.InfoMsg{}
+}
+
+// DismissError drops the sticky error and reports whether there was one,
+// so the dismiss key falls through to its other meanings when the slot is
+// already empty.
+func (s *Status) DismissError() bool {
+	had := !s.err.IsEmpty()
+	s.ClearError()
+	return had
+}
+
+// HasError reports whether the sticky lane holds an error.
+func (s *Status) HasError() bool {
+	return !s.err.IsEmpty()
+}
+
+// ExtraRows is the rows the sticky lane needs above the hint row at the
+// given draw width, zero when no error is showing. The layout reserves
+// them, so the lane can neither be drawn over the transcript nor squeeze
+// the hints off the screen.
+func (s *Status) ExtraRows(width int) int {
+	return s.laneLine(laneError, s.err, width).rows
 }
 
 // SetWidth sets the width of the status bar and help view.
@@ -118,50 +231,128 @@ func (s *Status) ToggleHelp() {
 
 // Draw draws the status bar onto the screen.
 //
-// The help (and the info message drawn over it) is anchored at the
-// bottom of the area so the hints always hug the terminal's last row.
+// The help is anchored at the bottom of the area so the hints always hug
+// the terminal's last row. Each lane then draws where its row belongs:
+// the sticky error keeps the rows above the hints, and the toast borrows
+// the hint row. Both show at once, so a passing note cannot hide an error
+// and an error cannot push a note away.
 func (s *Status) Draw(scr uv.Screen, area uv.Rectangle) {
-	helpView := s.com.Styles.Status.Help.Render(s.helpView(area.Dx()))
-	uv.NewStyledString(helpView).Draw(scr, bottomRect(area, lipgloss.Height(helpView)))
+	width := area.Dx()
+	helpView := s.com.Styles.Status.Help.Render(s.helpView(width))
+	helpRows := lipgloss.Height(helpView)
+	uv.NewStyledString(helpView).Draw(scr, bottomRect(area, helpRows))
 
-	// Render notifications
-	if s.msg.IsEmpty() {
-		return
+	// A block taller than its rect is clipped by the draw itself, so a
+	// terminal too short for the reserved rows loses the error's tail
+	// rather than the hints.
+	if errLine := s.laneLine(laneError, s.err, width); errLine.rows > 0 {
+		uv.NewStyledString(errLine.text).Draw(scr, bottomRect(area, helpRows+errLine.rows))
 	}
-
-	var indStyle lipgloss.Style
-	var msgStyle lipgloss.Style
-	switch s.msg.Type {
-	case util.InfoTypeError:
-		indStyle = s.com.Styles.Status.ErrorIndicator
-		msgStyle = s.com.Styles.Status.ErrorMessage
-	case util.InfoTypeWarn:
-		indStyle = s.com.Styles.Status.WarnIndicator
-		msgStyle = s.com.Styles.Status.WarnMessage
-	case util.InfoTypeUpdate:
-		indStyle = s.com.Styles.Status.UpdateIndicator
-		msgStyle = s.com.Styles.Status.UpdateMessage
-	case util.InfoTypeInfo:
-		indStyle = s.com.Styles.Status.InfoIndicator
-		msgStyle = s.com.Styles.Status.InfoMessage
-	case util.InfoTypeSuccess:
-		indStyle = s.com.Styles.Status.SuccessIndicator
-		msgStyle = s.com.Styles.Status.SuccessMessage
+	if toast := s.laneLine(laneToast, s.msg, width); toast.rows > 0 {
+		uv.NewStyledString(toast.text).Draw(scr, bottomRect(area, 1))
 	}
+}
 
+// laneLine returns a lane's rendered rows for the given message, memoized
+// on everything they depend on (see infoLineKey). Draw calls this every
+// frame; only a changed input rebuilds the line.
+func (s *Status) laneLine(lane statusLane, msg util.InfoMsg, width int) infoLine {
+	if msg.IsEmpty() || width <= 0 {
+		return infoLine{}
+	}
+	cache, render := &s.toastLine, s.renderToast
+	if lane == laneError {
+		cache, render = &s.errorLine, s.renderError
+	}
+	key := infoLineKey{
+		lane:  lane,
+		typ:   msg.Type,
+		msg:   msg.Msg,
+		width: width,
+		style: s.laneStyleToken(lane, msg.Type),
+	}
+	if cache.set && cache.key == key {
+		return *cache
+	}
+	line := render(msg, width)
+	line.key = key
+	line.set = true
+	line.renders = cache.renders + 1
+	*cache = line
+	return line
+}
+
+// renderToast renders the transient lane: one row, flattened and
+// truncated to the width, drawn over the hint row.
+func (s *Status) renderToast(msg util.InfoMsg, width int) infoLine {
+	indStyle, msgStyle := s.laneStyles(laneToast, msg.Type)
+	ind := indStyle.String()
+	avail := max(0, width-lipgloss.Width(ind)-messagePadding(msgStyle))
+	text := ansi.Truncate(strings.Join(strings.Split(msg.Msg, "\n"), " "), avail, "…")
+	return infoLine{text: ind + msgStyle.Render(padLine(text, avail)), rows: 1}
+}
+
+// renderError renders the sticky lane: the message wrapped to the width
+// and indented under its indicator, so the whole failure is readable
+// instead of the first line of it.
+func (s *Status) renderError(msg util.InfoMsg, width int) infoLine {
+	indStyle, msgStyle := s.laneStyles(laneError, msg.Type)
 	ind := indStyle.String()
 	indWidth := lipgloss.Width(ind)
-	msgPad := msgStyle.GetPaddingLeft() + msgStyle.GetPaddingRight()
-	avail := max(0, area.Dx()-indWidth-msgPad)
-	msg := strings.Join(strings.Split(s.msg.Msg, "\n"), " ")
-	msg = ansi.Truncate(msg, avail, "…")
-	if w := lipgloss.Width(msg); w < avail {
-		msg += strings.Repeat(" ", avail-w)
-	}
-	info := msgStyle.Render(msg)
+	avail := max(1, width-indWidth-messagePadding(msgStyle))
 
-	// Draw the info message over the help view
-	uv.NewStyledString(ind+info).Draw(scr, bottomRect(area, 1))
+	lines := strings.Split(ansi.Wrap(strings.TrimRight(msg.Msg, "\n"), avail, ""), "\n")
+	if len(lines) > errorLaneMaxRows {
+		lines = lines[:errorLaneMaxRows]
+		tail := lines[len(lines)-1]
+		lines[len(lines)-1] = ansi.Truncate(tail, max(0, avail-1), "") + "…"
+	}
+
+	var b strings.Builder
+	for i, line := range lines {
+		if i == 0 {
+			b.WriteString(ind)
+		} else {
+			b.WriteString("\n")
+			b.WriteString(strings.Repeat(" ", indWidth))
+		}
+		b.WriteString(msgStyle.Render(padLine(line, avail)))
+	}
+	return infoLine{text: b.String(), rows: len(lines)}
+}
+
+// laneStyles returns the indicator and message styles a lane draws with.
+// The lane picks the surface, the severity the colour inside it: an error
+// is always the error style, a toast keeps its own type's.
+func (s *Status) laneStyles(lane statusLane, t util.InfoType) (indStyle, msgStyle lipgloss.Style) {
+	st := s.com.Styles.Status
+	if lane == laneError {
+		return st.ErrorIndicator, st.ErrorMessage
+	}
+	switch t {
+	case util.InfoTypeWarn:
+		return st.WarnIndicator, st.WarnMessage
+	case util.InfoTypeUpdate:
+		return st.UpdateIndicator, st.UpdateMessage
+	case util.InfoTypeSuccess:
+		return st.SuccessIndicator, st.SuccessMessage
+	default:
+		return st.InfoIndicator, st.InfoMessage
+	}
+}
+
+// laneStyleToken fingerprints the styles a lane renders through, so a
+// theme switch rebuilds the memoized rows instead of serving the old
+// colours.
+func (s *Status) laneStyleToken(lane statusLane, t util.InfoType) uint64 {
+	indStyle, msgStyle := s.laneStyles(lane, t)
+	h := fnv.New64a()
+	fmt.Fprint(h,
+		indStyle.GetForeground(), indStyle.GetBackground(),
+		indStyle.GetPaddingLeft(), indStyle.GetPaddingRight(),
+		msgStyle.GetForeground(), msgStyle.GetBackground(),
+		msgStyle.GetPaddingLeft(), msgStyle.GetPaddingRight())
+	return h.Sum64()
 }
 
 // helpView returns the keymap's help line for a draw area of the given
@@ -237,6 +428,21 @@ func (s *Status) stylesToken() uint64 {
 		sty.FullKey.GetForeground(), sty.FullDesc.GetForeground(),
 		sty.FullSeparator.GetForeground())
 	return h.Sum64()
+}
+
+// messagePadding is the horizontal padding a message style adds around
+// its text, which the wrap width has to leave room for.
+func messagePadding(style lipgloss.Style) int {
+	return style.GetPaddingLeft() + style.GetPaddingRight()
+}
+
+// padLine pads a rendered line to the lane's width so a row's background
+// covers it edge to edge, like the status bar always has.
+func padLine(line string, width int) string {
+	if w := lipgloss.Width(line); w < width {
+		return line + strings.Repeat(" ", width-w)
+	}
+	return line
 }
 
 // bottomRect returns the bottom-most rows of area with the given

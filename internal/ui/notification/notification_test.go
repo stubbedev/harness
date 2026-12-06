@@ -3,6 +3,7 @@ package notification_test
 import (
 	"encoding/base64"
 	"fmt"
+	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
@@ -210,4 +211,99 @@ func TestBellBackend_Send(t *testing.T) {
 	require.Equal(t, "\x07", s)
 	require.NotContains(t, s, "Test")
 	require.NotContains(t, s, "Ignored")
+}
+
+func TestBellBackend_Send_CriticalCarriesText(t *testing.T) {
+	t.Parallel()
+
+	backend := notification.NewBellBackend()
+	s := extractRawString(t, backend.Send(notification.Notification{
+		Title:   "Agent run failed",
+		Message: "provider overloaded",
+		Urgency: notification.UrgencyCritical,
+	}))
+
+	require.True(t, strings.HasPrefix(s, "\x07"), "an urgent alert still rings the bell")
+	require.Contains(t, s, "\x1b]777;notify;Agent run failed;provider overloaded",
+		"a bare bell carries no text, so an urgent one writes its body too")
+}
+
+func TestOSCBackend_Send_OSC99_Urgency(t *testing.T) {
+	t.Parallel()
+
+	backend := notification.NewOSCBackend(nil, true)
+	routine := extractRawString(t, backend.Send(notification.Notification{Title: "turn done"}))
+	require.Contains(t, routine, "u=1")
+
+	critical := extractRawString(t, backend.Send(notification.Notification{
+		Title:   "Agent run failed",
+		Urgency: notification.UrgencyCritical,
+	}))
+	require.Contains(t, critical, "u=2", "an error is critical at the OS level")
+	require.NotContains(t, critical, "u=1")
+}
+
+// recordingBackend counts what the router delivered.
+type recordingBackend struct{ sent []notification.Notification }
+
+func (b *recordingBackend) Send(n notification.Notification) tea.Cmd {
+	b.sent = append(b.sent, n)
+	return tea.Raw("sent")
+}
+
+// TestRouterDeliversWhenPossible pins that the router is transparent
+// while the terminal can show notifications.
+func TestRouterDeliversWhenPossible(t *testing.T) {
+	t.Parallel()
+
+	backend := &recordingBackend{}
+	var fell []notification.Notification
+	r := notification.NewRouter(backend, func() bool { return true }, func(n notification.Notification) {
+		fell = append(fell, n)
+	})
+
+	cmd := r.Send(notification.Notification{Title: "t", Message: "m", Urgency: notification.UrgencyCritical})
+	require.NotNil(t, cmd)
+	require.Len(t, backend.sent, 1)
+	require.Empty(t, fell, "a delivered notification never reaches the fallback")
+}
+
+// TestRouterFallsBackForErrors pins #187: an error that cannot be
+// delivered becomes the status bar's sticky error slot instead of being
+// dropped.
+func TestRouterFallsBackForErrors(t *testing.T) {
+	t.Parallel()
+
+	backend := &recordingBackend{}
+	var fell []notification.Notification
+	r := notification.NewRouter(backend, func() bool { return false }, func(n notification.Notification) {
+		fell = append(fell, n)
+	})
+
+	cmd := r.Send(notification.Notification{
+		Title:   "Agent run failed",
+		Message: "provider overloaded",
+		Urgency: notification.UrgencyCritical,
+	})
+	require.Nil(t, cmd)
+	require.Empty(t, backend.sent)
+	require.Len(t, fell, 1, "an undeliverable error must reach the fallback")
+	require.Equal(t, "Agent run failed: provider overloaded", fell[0].Text())
+}
+
+// TestRouterDropsRoutineNotifications pins that the fallback stays an
+// error surface: routine news the focused user can already see does not
+// pin the status bar.
+func TestRouterDropsRoutineNotifications(t *testing.T) {
+	t.Parallel()
+
+	backend := &recordingBackend{}
+	var fell []notification.Notification
+	r := notification.NewRouter(backend, func() bool { return false }, func(n notification.Notification) {
+		fell = append(fell, n)
+	})
+
+	require.Nil(t, r.Send(notification.Notification{Title: "turn done"}))
+	require.Empty(t, backend.sent)
+	require.Empty(t, fell)
 }
