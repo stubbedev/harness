@@ -50,13 +50,72 @@ type ToolGroupMessageItem struct {
 	// there when focus comes back.
 	selectedChild int
 
-	// digest memoizes the file changes a collapsed group shows, keyed
-	// by the width it was built at and the group's version. Formatting
-	// a diff is not free, and a running group re-renders on every
-	// spinner frame while the earlier calls' patches do not change.
-	digest        []string
-	digestWidth   int
-	digestVersion uint64
+	// render memoizes the group's rendered output. A running group is
+	// re-rendered on every spinner frame, but only the child whose glyph
+	// moved has changed; the key folds the children's content
+	// generations so a collapsed header is built once, not per frame.
+	render groupRenderCache
+
+	// summary memoizes the run's numbers and text - statuses, kinds,
+	// files and diff stat, duration - keyed by the same children fold
+	// as render, so a width change re-lays the header without walking
+	// the run again.
+	summary    runSummary
+	summaryKey uint64
+	summaryOK  bool
+
+	// childGen counts each child's content changes; childSeen records
+	// the child version last reconciled. Advance absorbs the version
+	// bump its own animation causes, so a spinner frame does not look
+	// like content and the collapsed render key stays put.
+	childGen  []uint64
+	childSeen []uint64
+
+	// childCache memoizes each child's one-liner and diff lines by the
+	// child's raw version and width: a running run redraws only the
+	// child whose spinner moved, not every settled sibling's patch.
+	childCache []childRenderCache
+}
+
+// groupRenderKey is the whole input to a group's rendered output. A
+// struct, not packed bits, so every input the render reads has a field
+// of its own and the key comparison cannot quietly ignore one.
+type groupRenderKey struct {
+	width         int
+	focused       bool
+	hovered       bool
+	expanded      bool
+	selectedChild int
+	// children folds the children's content generations. It carries no
+	// animation step while collapsed, because a collapsed header draws
+	// no spinner.
+	children uint64
+	// frame folds the raw child versions and is set only while expanded,
+	// where the children draw their own spinners and each frame is a
+	// real change.
+	frame uint64
+}
+
+// groupRenderCache is the one memo owning the group's render.
+type groupRenderCache struct {
+	key groupRenderKey
+	out string
+	ok  bool
+}
+
+// childRenderCache holds one child's memoized one-liner and diff lines,
+// each keyed by the version and width it was built at. The versions stay
+// separate so refreshing one does not make the other look current.
+type childRenderCache struct {
+	oneLiner        string
+	oneLinerVersion uint64
+	oneLinerWidth   int
+	oneLinerSelect  bool
+	oneLinerOK      bool
+	diff            []string
+	diffVersion     uint64
+	diffWidth       int
+	diffOK          bool
 }
 
 var (
@@ -75,19 +134,6 @@ var (
 type ToolGroupContainer interface {
 	ChildTool(id string) ToolMessageItem
 	ToolChildren() []ToolMessageItem
-}
-
-// advanceNested advances every spinning animatable tool in tools and
-// reports whether any of them changed. Moved here from the retired
-// agent-item renderer; the group drives its children the same way.
-func advanceNested(tools []ToolMessageItem) bool {
-	changed := false
-	for _, nestedTool := range tools {
-		if s, ok := nestedTool.(Animatable); ok && s.Spinning() && s.Advance() {
-			changed = true
-		}
-	}
-	return changed
 }
 
 // NewToolGroupMessageItem creates a group holding the given tool items.
@@ -118,7 +164,7 @@ func (g *ToolGroupMessageItem) ID() string { return g.id }
 func (g *ToolGroupMessageItem) SetSelected(selected bool) {
 	if !selected && g.selectedChild != -1 {
 		g.selectedChild = -1
-		g.clearCache()
+		g.invalidate()
 	}
 }
 
@@ -201,7 +247,7 @@ func (g *ToolGroupMessageItem) SelectedLineRange(width int) (start, end int, ok 
 	if g.selectedChild < 0 {
 		return 0, 0, true
 	}
-	_, start, end = g.renderLines(width)
+	_, start, end = g.renderLines(g.renderKey(width))
 	return start, end, start >= 0
 }
 
@@ -220,6 +266,8 @@ func (g *ToolGroupMessageItem) ToggleSelectedChild() bool {
 // AddTool adds a tool call to the group.
 func (g *ToolGroupMessageItem) AddTool(tool ToolMessageItem) {
 	g.tools = append(g.tools, tool)
+	g.childGen = append(g.childGen, 0)
+	g.childSeen = append(g.childSeen, tool.Version())
 	g.invalidate()
 }
 
@@ -252,11 +300,25 @@ func (g *ToolGroupMessageItem) Spinning() bool {
 // Advance implements [Animatable]. Advances every spinning child in
 // one frame, bumping the group's list-cache version: children are not
 // list entries, so the list only sees this version.
+//
+// The children's version bumps are absorbed into childSeen: they are
+// the animation, not content, so they must not invalidate the collapsed
+// render memo. A change that arrived since the last frame is counted
+// before advancing, which keeps a result delivered mid-spin visible.
 func (g *ToolGroupMessageItem) Advance() bool {
 	if !g.Spinning() {
 		return false
 	}
-	changed := advanceNested(g.tools)
+	g.syncChildren()
+	changed := false
+	for i, t := range g.tools {
+		s, ok := t.(Animatable)
+		if !ok || !s.Spinning() || !s.Advance() {
+			continue
+		}
+		changed = true
+		g.childSeen[i] = t.Version()
+	}
 	if changed {
 		g.Bump()
 	}
@@ -427,8 +489,69 @@ func (g *ToolGroupMessageItem) HandleKeyEvent(msg tea.KeyMsg, keys ItemKeymap) (
 
 // RawRender implements [MessageItem].
 func (g *ToolGroupMessageItem) RawRender(width int) string {
-	lines, _, _ := g.renderLines(width)
+	key := g.renderKey(width)
+	lines, _, _ := g.renderLines(key)
 	return strings.Join(lines, "\n")
+}
+
+// renderKey folds the render's whole input for this width. syncChildren
+// first turns any child change since the last frame into a content
+// generation, so the key moves on a result but not on a spinner glyph.
+func (g *ToolGroupMessageItem) renderKey(width int) groupRenderKey {
+	g.syncChildren()
+	key := groupRenderKey{
+		width:         width,
+		focused:       g.focused,
+		hovered:       g.hovered,
+		expanded:      g.expanded,
+		selectedChild: g.selectedChild,
+		children:      foldVersions(g.childGen),
+	}
+	if g.expanded {
+		// An expanded run draws its children's spinners, so each frame
+		// is a real change to what is on screen.
+		key.frame = g.childFrame()
+	}
+	return key
+}
+
+// childFrame folds the children's raw versions, animation included.
+func (g *ToolGroupMessageItem) childFrame() uint64 {
+	frame := make([]uint64, len(g.tools))
+	for i, t := range g.tools {
+		frame[i] = t.Version()
+	}
+	return foldVersions(frame)
+}
+
+// syncChildren records a content generation for every child whose
+// version moved for a reason other than the spinner. Advance absorbs
+// its own animation bumps, so a difference here is a child change.
+func (g *ToolGroupMessageItem) syncChildren() {
+	for len(g.childGen) < len(g.tools) {
+		g.childGen = append(g.childGen, 0)
+		g.childSeen = append(g.childSeen, g.tools[len(g.childGen)-1].Version())
+	}
+	for i, t := range g.tools {
+		if v := t.Version(); g.childSeen[i] != v {
+			g.childGen[i]++
+			g.childSeen[i] = v
+		}
+	}
+}
+
+// foldVersions is the FNV-1a fold of a version slice.
+func foldVersions(vs []uint64) uint64 {
+	const (
+		offset64 = 14695981039346656037
+		prime64  = 1099511628211
+	)
+	h := uint64(offset64)
+	for _, v := range vs {
+		h ^= v
+		h *= prime64
+	}
+	return h
 }
 
 // renderLines builds the group's output lines and reports the inclusive
@@ -437,7 +560,8 @@ func (g *ToolGroupMessageItem) RawRender(width int) string {
 // bar. Children live at the nesting level ToolBodyWidth defines: one
 // indent column inside the group's bar, whether their one-liner or
 // their full view.
-func (g *ToolGroupMessageItem) renderLines(width int) (lines []string, selStart, selEnd int) {
+func (g *ToolGroupMessageItem) renderLines(key groupRenderKey) (lines []string, selStart, selEnd int) {
+	g.ensureSummary(key.children)
 	selStart, selEnd = -1, -1
 
 	// A singleton renders as the call itself: the one-liner collapsed,
@@ -446,112 +570,124 @@ func (g *ToolGroupMessageItem) renderLines(width int) (lines []string, selStart,
 	// says nothing the one-liner does not, and focus on the group is
 	// selection of the call.
 	if len(g.tools) == 1 {
-		if g.expanded {
-			return strings.Split(g.tools[0].RawRender(width), "\n"), -1, -1
+		if key.expanded {
+			return strings.Split(g.tools[0].RawRender(key.width), "\n"), -1, -1
 		}
-		bodyWidth := ToolBodyWidth(width, 0)
-		lines := []string{g.oneLiner(g.tools[0], bodyWidth, g.focused)}
-		return append(lines, g.changeDigest(bodyWidth, toolNestIndentString)...), -1, -1
+		bodyWidth := ToolBodyWidth(key.width, 0)
+		lines := []string{g.childOneLiner(0, g.tools[0], bodyWidth, key.focused)}
+		return lines, -1, -1
 	}
 
-	lines = append(lines, g.header(ToolBodyWidth(width, 0)))
+	lines = append(lines, g.header(ToolBodyWidth(key.width, 0), key.focused && key.selectedChild < 0))
 
-	if g.expanded {
+	if key.expanded {
 		// Children live one indent column inside the group's bar.
-		bodyWidth := ToolBodyWidth(width, 1)
+		bodyWidth := ToolBodyWidth(key.width, 1)
 		diffWidth := bodyWidth - ansi.StringWidth(toolNestIndentString)
 		for i, t := range g.tools {
 			start := len(lines)
-			lines = append(lines, NestedToolLines(g.sty, t, bodyWidth, toolNestIndentString, g.focused && i == g.selectedChild)...)
+			lines = append(lines, g.nestedToolLines(i, t, bodyWidth, key.focused && i == key.selectedChild)...)
 			if !ShowsFullView(t) {
-				lines = append(lines, g.changeLines(t, diffWidth, toolNestIndentString)...)
+				lines = append(lines, g.childDiffLines(i, t, diffWidth)...)
 			}
-			if i == g.selectedChild {
+			if i == key.selectedChild {
 				selStart, selEnd = start, len(lines)-1
 			}
 		}
 		return lines, selStart, selEnd
 	}
 
-	// Collapsed: the header names the run, and every call that changed
-	// a file keeps its patch visible below it. A run of edits is often
-	// long and stays folded while it happens, so hiding the changes
-	// until the user expands would leave the transcript unreadable.
-	return append(lines, g.changeDigest(ToolBodyWidth(width, 1), toolNestIndentString)...), -1, -1
+	// Collapsed the header is the whole story: the run's files and
+	// diff stat ride in it, and the calls' patches wait for an
+	// expansion so a six-file refactor stays one line.
+	return lines, -1, -1
 }
 
-// changeLines renders a call's compact diff under its one-liner, every
-// line prefixed with indent. Empty for a call that changed no file.
-func (g *ToolGroupMessageItem) changeLines(t ToolMessageItem, width int, indent string) []string {
-	diff := toolChangeDiff(g.sty, t, width)
-	if diff == "" {
-		return nil
+// nestedToolLines renders one child inside an expanded group, with the
+// group's nested indent: its full view, or its memoized one-liner.
+func (g *ToolGroupMessageItem) nestedToolLines(i int, t ToolMessageItem, bodyWidth int, selected bool) []string {
+	if !ShowsFullView(t) {
+		return []string{toolNestIndentString + g.childOneLiner(i, t, bodyWidth, selected)}
 	}
+	var lines []string
+	for ln := range strings.SplitSeq(t.BodyRender(bodyWidth), "\n") {
+		lines = append(lines, toolNestIndentString+ln)
+	}
+	return lines
+}
+
+// childOneLiner memoizes a child's one-liner by its version and width.
+func (g *ToolGroupMessageItem) childOneLiner(i int, t ToolMessageItem, width int, selected bool) string {
+	c := g.childCacheAt(i)
+	if c.oneLinerOK && c.oneLinerVersion == t.Version() && c.oneLinerWidth == width && c.oneLinerSelect == selected {
+		return c.oneLiner
+	}
+	c.oneLiner = ToolOneLiner(g.sty, t, width, selected)
+	c.oneLinerVersion = t.Version()
+	c.oneLinerWidth = width
+	c.oneLinerSelect = selected
+	c.oneLinerOK = true
+	return c.oneLiner
+}
+
+// childDiffLines memoizes a child's compact diff by its version and
+// width, every line prefixed with the group's nested indent.
+func (g *ToolGroupMessageItem) childDiffLines(i int, t ToolMessageItem, width int) []string {
+	c := g.childCacheAt(i)
+	if c.diffOK && c.diffVersion == t.Version() && c.diffWidth == width {
+		return c.diff
+	}
+	diff := toolChangeDiff(g.sty, t, width)
 	var lines []string
 	for ln := range strings.SplitSeq(diff, "\n") {
-		lines = append(lines, indent+ln)
+		if diff == "" {
+			break
+		}
+		lines = append(lines, toolNestIndentString+ln)
 	}
+	c.diff = lines
+	c.diffVersion = t.Version()
+	c.diffWidth = width
+	c.diffOK = true
 	return lines
 }
 
-// changeDigest renders, for every call in the run that settled having
-// changed a file, its one-liner followed by its compact diff, each
-// line prefixed with indent. The result is memoized per width and
-// version: a spinning group re-renders every frame, and a settled
-// call's patch never changes under it.
-func (g *ToolGroupMessageItem) changeDigest(width int, indent string) []string {
-	version := g.Version()
-	if g.digest != nil && g.digestWidth == width && g.digestVersion == version {
-		return g.digest
+// childCacheAt returns child i's render cache, growing the slice to
+// match a run that gained a call.
+func (g *ToolGroupMessageItem) childCacheAt(i int) *childRenderCache {
+	for len(g.childCache) <= i {
+		g.childCache = append(g.childCache, childRenderCache{})
 	}
-
-	diffWidth := max(width-ansi.StringWidth(indent), 1)
-	var lines []string
-	for _, t := range g.tools {
-		if toolChangeDiff(g.sty, t, diffWidth) == "" {
-			continue
-		}
-		if len(lines) > 0 {
-			lines = append(lines, "")
-		}
-		lines = append(lines, indent+g.oneLiner(t, width, false))
-		lines = append(lines, g.changeLines(t, diffWidth, indent)...)
-	}
-
-	g.digest = lines
-	g.digestWidth = width
-	g.digestVersion = version
-	return lines
+	return &g.childCache[i]
 }
 
 // Render renders the group with the shared per-line focus prefix. The
 // sub-cursor's child gets the same bar in a brighter color instead of a
 // text marker, so its lines stay aligned with its siblings'.
 func (g *ToolGroupMessageItem) Render(width int) string {
-	useCache := !g.Spinning()
-	if useCache {
-		if cached, ok := g.getCachedPrefixedRender(width, g.prefixKey()); ok {
-			return cached
-		}
+	key := g.renderKey(width)
+	if g.render.ok && g.render.key == key {
+		return g.render.out
 	}
+
 	prefix := g.sty.Messages.ToolCallBlurred.Render()
 	selectedPrefix := prefix
-	if g.focused {
+	if key.focused {
 		selectedPrefix = g.sty.Messages.ToolCallFocused.Render()
 		// The bar marks one thing at a time. With the sub-cursor down
 		// on a child, only that child carries it, in the same color the
 		// outermost selection uses; the rest of the group goes bare
 		// rather than keeping a second bar in a second color.
-		if g.selectedChild < 0 {
+		if key.selectedChild < 0 {
 			prefix = selectedPrefix
 		}
-	} else if g.hovered {
+	} else if key.hovered {
 		// Hovering a collapsed or expanded group marks every one of its
 		// lines, unlike the sub-cursor's child-only bar: the whole run is
 		// the click target.
 		prefix = g.sty.Messages.ToolCallHovered.Render()
 	}
-	lines, selStart, selEnd := g.renderLines(width)
+	lines, selStart, selEnd := g.renderLines(key)
 	for i, ln := range lines {
 		p := prefix
 		if i >= selStart && i <= selEnd {
@@ -560,26 +696,8 @@ func (g *ToolGroupMessageItem) Render(width int) string {
 		lines[i] = p + ln
 	}
 	out := strings.Join(lines, "\n")
-	if useCache {
-		g.setCachedPrefixedRender(out, width, g.prefixKey())
-	}
+	g.render = groupRenderCache{key: key, out: out, ok: true}
 	return out
-}
-
-// prefixKey keys the cached render on the prefix variant in the low bits
-// and the group's version in the upper bits. The group's own fields are
-// not the whole of its render: a child mutated in place (a result, a live
-// diagnostics push) only announces itself by the group's version bump, so
-// a render cached before that bump must miss.
-func (g *ToolGroupMessageItem) prefixKey() uint64 {
-	var variant uint64
-	switch {
-	case g.focused:
-		variant = 1
-	case g.hovered:
-		variant = 2
-	}
-	return g.Version()<<2 | variant
 }
 
 // runOutcome is how a run went, as the group header and verb color read
@@ -591,35 +709,109 @@ type runOutcome struct {
 	succeeded int
 }
 
-// summarizeRun counts the calls' statuses.
-func summarizeRun(tools []ToolMessageItem) runOutcome {
-	var out runOutcome
+// runSummary is the whole run as text and numbers: the outcome that
+// picks the verb color, the kinds of call, how many files it touched
+// and by how much, and how long it took. One summariser owns them so
+// the collapsed header and the render memo cannot count differently.
+type runSummary struct {
+	outcome   runOutcome
+	kinds     []string
+	files     int
+	additions int
+	removals  int
+	duration  time.Duration
+}
+
+// summarizeRun walks the calls once and returns the run's summary.
+func summarizeRun(tools []ToolMessageItem, sty *styles.Styles) runSummary {
+	var out runSummary
+	counts := make(map[string]int, len(tools))
+	failed := make(map[string]int, len(tools))
+	order := make([]string, 0, len(tools))
+	files := make(map[string]struct{}, len(tools))
+	var total time.Duration
+	durationsKnown := true
 	for _, t := range tools {
-		switch t.EffectiveStatus() {
+		status := t.EffectiveStatus()
+		switch status {
 		case ToolStatusRunning:
-			out.running = true
+			out.outcome.running = true
 		case ToolStatusError:
-			out.failed++
+			out.outcome.failed++
 		case ToolStatusCanceled:
-			out.cancelled = true
+			out.outcome.cancelled = true
 		case ToolStatusSuccess:
-			out.succeeded++
+			out.outcome.succeeded++
 		}
+
+		name := t.DisplayName()
+		if _, seen := counts[name]; !seen {
+			order = append(order, name)
+		}
+		counts[name]++
+		if status == ToolStatusError {
+			failed[name]++
+		}
+
+		if added, removed, file, ok := toolChangeStat(t); ok {
+			out.additions += added
+			out.removals += removed
+			if file != "" {
+				files[file] = struct{}{}
+			}
+		}
+
+		// The run's duration is a sum only once every call has settled
+		// with a known start; a partial sum would tick and understate it.
+		if status == ToolStatusRunning {
+			durationsKnown = false
+		} else if elapsed := t.Elapsed(); elapsed <= 0 {
+			durationsKnown = false
+		} else {
+			total += elapsed
+		}
+	}
+	if durationsKnown {
+		out.duration = total
+	}
+	out.files = len(files)
+
+	out.kinds = make([]string, 0, len(order))
+	for _, name := range order {
+		part := name
+		if n := counts[name]; n > 1 {
+			part = fmt.Sprintf("%s ×%d", name, n)
+		}
+		if failed[name] > 0 {
+			part += " " + sty.Tool.NameError.Render(styles.ToolFailure)
+		}
+		out.kinds = append(out.kinds, part)
 	}
 	return out
 }
 
+// ensureSummary rebuilds the cached run summary when a child's content
+// changed, reusing it across width changes and spinner frames.
+func (g *ToolGroupMessageItem) ensureSummary(children uint64) {
+	if g.summaryOK && g.summaryKey == children {
+		return
+	}
+	g.summary = summarizeRun(g.tools, g.sty)
+	g.summaryKey = children
+	g.summaryOK = true
+}
+
 // header renders the run's collapsed line: the verb, the call count,
-// and as much of the run's story as the width allows - failures, how
-// long it took, and what kinds of call it made.
-func (g *ToolGroupMessageItem) header(width int) string {
-	out := summarizeRun(g.tools)
+// and as much of the run's story as the width allows - failures, kinds
+// of call, files and diff stat, and how long it took.
+func (g *ToolGroupMessageItem) header(width int, selected bool) string {
+	out := g.summary
 	// The verb color alone says how the run went: pending while live,
 	// normal once settled, error when it did not survive. While the
 	// cursor sits on the group row the verb says it in color; once it
 	// descends to a call the grey returns and the selected call's own
 	// name takes the color instead.
-	verb := GroupVerbStyle(g.sty, out.running, out.cancelled, out.failed, out.succeeded, g.focused && g.selectedChild < 0).
+	verb := GroupVerbStyle(g.sty, out.outcome.running, out.outcome.cancelled, out.outcome.failed, out.outcome.succeeded, selected).
 		Render(g.groupVerb())
 
 	// A single call never reaches here, so the count is always plural.
@@ -628,96 +820,85 @@ func (g *ToolGroupMessageItem) header(width int) string {
 	// tool run already, and the saved columns let the kinds fit on
 	// narrower terminals.
 	text := fmt.Sprintf("%d calls", len(g.tools))
-	if out.failed > 0 {
-		text += fmt.Sprintf(", %d failed", out.failed)
+	if out.outcome.failed > 0 {
+		text += fmt.Sprintf(", %d failed", out.outcome.failed)
 	}
+
+	// Drop the least important clause first as the width shrinks: the
+	// file count, then the diff stat, then the duration, and only then
+	// the kinds. The count and failure count are never dropped.
+	details := g.runDetails()
 	budget := width - lipgloss.Width(verb) - len(" ()")
-	for _, detail := range g.runDetails() {
-		candidate := text + detail.sep + detail.text
-		if ansi.StringWidth(candidate) > budget {
+	for {
+		if ansi.StringWidth(joinDetails(text, details)) <= budget {
 			break
 		}
-		text = candidate
+		drop := -1
+		for i, d := range details {
+			if d.drop == 0 {
+				continue
+			}
+			if drop == -1 || d.drop < details[drop].drop {
+				drop = i
+			}
+		}
+		if drop == -1 {
+			break
+		}
+		details = slices.Delete(details, drop, drop+1)
 	}
-	return ansi.Truncate(verb+" "+g.sty.Tool.Body.Render("("+text+")"), max(width, 1), "…")
+	return ansi.Truncate(verb+" "+g.sty.Tool.Body.Render("("+joinDetails(text, details)+")"), max(width, 1), "…")
 }
 
+// Drop priorities for the header's optional clauses. Lower goes first.
+const (
+	dropFiles = iota + 1
+	dropDiffStat
+	dropDuration
+	dropKinds
+)
+
 // headerDetail is one clause of the collapsed header beyond the call
-// count, with the separator joining it to the text before it.
+// count; drop is when it is sacrificed to the width.
 type headerDetail struct {
 	text string
-	sep  string
+	kind bool
+	drop int
+}
+
+// joinDetails appends the run's clauses to text, kinds separated by
+// commas and every other clause by a middot.
+func joinDetails(text string, details []headerDetail) string {
+	prevKind := false
+	for _, d := range details {
+		sep := " · "
+		if d.kind && prevKind {
+			sep = ", "
+		}
+		text += sep + d.text
+		prevKind = d.kind
+	}
+	return text
 }
 
 // runDetails lists what the collapsed header can say beyond the count,
-// most important first: which kinds of call the run made, then how long
-// it took. Each entry is budgeted on its own, so a narrow header keeps
-// the kinds that fit instead of falling back to a bare count.
+// in the order it says them.
 func (g *ToolGroupMessageItem) runDetails() []headerDetail {
+	out := g.summary
 	var details []headerDetail
-	for i, kind := range g.kindParts() {
-		sep := ", "
-		if i == 0 {
-			sep = " · "
-		}
-		details = append(details, headerDetail{text: kind, sep: sep})
+	for _, kind := range out.kinds {
+		details = append(details, headerDetail{text: kind, kind: true, drop: dropKinds})
 	}
-	if badge := ToolDurationBadge(g.elapsed()); badge != "" {
-		details = append(details, headerDetail{text: badge, sep: " · "})
+	if out.files > 0 {
+		details = append(details, headerDetail{text: common.Plural(out.files, "file"), drop: dropFiles})
+	}
+	if stat := styleDiffStat(g.sty, out.additions, out.removals); stat != "" {
+		details = append(details, headerDetail{text: stat, drop: dropDiffStat})
+	}
+	if badge := ToolDurationBadge(out.duration); badge != "" {
+		details = append(details, headerDetail{text: badge, drop: dropDuration})
 	}
 	return details
-}
-
-// elapsed is how long the run took: the sum of its calls' durations.
-// Zero until every call has settled, and zero as soon as any call's
-// start time is unknown (a transcript rebuilt from history). A partial
-// sum would understate the run and would tick while calls finish, so
-// the header says nothing rather than something wrong.
-func (g *ToolGroupMessageItem) elapsed() time.Duration {
-	var total time.Duration
-	for _, t := range g.tools {
-		if t.EffectiveStatus() == ToolStatusRunning {
-			return 0
-		}
-		elapsed := t.Elapsed()
-		if elapsed <= 0 {
-			return 0
-		}
-		total += elapsed
-	}
-	return total
-}
-
-// kindParts names the kinds of call in the run, in first-seen order,
-// counting the ones that repeat: ["Shell ×3", "View"]. A kind that had
-// a failure carries the failure glyph, so the collapsed header says
-// which calls went wrong without expanding the run.
-func (g *ToolGroupMessageItem) kindParts() []string {
-	counts := make(map[string]int, len(g.tools))
-	failed := make(map[string]int, len(g.tools))
-	order := make([]string, 0, len(g.tools))
-	for _, t := range g.tools {
-		name := t.DisplayName()
-		if _, seen := counts[name]; !seen {
-			order = append(order, name)
-		}
-		counts[name]++
-		if t.EffectiveStatus() == ToolStatusError {
-			failed[name]++
-		}
-	}
-	parts := make([]string, 0, len(order))
-	for _, name := range order {
-		part := name
-		if n := counts[name]; n > 1 {
-			part = fmt.Sprintf("%s ×%d", name, n)
-		}
-		if failed[name] > 0 {
-			part += " " + g.sty.Tool.NameError.Render(styles.ToolFailure)
-		}
-		parts = append(parts, part)
-	}
-	return parts
 }
 
 // groupVerb names the run in the collapsed header and the copy header:
@@ -823,39 +1004,58 @@ func rightAlignSuffix(line, suffix string, width int) string {
 	return line + strings.Repeat(" ", gap) + suffix
 }
 
-// toolDiffStat renders the "+A -R" change counts of a call that changed
-// a file, or "" for any other call. The counts ride in the result
-// metadata the tool recorded, the same numbers its own view reports.
-func toolDiffStat(sty *styles.Styles, t ToolMessageItem) string {
+// toolChangeStat reads the addition/removal counts a call recorded for
+// the file it changed, reporting false for any other call. The counts
+// and path ride in the result metadata and input the tool already keeps.
+func toolChangeStat(t ToolMessageItem) (added, removed int, file string, ok bool) {
 	result := t.Result()
-	if result == nil || result.Metadata == "" {
-		return ""
+	if result == nil || result.Metadata == "" || result.IsError || t.EffectiveStatus() != ToolStatusSuccess {
+		return 0, 0, "", false
 	}
 	switch t.ToolCall().Name {
 	case tools.EditToolName, tools.WriteToolName:
 	default:
-		return ""
+		return 0, 0, "", false
 	}
 	var meta struct {
 		Additions int `json:"additions"`
 		Removals  int `json:"removals"`
 	}
 	if err := json.Unmarshal([]byte(result.Metadata), &meta); err != nil {
-		return ""
+		return 0, 0, "", false
 	}
-	var parts []string
-	if meta.Additions > 0 {
-		parts = append(parts, sty.Tool.DiffAdded.Render(fmt.Sprintf("+%d", meta.Additions)))
+	if meta.Additions == 0 && meta.Removals == 0 {
+		return 0, 0, "", false
 	}
-	if meta.Removals > 0 {
-		parts = append(parts, sty.Tool.DiffRemoved.Render(fmt.Sprintf("-%d", meta.Removals)))
+	var params struct {
+		FilePath string `json:"file_path"`
+	}
+	_ = json.Unmarshal([]byte(t.ToolCall().Input), &params)
+	return meta.Additions, meta.Removals, params.FilePath, true
+}
+
+// styleDiffStat renders a diff stat, each half in its own color token.
+func styleDiffStat(sty *styles.Styles, added, removed int) string {
+	parts := common.DiffStatParts(added, removed)
+	for i, part := range parts {
+		if strings.HasPrefix(part, "+") {
+			parts[i] = sty.Tool.DiffAdded.Render(part)
+		} else {
+			parts[i] = sty.Tool.DiffRemoved.Render(part)
+		}
 	}
 	return strings.Join(parts, " ")
 }
 
-// oneLiner renders one tool call as a single line.
-func (g *ToolGroupMessageItem) oneLiner(t ToolMessageItem, width int, selected bool) string {
-	return ToolOneLiner(g.sty, t, width, selected)
+// toolDiffStat renders the "+A -R" change counts of a call that changed
+// a file, or "" for any other call. The counts ride in the result
+// metadata the tool recorded, the same numbers its own view reports.
+func toolDiffStat(sty *styles.Styles, t ToolMessageItem) string {
+	added, removed, _, ok := toolChangeStat(t)
+	if !ok {
+		return ""
+	}
+	return styleDiffStat(sty, added, removed)
 }
 
 // ToolCallSummary extracts a one-line argument summary from a tool call

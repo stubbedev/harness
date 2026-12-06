@@ -10,10 +10,10 @@ import (
 	"github.com/stubbedev/harness/internal/ui/chat"
 )
 
-// An edit that lands in the transcript keeps its patch on screen while
-// the tool run it belongs to is still folded, so the user can follow
-// what changed without expanding every run.
-func TestToolRunShowsFileChangesWhileCollapsed(t *testing.T) {
+// A folded run spends one line on what it did: how many calls, which
+// kinds, how many files and how much changed. The patches themselves are
+// one key away, so a refactor does not bury the conversation.
+func TestToolRunSummarisesChangesWhileCollapsed(t *testing.T) {
 	t.Parallel()
 	u := newTestUI()
 
@@ -43,6 +43,26 @@ func TestToolRunShowsFileChangesWhileCollapsed(t *testing.T) {
 	require.True(t, ok, "consecutive calls fold into one run")
 
 	out := ansi.Strip(group.Render(100))
-	require.Contains(t, out, "internal/app/app.go")
-	require.Contains(t, out, "+ new", "the patch is in the transcript while the run is collapsed")
+	require.Equal(t, 1, len(splitLines(out)), "a collapsed run is one line")
+	require.Contains(t, out, "2 calls")
+	require.Contains(t, out, "1 file")
+	require.Contains(t, out, "+1 -1")
+	require.NotContains(t, out, "internal/app/app.go", "the patch is not printed while folded")
+
+	group.SetExpansionLevel(1)
+	expanded := ansi.Strip(group.Render(100))
+	require.Contains(t, expanded, "internal/app/app.go")
+	require.Contains(t, expanded, "+ new")
+}
+
+func splitLines(s string) []string {
+	lines := []string{}
+	start := 0
+	for i, r := range s {
+		if r == '\n' {
+			lines = append(lines, s[start:i])
+			start = i + 1
+		}
+	}
+	return append(lines, s[start:])
 }

@@ -519,6 +519,25 @@ func TestToolGroupAdvanceBumpsVersion(t *testing.T) {
 	require.Equal(t, settled, g.Version(), "a settled group must not bump")
 }
 
+// TestSetSelectedBumpsVersion pins that clearing the sub-cursor is a
+// render change like any other: the list cache keys items on their
+// version, so without the bump a frozen entry keeps painting the bar.
+func TestSetSelectedBumpsVersion(t *testing.T) {
+	t.Parallel()
+	sty := groupStyles()
+
+	g := NewToolGroupMessageItem(sty, bashTool("t1", "ls", true))
+	g.AddTool(bashTool("t2", "pwd", true))
+	g.SetFocused(true)
+	g.ExpandAndDescend()
+	require.Equal(t, 0, g.SelectedChild())
+
+	before := g.Version()
+	g.SetSelected(false)
+	require.Equal(t, -1, g.SelectedChild(), "the cursor clears with the selection")
+	require.Greater(t, g.Version(), before, "the list cache must see the cleared bar")
+}
+
 // TestCollapsedGroupHidesItsChildren pins the collapsed group to a
 // single header line, spinning children or not: what the calls did
 // waits for an expansion, and the header's color alone says the run is
@@ -531,7 +550,7 @@ func TestCollapsedGroupHidesItsChildren(t *testing.T) {
 	g.AddTool(bashTool("a3", "third", false))
 	require.True(t, g.Spinning(), "the unfinished call keeps the group live")
 
-	lines, selStart, selEnd := g.renderLines(120)
+	lines, selStart, selEnd := g.renderLines(g.renderKey(120))
 	require.Len(t, lines, 1, "a collapsed group renders only its header")
 	require.Equal(t, -1, selStart)
 	require.Equal(t, -1, selEnd)

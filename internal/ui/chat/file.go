@@ -101,7 +101,21 @@ func (w *WriteToolRenderContext) RenderTool(sty *styles.Styles, width int, opts 
 	}
 
 	file := opts.ShortPath(params.FilePath)
-	header := toolHeader(sty, opts.Name, width, opts, file)
+
+	// The change counts ride in the result metadata; the header shows
+	// them so folding and expanding report the same numbers.
+	var meta tools.WriteResponseMetadata
+	hasMeta := false
+	if opts.HasResult() && !opts.Result.IsError {
+		hasMeta = json.Unmarshal([]byte(opts.Result.Metadata), &meta) == nil
+	}
+	headerParams := []string{file}
+	if hasMeta {
+		if stat := styleDiffStat(sty, meta.Additions, meta.Removals); stat != "" {
+			headerParams = append(headerParams, "", stat)
+		}
+	}
+	header := toolHeaderWith(sty, opts.Name, width, opts, ToolOutcome{}, headerParams...)
 	if opts.Compact {
 		return header
 	}
@@ -115,7 +129,6 @@ func (w *WriteToolRenderContext) RenderTool(sty *styles.Styles, width int, opts 
 
 	// On error with diff metadata (e.g. denied permission), show error + diff.
 	if opts.Result.IsError {
-		var meta tools.WriteResponseMetadata
 		if err := json.Unmarshal([]byte(opts.Result.Metadata), &meta); err == nil && meta.Diff != "" {
 			errLine := toolErrorContent(sty, opts.Result, width)
 			diff := toolOutputDiffContentFromUnified(sty, meta.Diff, width, opts.ExpandedContent)
@@ -124,7 +137,11 @@ func (w *WriteToolRenderContext) RenderTool(sty *styles.Styles, width int, opts 
 		return joinToolParts(header, toolErrorContent(sty, opts.Result, width))
 	}
 
-	// Render code content with syntax highlighting.
+	// Expanding shows the change, not the whole file: the written
+	// content is what the diff already says, in full and at a glance.
+	if hasMeta && meta.Diff != "" {
+		return joinToolParts(header, toolOutputDiffContentFromUnified(sty, meta.Diff, width, opts.ExpandedContent))
+	}
 	if params.Content != "" {
 		body := toolOutputCodeContent(sty, params.FilePath, params.Content, 0, width, opts.ExpandedContent)
 		return joinToolParts(header, body)
