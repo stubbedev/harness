@@ -113,10 +113,11 @@ type Chat struct {
 	mouseDragX    int // Current X in item content
 	mouseDragY    int // Current Y in item
 
-	// hoveredIdx is the clickable item under the pointer, or -1. It is
-	// cleared whenever the pointer leaves the transcript or the list is
-	// rebuilt, so a stale index can never mark a different item.
-	hoveredIdx int
+	// hovered is the clickable item under the pointer, or nil. It holds
+	// the item itself rather than its index: a spinner sweep, a tool fold
+	// or a removal renumbers the list without changing which item the
+	// pointer is over, so an index would move the mark onto a neighbour.
+	hovered list.Item
 
 	// Click tracking for double/triple clicks
 	lastClickTime time.Time
@@ -207,7 +208,6 @@ func NewChat(com *common.Common, scrollbarMode string) *Chat {
 	c.list = l
 	c.mouseDownItem = -1
 	c.mouseDragItem = -1
-	c.hoveredIdx = -1
 	return c
 }
 
@@ -1420,31 +1420,34 @@ func (m *Chat) HandleMouseMove(x, y int) bool {
 	if m.mouseDown {
 		return false
 	}
-	idx := -1
+	var item list.Item
 	if itemIdx, _ := m.list.ItemIndexAtPosition(x, y); itemIdx >= 0 && m.isSelectable(itemIdx) {
-		if _, ok := m.list.ItemAt(itemIdx).(list.Hoverable); ok {
-			idx = itemIdx
+		candidate := m.list.ItemAt(itemIdx)
+		if _, ok := candidate.(list.Hoverable); ok {
+			item = candidate
 		}
 	}
-	return m.setHoveredItem(idx)
+	return m.setHovered(item)
 }
 
 // ClearHover drops the hover mark, e.g. when the pointer leaves the
 // transcript or a dialog takes the screen.
 func (m *Chat) ClearHover() bool {
-	return m.setHoveredItem(-1)
+	return m.setHovered(nil)
 }
 
-// setHoveredItem moves the hover mark and reports whether it changed.
-func (m *Chat) setHoveredItem(idx int) bool {
-	if idx == m.hoveredIdx {
+// setHovered moves the hover mark and reports whether it changed. The mark
+// follows the item, so list mutations that move items around leave it on
+// the item the pointer is over instead of on whatever took its index.
+func (m *Chat) setHovered(item list.Item) bool {
+	if item == m.hovered {
 		return false
 	}
-	if prev, ok := m.list.ItemAt(m.hoveredIdx).(list.Hoverable); ok {
+	if prev, ok := m.hovered.(list.Hoverable); ok {
 		prev.SetHovered(false)
 	}
-	m.hoveredIdx = idx
-	if next, ok := m.list.ItemAt(idx).(list.Hoverable); ok {
+	m.hovered = item
+	if next, ok := item.(list.Hoverable); ok {
 		next.SetHovered(true)
 	}
 	return true
@@ -1557,12 +1560,20 @@ func (m *Chat) HandleDelayedClick(msg DelayedClickMsg) bool {
 	return false
 }
 
-// HandleMouseUp handles mouse up events for the chat component.
+// HandleMouseUp handles mouse up events for the chat component. The
+// release point is the end of the gesture: motion samples are throttled at
+// the input boundary, so the last drag one can land well short of where the
+// button came up. The selection is extended to the release cell before the
+// drag ends, so what is copied is what the pointer covered.
 func (m *Chat) HandleMouseUp(x, y int) bool {
 	if !m.mouseDown {
 		return false
 	}
 
+	// A release outside the transcript (below it, or past its right edge)
+	// still belongs to the gesture: clamp into the viewport so the
+	// selection reaches the edge the pointer left from.
+	m.dragTo(x, min(max(y, 0), m.list.Height()-1))
 	m.mouseDown = false
 	return true
 }
@@ -1573,17 +1584,24 @@ func (m *Chat) HandleMouseDrag(x, y int) bool {
 		return false
 	}
 
+	return m.dragTo(x, y)
+}
+
+// dragTo moves the drag end to the cell at (x, y) and reports whether the
+// cell belongs to an item. Coordinates outside the viewport leave the drag
+// end where it was.
+func (m *Chat) dragTo(x, y int) bool {
 	if m.list.Len() == 0 {
 		return false
 	}
 
-	itemIdx, itemY := m.list.ItemIndexAtPosition(x, y)
+	itemIdx, itemY := m.list.ItemIndexAtPosition(max(x, 0), y)
 	if itemIdx < 0 {
 		return false
 	}
 
 	m.mouseDragItem = itemIdx
-	m.mouseDragX = x
+	m.mouseDragX = max(x, 0)
 	m.mouseDragY = itemY
 
 	return true

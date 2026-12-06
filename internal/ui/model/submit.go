@@ -2,6 +2,7 @@ package model
 
 import (
 	"fmt"
+	"maps"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
@@ -32,7 +33,19 @@ type promptReadyMsg struct {
 	forSession  string
 	content     string
 	attachments []message.Attachment
-	err         error
+	// draft is the editor prompt this one was written as. A send that
+	// is refused puts it back rather than losing it and its attachments.
+	draft editorDraft
+	err   error
+}
+
+// prompt is a message on its way to the agent: its text, the
+// attachments riding it, and - when it came from the editor - the
+// draft it was written as, kept until the send is accepted.
+type prompt struct {
+	content     string
+	attachments []message.Attachment
+	draft       editorDraft
 }
 
 // newSessionCreatedMsg carries the session created for the work started
@@ -83,7 +96,7 @@ func (m *UI) submitDraft(draft string) tea.Cmd {
 	}
 	inv, isInvocation := m.editorInvocation(draft)
 	if isInvocation && !m.hasInlineAttachments(draft) {
-		return m.sendDraft(draft, func(string, []message.Attachment) tea.Cmd { return m.invoke(inv) })
+		return m.sendDraft(draft, func(prompt) tea.Cmd { return m.invoke(inv) })
 	}
 	if m.submitPending {
 		return nil
@@ -119,12 +132,12 @@ func (m *UI) applySubmitChecked(msg submitCheckedMsg) tea.Cmd {
 		// starting a main-session turn. Its message arrives through the
 		// normal Created event, so the transcript picks it up without
 		// extra plumbing.
-		return m.sendDraft(msg.draft, func(value string, _ []message.Attachment) tea.Cmd {
-			return tea.Batch(m.steerAgent(value), m.loadPromptHistory())
+		return m.sendDraft(msg.draft, func(p prompt) tea.Cmd {
+			return tea.Batch(m.steerAgent(p.content), m.loadPromptHistory())
 		})
 	}
-	return m.sendDraft(msg.draft, func(value string, attachments []message.Attachment) tea.Cmd {
-		return tea.Batch(m.sendReadyMessage(value, attachments...), m.loadPromptHistory())
+	return m.sendDraft(msg.draft, func(p prompt) tea.Cmd {
+		return tea.Batch(m.sendMessage(p), m.loadPromptHistory())
 	})
 }
 
@@ -147,25 +160,34 @@ func (m *UI) draftRejection(draft string) tea.Cmd {
 // attachments ride references in the text and are swapped for their
 // payloads: paste tokens are stripped, mention text stays. An attachment
 // with nothing left to say is a prompt of its own, since the model reads
-// an image just as well as text.
-func (m *UI) sendDraft(draft string, send func(value string, attachments []message.Attachment) tea.Cmd) tea.Cmd {
+// an image just as well as text. The draft as it was written travels
+// with the prompt, so a refused send can put it back.
+func (m *UI) sendDraft(draft string, send func(prompt) tea.Cmd) tea.Cmd {
 	prevHeight := m.textarea.Height()
 	m.textarea.Reset()
 	heightCmd := m.handleTextareaHeightChange(prevHeight)
+	// The attachment store is copied, not handed on: resolving the draft
+	// empties it, and the copy is what a refused send restores.
+	kept := editorDraft{text: draft, shell: m.bangMode, inline: maps.Clone(m.inlineAttachments)}
 	value, attachments := m.resolveInlineAttachments(draft)
 	if len(value) == 0 && len(attachments) == 0 {
 		return heightCmd
 	}
 	m.randomizePlaceholders()
 	m.historyReset()
-	return tea.Batch(heightCmd, send(value, attachments))
+	return tea.Batch(heightCmd, send(prompt{content: value, attachments: attachments, draft: kept}))
 }
 
 // sendMessage sends a prompt to the current session once the off-thread
 // readiness check passes.
-func (m *UI) sendMessage(content string, attachments ...message.Attachment) tea.Cmd {
+func (m *UI) sendMessage(p prompt) tea.Cmd {
 	ws := m.com.Workspace
-	ready := promptReadyMsg{forSession: m.currentSessionID(), content: content, attachments: attachments}
+	ready := promptReadyMsg{
+		forSession:  m.currentSessionID(),
+		content:     p.content,
+		attachments: p.attachments,
+		draft:       p.draft,
+	}
 	return func() tea.Msg {
 		ctx, cancel := common.WorkspaceCallContext()
 		defer cancel()
@@ -175,14 +197,18 @@ func (m *UI) sendMessage(content string, attachments ...message.Attachment) tea.
 }
 
 // applyPromptReady sends a checked prompt to the session it was meant
-// for. One that raced a session switch is reported instead of landing in
-// a session it was not written for.
+// for. One the agent refuses, or one that raced a session switch, is
+// reported and put back in the editor instead of being lost with its
+// attachments.
 func (m *UI) applyPromptReady(msg promptReadyMsg) tea.Cmd {
 	if msg.err != nil {
-		return util.ReportError(msg.err)
+		return tea.Batch(util.ReportError(msg.err), m.restoreDraft(msg.draft, msg.forSession))
 	}
 	if msg.forSession != m.currentSessionID() {
-		return util.ReportWarn("The prompt was not sent: the session it was meant for is no longer open")
+		return tea.Batch(
+			util.ReportWarn("The prompt was not sent: the session it was meant for is no longer open"),
+			m.restoreDraft(msg.draft, msg.forSession),
+		)
 	}
 	return m.sendReadyMessage(msg.content, msg.attachments...)
 }

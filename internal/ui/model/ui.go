@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"image"
 	"log/slog"
+	"maps"
 	"math/rand"
 	"net/http"
 	"os"
@@ -549,6 +550,13 @@ type UI struct {
 		draft message.PromptHistoryEntry
 	}
 
+	// drafts holds the editor draft of every session the user left,
+	// keyed by session ID (empty for the landing screen, which is the
+	// editor belonging to no session yet). A switch replaces the editor
+	// the way it replaces the transcript, and going back puts the draft
+	// back; see saveDraft and applyDraft.
+	drafts sessionDrafts
+
 	// parentTitle holds the resolved parent session title for the breadcrumb.
 	// subagentColor holds this child session's subagent color, looked up from
 	// the runtime when the session loads.
@@ -1025,9 +1033,14 @@ func (m *UI) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.session.ID != m.sessionLoadRequested {
 			break
 		}
+		// The draft follows its session, the way the chat's view state
+		// does: the one being left keeps what was typed in it, and the
+		// one being opened gets its own back.
+		m.saveDraft()
 		m.resetSessionScope()
 		m.setState(uiChat, m.focus)
 		m.session = msg.session
+		cmds = append(cmds, m.applyDraft(m.drafts.take(m.session.ID)))
 		m.sessionFiles = msg.files
 		m.agentBusyCache.set(msg.busy)
 		// The memoized busy state and queued prompts were dropped with
@@ -1123,7 +1136,7 @@ func (m *UI) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.Name != "" {
 			content = message.FormatPromptInvocation(msg.Name, content)
 		}
-		cmds = append(cmds, m.sendMessage(content, msg.Attachments...))
+		cmds = append(cmds, m.sendMessage(prompt{content: content, attachments: msg.Attachments}))
 
 	case extensionCommandExpandedMsg:
 		cmds = append(cmds, util.CmdHandler(sendMessageMsg{Name: msg.Name, Content: msg.Prompt}))
@@ -2124,7 +2137,14 @@ func (m *UI) handleChildSessionMessage(event message.Message) tea.Cmd {
 }
 
 func (m *UI) handleDialogMsg(msg tea.Msg) tea.Cmd {
-	return m.handleAction(m.dialog.Update(msg))
+	action := m.dialog.Update(msg)
+	if action == nil {
+		// The dialog consumed the message without asking for anything, so
+		// the update changed nothing but what is drawn over the frame:
+		// the regions under it can be served from memory.
+		m.markScrollOnly()
+	}
+	return m.handleAction(action)
 }
 
 // handleAction carries out what a dialog, or a command invoked from the
@@ -2963,41 +2983,8 @@ func (m *UI) View() tea.View {
 	v.ReportFocus = m.caps.ReportFocusEvents
 	v.WindowTitle = home.Short(m.com.Workspace.WorkingDir())
 
-	key, cacheable := m.currentFrameKey()
-	if cacheable {
-		if content, cursor, ok := m.frames.get(key); ok {
-			v.Content = content
-			v.Cursor = cursor
-			m.applyProgressBar(&v)
-			return v
-		}
-	}
-
-	resizeScreenBuffer(&m.canvas, m.width, m.height)
-	v.Cursor = m.Draw(m.canvas, m.canvas.Bounds())
-
-	// Normalize newlines and trim trailing spaces in one pass: splitting
-	// first makes the global "\r\n" -> "\n" rewrite a per-line suffix
-	// trim, which saves two full-frame copies per uncached frame.
-	rendered := m.canvas.Render()
-	var out strings.Builder
-	out.Grow(len(rendered))
-	first := true
-	for line := range strings.SplitSeq(rendered, "\n") {
-		if !first {
-			out.WriteByte('\n')
-		}
-		first = false
-		out.WriteString(strings.TrimRight(strings.TrimSuffix(line, "\r"), " "))
-	}
-	content := out.String()
-
-	v.Content = content
-	if cacheable {
-		m.storeFrame(key, content, v.Cursor)
-	}
+	v.Content, v.Cursor = m.frameContent()
 	m.applyProgressBar(&v)
-
 	return v
 }
 
@@ -3071,6 +3058,10 @@ func (m *UI) ShortHelp() []key.Binding {
 		binds = append(binds, tab)
 		binds = append(binds, m.commandHints()...)
 		binds = append(binds, k.Models)
+		// ctrl+s routes wherever a dialog is not open, the prompt
+		// included, so the way to another session shows on the one hint
+		// row the user actually reads.
+		binds = append(binds, k.Sessions)
 		// Details only routes while the chat owns the keyboard: with the
 		// prompt focused, ctrl+d is forward-delete. The details dialog
 		// itself declares the close/toggle hints while open.
@@ -3112,6 +3103,7 @@ func (m *UI) ShortHelp() []key.Binding {
 			append(
 				m.commandHints(),
 				k.Models,
+				k.Sessions,
 			)...,
 		)
 		if m.focus == uiFocusEditor {
@@ -3121,7 +3113,7 @@ func (m *UI) ShortHelp() []key.Binding {
 
 	binds = append(
 		binds,
-		m.quitHintBinding(),
+		m.quitHint(),
 		k.Help,
 	)
 
@@ -3266,7 +3258,7 @@ func (m *UI) FullHelp() [][]key.Binding {
 		binds,
 		[]key.Binding{
 			help,
-			m.quitHintBinding(),
+			m.quitHint(),
 		},
 	)
 
@@ -3319,6 +3311,13 @@ func (m *UI) updateLayoutAndSize() {
 // batched by the caller.
 func (m *UI) handleTextareaHeightChange(prevHeight int) tea.Cmd {
 	if m.textarea.Height() == prevHeight {
+		return nil
+	}
+	// The editor band is clamped to what the frame can spare, so a
+	// textarea growing under that clamp changes its own height without
+	// moving anything on screen. Only a layout that actually moved pays
+	// the SetWidth and relayout.
+	if m.width > 0 && m.height > 0 && m.generateLayout(m.width, m.height) == m.layout {
 		return nil
 	}
 	m.updateLayoutAndSize()
@@ -3381,6 +3380,10 @@ func (m *UI) forwardMouseToTextarea(msg tea.MouseMsg) bool {
 		m.textarea.ExtendSelection(rel.X, rel.Y)
 		return true
 	case tea.MouseReleaseMsg:
+		// The release carries the final point: a drag that outran the
+		// motion throttle ends where the button came up, not where the
+		// last accepted motion sample did.
+		m.textarea.ExtendSelection(rel.X, rel.Y)
 		m.textarea.EndSelection()
 		m.textareaMouseSelecting = false
 		return true
@@ -4280,24 +4283,81 @@ func (m *UI) runShellCommandInternal(command string, isFirstMessage bool) tea.Cm
 	return tea.Batch(cmds...)
 }
 
+// quitStep is what the quit key does on its next press. The press and
+// the hint read it from here, so the row can never advertise a quit the
+// key would not perform.
+type quitStep uint8
+
+const (
+	// quitArms: an empty, idle editor arms the double-press window.
+	quitArms quitStep = iota
+	// quitNow: the window is armed, so the press quits.
+	quitNow
+	// quitDiscardsDraft: the press empties the editor instead of quitting.
+	quitDiscardsDraft
+	// quitBlocked: work in flight would be dropped by quitting, so the
+	// press is refused and names what to stop first.
+	quitBlocked
+)
+
+// quitStep reports what the next press of the quit key does.
+func (m *UI) quitStep() quitStep {
+	switch {
+	// The press spends itself on the draft, so it stays available while
+	// a run is in flight: discarding the draft drops nothing queued.
+	case m.textarea.Value() != "":
+		return quitDiscardsDraft
+	// A run or a queued prompt would be cut off or dropped by quitting.
+	// Taking the gate here also closes an armed window, so a press made
+	// while idle cannot quit once a run has started behind it.
+	case m.canStop():
+		return quitBlocked
+	case m.quitArm.state:
+		return quitNow
+	}
+	return quitArms
+}
+
 // quit handles the quit key press. Claude-style: with a drafted prompt
-// the first press just clears the input; with an empty input the first
+// the first press only discards the draft; with an empty input the first
 // press arms a short window and hints the user, and a second press
-// within the window quits without a confirmation dialog.
+// within the window quits without a confirmation dialog. Quitting is
+// refused while a run or a queued prompt would go with it.
 func (m *UI) quit() tea.Cmd {
-	if m.quitArm.state {
+	switch m.quitStep() {
+	case quitNow:
 		m.quitArm.clear()
 		return tea.Quit
+	case quitDiscardsDraft:
+		return tea.Batch(
+			util.ReportWarn("Draft discarded · press "+m.keyMap.Quit.Help().Key+" twice to quit"),
+			m.clearEditorDraft(),
+		)
+	case quitBlocked:
+		m.quitArm.clear()
+		return util.ReportWarn("A run is in progress · press " + m.keyMap.Chat.Cancel.Help().Key +
+			" twice to stop it, then quit")
 	}
-
-	if m.textarea.Value() != "" {
-		return m.clearEditorDraft()
-	}
-
 	return tea.Batch(
 		util.ReportWarn("Press "+m.keyMap.Quit.Help().Key+" again to quit"),
 		m.armQuit(),
 	)
+}
+
+// quitHint returns the quit binding labelled with what its next press
+// does: discarding a draft and stopping a run are not quit, so they do
+// not read as one.
+func (m *UI) quitHint() key.Binding {
+	quit := m.keyMap.Quit
+	switch m.quitStep() {
+	case quitNow:
+		quit.SetHelp(keys.HelpKeys(quit), "press again to quit")
+	case quitDiscardsDraft:
+		quit.SetHelp(keys.HelpKeys(quit), "discard draft")
+	case quitBlocked:
+		quit.SetHelp(keys.HelpKeys(quit), "stop the run first")
+	}
+	return quit
 }
 
 // openDialog opens a dialog by its ID.
@@ -4671,12 +4731,132 @@ func (m *UI) resetSessionScope() {
 	m.invalidatePromptQueue()
 }
 
+// maxSessionDrafts bounds how many sessions' drafts the UI keeps, for
+// the same reason maxChatViewStates bounds the transcripts' view
+// states: one kept for every session ever opened grows without limit
+// over a long-lived process. A session evicted past that reopens on an
+// empty editor, the way a fresh one does.
+const maxSessionDrafts = 16
+
+// editorDraft is a prompt as the editor holds it: the text with the
+// inline references it carries, the mode it was written in, and the
+// attachments those references point at. Saving it per session and
+// restoring one a rejected send gave up both need the whole thing, so a
+// restored draft is exactly the prompt that was written.
+type editorDraft struct {
+	text   string
+	shell  bool
+	inline map[string]inlineEntry
+}
+
+// sessionDraftEntry is one remembered session's draft.
+type sessionDraftEntry struct {
+	sessionID string
+	draft     editorDraft
+}
+
+// sessionDrafts remembers the drafts of the sessions the user left,
+// least recently left first. The session on screen is not in it: its
+// draft is stashed when it is left and taken back when it is opened
+// again.
+type sessionDrafts struct {
+	entries []sessionDraftEntry
+}
+
+// put remembers a left session's draft as the most recently left,
+// evicting the least recently left beyond maxSessionDrafts.
+func (s *sessionDrafts) put(sessionID string, d editorDraft) {
+	s.forget(sessionID)
+	s.entries = append(s.entries, sessionDraftEntry{sessionID: sessionID, draft: d})
+	if over := len(s.entries) - maxSessionDrafts; over > 0 {
+		s.entries = slices.Delete(s.entries, 0, over)
+	}
+}
+
+// take removes and returns a session's remembered draft, the zero draft
+// (an empty editor) when there is none.
+func (s *sessionDrafts) take(sessionID string) editorDraft {
+	i := s.index(sessionID)
+	if i < 0 {
+		return editorDraft{}
+	}
+	d := s.entries[i].draft
+	s.entries = slices.Delete(s.entries, i, i+1)
+	return d
+}
+
+func (s *sessionDrafts) forget(sessionID string) {
+	if i := s.index(sessionID); i >= 0 {
+		s.entries = slices.Delete(s.entries, i, i+1)
+	}
+}
+
+func (s *sessionDrafts) index(sessionID string) int {
+	return slices.IndexFunc(s.entries, func(e sessionDraftEntry) bool { return e.sessionID == sessionID })
+}
+
+// captureDraft records the editor as it stands.
+func (m *UI) captureDraft() editorDraft {
+	return editorDraft{text: m.textarea.Value(), shell: m.bangMode, inline: maps.Clone(m.inlineAttachments)}
+}
+
+// saveDraft stashes the editor's draft under the session it belongs to,
+// so a switch away does not carry it into another session.
+func (m *UI) saveDraft() {
+	m.drafts.put(m.currentSessionID(), m.captureDraft())
+}
+
+// applyDraft makes a remembered draft the editor's, attachments and
+// mode included. The zero draft empties the editor: a session that has
+// no draft of its own opens on a pristine prompt, not on the one left
+// behind in another session.
+func (m *UI) applyDraft(d editorDraft) tea.Cmd {
+	prevHeight := m.textarea.Height()
+	m.textarea.Reset()
+	m.textarea.InsertString(d.text)
+	m.textarea.MoveToEnd()
+	m.inlineAttachments = maps.Clone(d.inline)
+	heightCmd := m.handleTextareaHeightChange(prevHeight)
+	m.setShellMode(d.shell)
+	m.historyReset()
+	return heightCmd
+}
+
+// restoreDraft puts a prompt a send gave up back in front of the user,
+// on top of whatever has been typed since, with the attachments its
+// references point at. One written for a session the user has left
+// waits in that session's slot instead of landing in another session's
+// editor, and returns when they go back to it.
+func (m *UI) restoreDraft(d editorDraft, forSession string) tea.Cmd {
+	if d.text == "" {
+		return nil
+	}
+	if forSession != m.currentSessionID() {
+		m.drafts.put(forSession, d)
+		return nil
+	}
+	if m.inlineAttachments == nil {
+		m.inlineAttachments = make(map[string]inlineEntry, len(d.inline))
+	}
+	maps.Copy(m.inlineAttachments, d.inline)
+	empty := m.textarea.Value() == ""
+	cmd := m.restorePrompts([]string{d.text})
+	if empty {
+		// The restored prompt was a shell command, and nothing else is
+		// in the editor to disagree about the mode.
+		m.setShellMode(d.shell)
+	}
+	return cmd
+}
+
 func (m *UI) newSession() tea.Cmd {
 	if !m.hasSession() {
 		return nil
 	}
 
 	m.resetSessionScope()
+	// The draft belongs to the session being left, not to the fresh one.
+	m.saveDraft()
 	m.session = nil
 	m.sessionLoadRequested = ""
 	m.sessionFiles = nil
@@ -4698,6 +4878,10 @@ func (m *UI) newSession() tea.Cmd {
 		m.loadPromptHistory(),
 		m.reportCurrentSession(""),
 		cmd,
+		// The landing editor is its own slot: going back to a session
+		// restores that session's draft, and coming here brings back
+		// whatever was typed before a session existed.
+		m.applyDraft(m.drafts.take("")),
 	)
 }
 

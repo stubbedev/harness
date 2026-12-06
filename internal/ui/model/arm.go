@@ -3,10 +3,8 @@ package model
 import (
 	"time"
 
-	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
 
-	"github.com/stubbedev/harness/internal/ui/keys"
 )
 
 const quitTimerDuration = 1 * time.Second
@@ -53,11 +51,3 @@ func (m *UI) armQuit() tea.Cmd {
 	})
 }
 
-// quitHintBinding returns the quit binding, relabelled while armed.
-func (m *UI) quitHintBinding() key.Binding {
-	quit := m.keyMap.Quit
-	if m.quitArm.state {
-		quit.SetHelp(keys.HelpKeys(quit), "press again to quit")
-	}
-	return quit
-}

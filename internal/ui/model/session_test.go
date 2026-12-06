@@ -3,6 +3,7 @@ package model
 import (
 	"context"
 	"errors"
+	"math/rand/v2"
 	"strings"
 	"testing"
 
@@ -144,6 +145,43 @@ func stripANSI(s string) string {
 		b.WriteByte(s[i])
 	}
 	return b.String()
+}
+
+func TestLoadSessionFilesOrdersEqualTimestampsByPath(t *testing.T) {
+	t.Parallel()
+
+	paths := []string{"gamma.go", "alpha.go", "beta.go"}
+	for range 20 {
+		files := make([]history.File, 0, len(paths))
+		for _, path := range paths {
+			files = append(files, history.File{Path: path, Version: 1, UpdatedAt: 7})
+		}
+		rand.Shuffle(len(files), func(i, j int) { files[i], files[j] = files[j], files[i] })
+
+		m := &UI{com: &common.Common{Workspace: &getSessionWorkspace{sessionFiles: files}}}
+		loaded, err := m.loadSessionFiles(context.Background(), "session-1")
+		require.NoError(t, err)
+
+		got := make([]string, 0, len(loaded))
+		for _, f := range loaded {
+			got = append(got, f.FirstVersion.Path)
+		}
+		require.Equal(t, []string{"alpha.go", "beta.go", "gamma.go"}, got,
+			"equal timestamps must not leave the order to map iteration")
+	}
+}
+
+func TestFileListNamesFilesOutOfView(t *testing.T) {
+	t.Parallel()
+
+	st := minimalFileStyles()
+	files := []SessionFile{
+		{FirstVersion: history.File{Path: "a.go"}, Additions: 1},
+		{FirstVersion: history.File{Path: "b.go"}, Additions: 1},
+	}
+	got := stripANSI(fileList(st, "", files, 20, 1))
+
+	require.Contains(t, got, "…1 more file")
 }
 
 func TestFetchParentMeta_ReturnsTitleAndColor(t *testing.T) {

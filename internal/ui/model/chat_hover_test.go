@@ -7,7 +7,9 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/stretchr/testify/require"
+	"github.com/stubbedev/harness/internal/message"
 	"github.com/stubbedev/harness/internal/subagents"
+	"github.com/stubbedev/harness/internal/ui/chat"
 )
 
 func mouseMotion(x, y int) tea.MouseMotionMsg {
@@ -54,7 +56,81 @@ func TestChatHoverIgnoresDragAndClearsOnRebuild(t *testing.T) {
 	u.chat.mouseDown = false
 	require.True(t, u.chat.HandleMouseMove(0, 0))
 	u.chat.SetMessages("", commandToolItem(u, "t2", "pwd"))
-	require.Equal(t, -1, u.chat.hoveredIdx, "a rebuilt list drops the old hover index")
+	require.Nil(t, u.chat.hovered, "a rebuilt list drops the old hover mark")
+	require.NotContains(t, u.chat.list.Render(), u.com.Styles.Messages.ToolCallHovered.Render())
+}
+
+// yOfItem returns the first viewport row showing the item at idx.
+func yOfItem(t *testing.T, u *UI, idx int) int {
+	t.Helper()
+	for y := range u.chat.list.Height() {
+		if got, _ := u.chat.list.ItemIndexAtPosition(0, y); got == idx {
+			return y
+		}
+	}
+	t.Fatalf("item %d is not in view", idx)
+	return 0
+}
+
+// groupIndexOf returns the index of the run holding the given tool call.
+func groupIndexOf(t *testing.T, u *UI, id string) int {
+	t.Helper()
+	for i := range u.chat.Len() {
+		if c, ok := u.chat.list.ItemAt(i).(chat.ToolGroupContainer); ok && c.ChildTool(id) != nil {
+			return i
+		}
+	}
+	t.Fatalf("no run holds %s", id)
+	return -1
+}
+
+// TestChatHoverFollowsItemAcrossSpinnerSweep pins #155: a tool call that
+// lands while a spinner sits above the hovered item sweeps the spinner to
+// the end of the list, renumbering every item. The mark must stay on the
+// item under the pointer.
+func TestChatHoverFollowsItemAcrossSpinnerSweep(t *testing.T) {
+	t.Parallel()
+	u := newTestUI()
+	spinner := chat.NewAssistantMessageItem(u.com.Styles, &message.Message{ID: "spin", Role: message.Assistant})
+	u.chat.SetMessages("", spinner, commandToolItem(u, "t1", "ls"))
+	u.chat.SetSize(80, 10)
+	require.Equal(t, 2, u.chat.Len())
+	require.Equal(t, 1, groupIndexOf(t, u, "t1"))
+
+	marked := u.chat.list.ItemAt(1)
+	require.True(t, u.chat.HandleMouseMove(0, yOfItem(t, u, 1)))
+	require.Equal(t, marked, u.chat.hovered)
+
+	// Another call joins the run; the spinner is swept below it.
+	u.chat.AppendMessages(commandToolItem(u, "t2", "pwd"))
+	require.Equal(t, 0, groupIndexOf(t, u, "t2"), "the spinner moved below the run")
+	require.Equal(t, marked, u.chat.hovered, "the mark belongs to the item, not its index")
+	require.NotEqual(t, marked, spinner, "the spinner was never hoverable")
+	require.Contains(t, u.chat.list.Render(), u.com.Styles.Messages.ToolCallHovered.Render())
+}
+
+// TestChatHoverFollowsGroupAcrossFold pins the fold half of #155: folding
+// another call into the hovered run keeps the mark on the group, and leaves
+// no mark on whatever item the group used to be indexed under.
+func TestChatHoverFollowsGroupAcrossFold(t *testing.T) {
+	t.Parallel()
+	u := newTestUI()
+	u.chat.SetMessages("", commandToolItem(u, "t1", "ls"))
+	u.chat.SetSize(80, 10)
+	group := u.chat.list.ItemAt(0)
+	require.True(t, u.chat.HandleMouseMove(0, yOfItem(t, u, 0)))
+	require.Equal(t, group, u.chat.hovered)
+
+	u.chat.AppendMessages(commandToolItem(u, "t2", "pwd"), commandToolItem(u, "t3", "cat"))
+	require.Equal(t, 1, u.chat.Len(), "the calls fold into one group")
+	require.Equal(t, group, u.chat.list.ItemAt(0))
+	require.Equal(t, group, u.chat.hovered)
+	require.Contains(t, u.chat.list.Render(), u.com.Styles.Messages.ToolCallHovered.Render())
+
+	// Folding leaves nothing else marked: every other item is off the
+	// pointer, so moving it away clears the group's mark.
+	require.True(t, u.chat.HandleMouseMove(0, 9))
+	require.Nil(t, u.chat.hovered)
 	require.NotContains(t, u.chat.list.Render(), u.com.Styles.Messages.ToolCallHovered.Render())
 }
 
@@ -100,15 +176,15 @@ func TestUpdateHoverRoutesRegions(t *testing.T) {
 
 	u.updateHover(mouseMotion(0, 0))
 	require.Equal(t, -1, u.taskHoverY)
-	require.NotEqual(t, -1, u.chat.hoveredIdx)
+	require.NotNil(t, u.chat.hovered)
 
 	u.updateHover(mouseMotion(0, 8))
 	require.Equal(t, 0, u.taskHoverY)
-	require.Equal(t, -1, u.chat.hoveredIdx)
+	require.Nil(t, u.chat.hovered)
 
 	u.updateHover(mouseMotion(0, 20))
 	require.Equal(t, -1, u.taskHoverY)
-	require.Equal(t, -1, u.chat.hoveredIdx)
+	require.Nil(t, u.chat.hovered)
 }
 
 // TestHoverMotionReusesFrameWhenNothingChanged pins the cost of

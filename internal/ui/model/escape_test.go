@@ -143,30 +143,104 @@ func TestEscapeWindowExpiryResetsCount(t *testing.T) {
 	require.False(t, m.dialog.ContainsDialog(dialog.RewindID))
 }
 
-func TestEscapeOwnedByDraftAndHistoryWhenIdle(t *testing.T) {
+// TestEscapeOwnedByTheEditorsOwnState pins the meanings escape keeps in
+// the editor: browsing prompt history, a selection to drop. A draft is
+// not one of them - escape does nothing to the text - so it never
+// swallows the stop, and the key is armed only by a press the editor did
+// not take.
+func TestEscapeOwnedByTheEditorsOwnState(t *testing.T) {
 	pinTTLs(t)
 
 	m := newBusyUI(&countingWorkspace{ready: true})
 	warmCaches(m, false)
 
-	m.textarea.InsertString("draft")
-	consumed, _ := m.handleEscape()
-	require.False(t, consumed, "a draft owns the press")
-	require.Zero(t, m.esc.state)
-	m.textarea.Reset()
-
 	m.promptHistory.messages = []message.PromptHistoryEntry{{Text: "older prompt"}}
 	m.promptHistory.pos = 1
-	consumed, _ = m.handleEscape()
+	consumed, _ := m.handleEscape()
 	require.False(t, consumed, "history browsing owns the press")
 	require.Zero(t, m.esc.state)
 	m.promptHistory.pos = 0
 
-	m.focus = uiFocusMain
+	m.textarea.InsertString("draft")
+	m.textarea.SelectAll()
 	consumed, _ = m.handleEscape()
-	require.False(t, consumed, "escape counts only from the editor")
+	require.False(t, consumed, "a selection to drop owns the press")
+	require.Zero(t, m.esc.state)
+	m.textarea.ClearSelection()
+
+	consumed, _ = m.handleEscape()
+	require.True(t, consumed, "plain draft text gives the press to the countdown")
+	require.Equal(t, 1, m.esc.state)
+
+	m.focus = uiFocusMain
+	m.esc.clear()
+	consumed, _ = m.handleEscape()
+	require.False(t, consumed, "escape counts only from the editor, or from the transcript with something to stop")
 	_, ok := m.escHintBinding()
 	require.False(t, ok, "and is hinted only there")
+}
+
+// TestEscapeSelectionClearsInsteadOfArmingWhileBusy is #220: with a run in
+// flight the first press still drops the editor's selection, and only a
+// press the editor did not take arms the stop.
+func TestEscapeSelectionClearsInsteadOfArmingWhileBusy(t *testing.T) {
+	pinTTLs(t)
+
+	ws := &countingWorkspace{ready: true, agentBusy: true}
+	m := newBusyUI(ws)
+	warmCaches(m, true)
+	m.textarea.InsertString("draft")
+	m.textarea.SelectAll()
+
+	runCmds(m, pressEsc(m))
+	require.Zero(t, m.esc.state, "the editor's selection takes the first press")
+	require.False(t, m.textarea.HasSelection(), "the selection is dropped")
+	require.Equal(t, "draft", m.textarea.Value())
+	require.Zero(t, ws.cancelCalls)
+
+	runCmds(m, pressEsc(m))
+	runCmds(m, pressEsc(m))
+	require.Equal(t, 1, ws.cancelCalls, "the presses after the selection still stop the run")
+}
+
+// TestEscapeStopsFromTheTranscript is #182: a run watched from the chat is
+// stopped from there, without moving focus to the prompt first, and the
+// hint is shown where the key is routed.
+func TestEscapeStopsFromTheTranscript(t *testing.T) {
+	pinTTLs(t)
+
+	ws := &countingWorkspace{ready: true, agentBusy: true}
+	m := newBusyUI(ws)
+	warmCaches(m, true)
+	m.focus = uiFocusMain
+
+	require.Equal(t, "press twice to stop", escHint(t, m), "the transcript hints the stop it routes")
+	runCmds(m, pressEsc(m))
+	require.Equal(t, 1, m.esc.state)
+	require.Equal(t, "press again to stop", escHint(t, m))
+	require.Zero(t, ws.cancelCalls, "the first press stops nothing")
+
+	runCmds(m, pressEsc(m))
+	require.Equal(t, 1, ws.cancelCalls, "the second press stops the run")
+}
+
+// TestEscapeFromIdleTranscriptLeavesTheGroup: with nothing to stop the
+// transcript keeps its own escape meaning - going out one level of a tool
+// group - and hints no stop.
+func TestEscapeFromIdleTranscriptLeavesTheGroup(t *testing.T) {
+	pinTTLs(t)
+
+	ws := &countingWorkspace{ready: true}
+	m := newBusyUI(ws)
+	warmCaches(m, false)
+	m.focus = uiFocusMain
+
+	_, ok := m.escHintBinding()
+	require.False(t, ok, "an idle transcript hints no stop")
+	consumed, _ := m.handleEscape()
+	require.False(t, consumed, "the transcript keeps the press")
+	require.Zero(t, m.esc.state)
+	require.Zero(t, ws.cancelCalls)
 }
 
 func TestEscapeStopsDespiteDraftWhileBusy(t *testing.T) {

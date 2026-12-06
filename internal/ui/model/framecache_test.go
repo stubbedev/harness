@@ -1,10 +1,13 @@
 package model
 
 import (
+	"fmt"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
+	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/stretchr/testify/require"
@@ -162,6 +165,69 @@ func (d stubDialog) ID() dialog.ID {
 }
 func (stubDialog) HandleMsg(tea.Msg) dialog.Action          { return nil }
 func (stubDialog) Draw(uv.Screen, uv.Rectangle) *tea.Cursor { return nil }
+
+// boxDialog is a dialog shaped like the real ones: an opaque bordered panel
+// that moves its cursor and grows on keystrokes, and whose keys show up in
+// the status bar's hint row. A test can tell two of its frames apart, which
+// is what a dialog keystroke has to produce.
+type boxDialog struct {
+	lines []string
+	sel   int
+}
+
+func newBoxDialog(rows int) *boxDialog {
+	d := &boxDialog{}
+	for i := range rows {
+		d.lines = append(d.lines, fmt.Sprintf("row %d", i))
+	}
+	return d
+}
+
+func (d *boxDialog) ID() dialog.ID { return "box" }
+
+func (d *boxDialog) HandleMsg(msg tea.Msg) dialog.Action {
+	key, ok := msg.(tea.KeyPressMsg)
+	if !ok {
+		return nil
+	}
+	switch key.Code {
+	case tea.KeyDown:
+		d.sel = min(d.sel+1, len(d.lines)-1)
+	case tea.KeyUp:
+		d.sel = max(d.sel-1, 0)
+	default:
+		d.lines = append(d.lines, "typed")
+	}
+	return nil
+}
+
+func (d *boxDialog) ShortHelp() []key.Binding {
+	return []key.Binding{
+		key.NewBinding(key.WithKeys("esc"), key.WithHelp("esc", "close")),
+		key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "pick")),
+	}
+}
+
+const boxDialogWidth = 24
+
+func (d *boxDialog) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
+	inner := boxDialogWidth - 2
+	lines := make([]string, 0, len(d.lines)+2)
+	lines = append(lines, "┌"+strings.Repeat("─", inner)+"┐")
+	for i, line := range d.lines {
+		marker := "  "
+		if i == d.sel {
+			marker = "> "
+		}
+		text := marker + line
+		lines = append(lines, "│"+text+strings.Repeat(" ", max(inner-len(text), 0))+"│")
+	}
+	lines = append(lines, "└"+strings.Repeat("─", inner)+"┘")
+
+	rect := dialog.AnchorRect(area, boxDialogWidth, len(lines))
+	uv.NewStyledString(strings.Join(lines, "\n")).Draw(scr, rect)
+	return nil
+}
 
 // focusableTestItem is a testMessageItem that participates in selection so
 // the chat scroll handlers behave as they do with real message items.
@@ -321,20 +387,167 @@ func TestView_LayoutChangeDuringDrawIsNotStoredUnderStaleKey(t *testing.T) {
 	require.Equal(t, 1, u.frames.Len())
 }
 
-func TestView_DialogDisablesCache(t *testing.T) {
+// TestView_MemoizesTheFrameItComposes pins that View goes through
+// frameContent: opening a dialog drops the frame rendered without it, the
+// dialog frame is memoized on its own, and a scroll-only update serves it.
+func TestView_MemoizesTheFrameItComposes(t *testing.T) {
 	t.Parallel()
 	u := newFrameTestUI(t)
 	u.View()
 	require.Equal(t, 1, u.frames.Len())
 
-	u.dialog.OpenDialog(stubDialog{})
-	u.View()
-	require.Equal(t, 0, u.frames.Len(), "opening a dialog must drop memoized frames")
+	u.dialog.OpenDialog(newBoxDialog(4))
+	view := u.View()
+	require.Contains(t, view.Content, "row 0")
+	require.Equal(t, 1, u.frames.Len(), "the dialog frame replaces the one drawn without it")
+	hits := u.frames.hits
 
 	u.markScrollOnly()
-	u.View()
+	view = u.View()
+	require.Equal(t, hits+1, u.frames.hits, "a dialog frame is served while the stack is unchanged")
+	require.Contains(t, view.Content, "row 0")
+}
+
+// TestFrameContent_DialogFramesAreMemoized pins #200: a dialog no longer
+// turns the frame cache off. Opening one drops the frames rendered without
+// it, and the frames rendered with it are memoized.
+func TestFrameContent_DialogFramesAreMemoized(t *testing.T) {
+	t.Parallel()
+	u := newFrameTestUI(t)
+	u.frameContent()
+	require.Equal(t, 1, u.frames.Len())
+
+	u.dialog.OpenDialog(newBoxDialog(4))
+	u.frameContent()
+	require.Equal(t, 1, u.frames.Len(), "the dialog frame is memoized on its own")
 	require.Equal(t, 0, u.frames.hits)
-	require.Equal(t, 0, u.frames.Len(), "frames must not be memoized while a dialog is open")
+
+	u.markScrollOnly()
+	u.frameContent()
+	require.Equal(t, 1, u.frames.hits, "a frame with a dialog is served from the cache")
+
+	u.dialog.CloseFrontDialog()
+	u.frameContent()
+	require.Equal(t, 1, u.frames.Len(), "closing the dialog must drop its frames")
+	require.Equal(t, 1, u.frames.hits)
+}
+
+// TestFrameContent_DialogKeystrokeDoesNotRerenderTranscript pins the point
+// of memoizing the regions under a dialog: a keystroke that changes the
+// dialog redraws the dialog and the status hints, and touches nothing else.
+func TestFrameContent_DialogKeystrokeDoesNotRerenderTranscript(t *testing.T) {
+	t.Parallel()
+	u := newFrameTestUI(t)
+	u.chat.SetMessages("", benchTranscript(u, 4)...)
+	u.updateLayoutAndSize()
+	u.chat.ScrollToBottom()
+	u.dialog.OpenDialog(newBoxDialog(5))
+
+	first := viewCheckedContent(t, u, "dialog frame")
+	require.Contains(t, first, "row 0")
+
+	// The chat records its last drawn output. Dropping it turns "did Draw
+	// run?" into a check the next frame answers; the oracle frame below
+	// is drawn only after that check.
+	u.chat.drawCache = nil
+	u.beginFrameUpdate()
+	u.dialog.DialogLast().HandleMsg(tea.KeyPressMsg{Code: tea.KeyDown})
+	// A message the dialog consumed changes nothing under it. ui.go marks
+	// such an update scroll-only so the memoized regions are reused; this
+	// stands in for that hook until View is wired to frameContent.
+	u.markScrollOnly()
+	sec, _ := u.frameContent()
+	require.Nil(t, u.chat.drawCache, "a dialog keystroke must not redraw the transcript")
+	require.Equal(t, 1, u.frames.hits, "the keystroke frame comes from the cache")
+	require.Equal(t, oracleFrame(u), sec, "the composited frame must match a plain draw")
+	require.NotEqual(t, first, sec, "the dialog itself must be redrawn")
+	require.Contains(t, sec, "row 1")
+}
+
+// TestFrameContent_DialogMatchesUncachedFrame is the oracle for the
+// composited path: whatever the cache does, the frame it serves must be
+// the frame a plain draw produces, dialog and status hints included.
+func TestFrameContent_DialogMatchesUncachedFrame(t *testing.T) {
+	t.Parallel()
+	u := newFrameTestUI(t)
+	u.chat.SetMessages("", benchTranscript(u, 3)...)
+	u.updateLayoutAndSize()
+	u.chat.ScrollToBottom()
+	u.dialog.OpenDialog(newBoxDialog(6))
+
+	views := func(u *UI) (string, string) {
+		cached, _ := u.frameContent()
+		return cached, oracleFrame(u)
+	}
+
+	cached, plain := views(u)
+	require.Equal(t, plain, cached)
+
+	// Every keystroke and every status change must still match: the
+	// cached path rebuilds from the memoized regions each time.
+	for _, msg := range []tea.KeyPressMsg{
+		{Code: tea.KeyDown},
+		{Code: tea.KeyDown},
+		{Code: 'x', Text: "x"},
+		{Code: tea.KeyUp},
+	} {
+		u.beginFrameUpdate()
+		u.dialog.DialogLast().HandleMsg(msg)
+		u.markScrollOnly()
+		cached, plain = views(u)
+		require.Equal(t, plain, cached)
+		require.Positive(t, u.frames.hits, "the dialog frames are memoized")
+	}
+}
+
+// viewCheckedContent renders a frame through the cache and requires it to
+// agree with the same frame drawn without the cache.
+func viewCheckedContent(t *testing.T, u *UI, what string) string {
+	t.Helper()
+	got, _ := u.frameContent()
+	require.Equal(t, oracleFrame(u), got, "memoized frame differs from a plain draw after %s", what)
+	return got
+}
+
+// TestFrameContent_DialogResizeLeavesNoStaleCells pins the composited path
+// when the stack's rectangle changes: rows the previous dialog painted come
+// back from the memoized regions, and rows the new one paints are rebuilt.
+func TestFrameContent_DialogResizeLeavesNoStaleCells(t *testing.T) {
+	t.Parallel()
+	u := newFrameTestUI(t)
+	u.chat.SetMessages("", benchTranscript(u, 2)...)
+	u.updateLayoutAndSize()
+
+	u.dialog.OpenDialog(newBoxDialog(14))
+	big := viewCheckedContent(t, u, "large dialog")
+	u.dialog.CloseFrontDialog()
+	u.dialog.OpenDialog(newBoxDialog(2))
+	small := viewCheckedContent(t, u, "small dialog")
+
+	require.NotEqual(t, big, small)
+	require.Contains(t, small, "row 1")
+	require.NotContains(t, small, "row 13", "the old dialog's rows must not survive")
+}
+
+// TestFrameContent_DialogWithoutHints pins the status row when the front
+// dialog offers no hints of its own: the plain view's hint row must not
+// survive under it.
+func TestFrameContent_DialogWithoutHints(t *testing.T) {
+	t.Parallel()
+	u := newFrameTestUI(t)
+	u.chat.SetMessages("", benchTranscript(u, 2)...)
+	u.updateLayoutAndSize()
+	u.dialog.OpenDialog(stubDialog{})
+	viewCheckedContent(t, u, "dialog with no hints")
+}
+
+// oracleFrame renders the current state with memoization off.
+func oracleFrame(u *UI) string {
+	frames := u.frames
+	u.frames = nil
+	content, _ := u.frameContent()
+	u.frames = frames
+	return content
 }
 
 func TestFrameGC_ArmsOnceAndDrainsWhenIdle(t *testing.T) {
@@ -465,11 +678,10 @@ func TestUpdate_DirtyFromNonCacheableViewResetsNextScrollOnlyView(t *testing.T) 
 	u.markScrollOnly()
 	u.updateSize()
 	u.View()
-	require.Equal(t, 0, u.frames.Len())
+	hits := u.frames.hits
 
 	u.dialog.CloseFrontDialog()
 	u.markScrollOnly()
 	u.View()
-	require.Equal(t, 0, u.frames.hits)
-	require.Equal(t, 1, u.frames.Len())
+	require.Equal(t, hits, u.frames.hits, "the dialog's frame must not be served once it is gone")
 }

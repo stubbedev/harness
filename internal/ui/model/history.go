@@ -76,6 +76,12 @@ func (m *UI) handleHistoryDown(msg tea.Msg) tea.Cmd {
 // handleHistoryEscape handles escape for exiting history navigation.
 func (m *UI) handleHistoryEscape(msg tea.Msg) tea.Cmd {
 	prevHeight := m.textarea.Height()
+	// A selection is the editor's own transient state, so escape drops it
+	// before the key means anything else.
+	if m.textarea.HasSelection() {
+		m.textarea.ClearSelection()
+		return nil
+	}
 	// Return to current draft when browsing history.
 	if m.promptHistory.pos > 0 {
 		m.promptHistory.pos = 0

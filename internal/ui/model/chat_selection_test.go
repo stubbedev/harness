@@ -97,3 +97,28 @@ func TestChat_MouseClickPinsManualSelection(t *testing.T) {
 	require.True(t, u.chat.HasManualSelection(), "clicking an older item must pin the selection")
 	require.NotEqual(t, u.chat.Len()-1, u.chat.Selected())
 }
+
+// TestChat_SelectionReachesReleasePoint pins #153: motion samples are
+// throttled at the input boundary, so the last drag one can sit short of
+// where the button came up. The release point is part of the gesture, and a
+// drag that only reaches it on release still selects.
+func TestChat_SelectionReachesReleasePoint(t *testing.T) {
+	t.Parallel()
+	u := newFrameTestUI(t)
+	u.chat.SetMessages("", &focusableTestItem{testMessageItem: testMessageItem{id: "a", text: "abcdefghijklmnop"}})
+	u.updateLayoutAndSize()
+	u.chat.ScrollToTop()
+
+	handled, _ := u.chat.HandleMouseDown(2, 0)
+	require.True(t, handled)
+	// The throttled motion sample that would have carried the pointer to
+	// the release cell never arrived; the only drag state is the press.
+	require.True(t, u.chat.HandleMouseDrag(2, 0))
+	require.False(t, u.chat.HasHighlight(), "a press and release on one cell selects nothing")
+
+	require.True(t, u.chat.HandleMouseUp(10, 0))
+	_, _, startCol, _, _, endCol := u.chat.getHighlightRange()
+	require.Equal(t, 2, startCol)
+	require.Equal(t, 11, endCol, "the selection must end one past the release cell")
+	require.True(t, u.chat.HasHighlight(), "the release point completes the selection")
+}

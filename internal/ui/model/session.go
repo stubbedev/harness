@@ -1,10 +1,10 @@
 package model
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
-	"path/filepath"
 	"slices"
 	"strings"
 
@@ -12,7 +12,6 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/stubbedev/harness/internal/diff"
-	"github.com/stubbedev/harness/internal/fsext"
 	"github.com/stubbedev/harness/internal/history"
 	"github.com/stubbedev/harness/internal/message"
 	"github.com/stubbedev/harness/internal/session"
@@ -225,13 +224,12 @@ func (m *UI) loadSessionFiles(ctx context.Context, sessionID string) ([]SessionF
 	}
 
 	slices.SortFunc(sessionFiles, func(a, b SessionFile) int {
-		if a.LatestVersion.UpdatedAt > b.LatestVersion.UpdatedAt {
-			return -1
+		if c := cmp.Compare(b.LatestVersion.UpdatedAt, a.LatestVersion.UpdatedAt); c != 0 {
+			return c
 		}
-		if a.LatestVersion.UpdatedAt < b.LatestVersion.UpdatedAt {
-			return 1
-		}
-		return 0
+		// A burst of writes lands several files on the same timestamp;
+		// the path keeps the list from following map iteration order.
+		return cmp.Compare(a.FirstVersion.Path, b.FirstVersion.Path)
 	})
 	return sessionFiles, nil
 }
@@ -303,7 +301,7 @@ func (m *UI) filesInfo(cwd string, width, maxItems int, isSection bool) string {
 }
 
 // fileList renders a list of files with their diff statistics, truncating to
-// maxItems and showing a "...and N more" message if needed.
+// maxItems and naming how many files are out of view.
 func fileList(t *styles.Styles, cwd string, filesWithChanges []SessionFile, width, maxItems int) string {
 	if maxItems <= 0 {
 		return ""
@@ -318,21 +316,17 @@ func fileList(t *styles.Styles, cwd string, filesWithChanges []SessionFile, widt
 		}
 
 		// Build stats string with colors
-		var statusParts []string
-		if f.Additions > 0 {
-			statusParts = append(statusParts, t.Files.Additions.Render(fmt.Sprintf("+%d", f.Additions)))
+		parts := common.DiffStatParts(f.Additions, f.Deletions)
+		for i, part := range parts {
+			if strings.HasPrefix(part, "+") {
+				parts[i] = t.Files.Additions.Render(part)
+			} else {
+				parts[i] = t.Files.Deletions.Render(part)
+			}
 		}
-		if f.Deletions > 0 {
-			statusParts = append(statusParts, t.Files.Deletions.Render(fmt.Sprintf("-%d", f.Deletions)))
-		}
-		extraContent := strings.Join(statusParts, " ")
+		extraContent := strings.Join(parts, " ")
 
-		// Format file path
-		filePath := f.FirstVersion.Path
-		if rel, err := filepath.Rel(cwd, filePath); err == nil {
-			filePath = rel
-		}
-		filePath = fsext.DirTrim(filePath, 2)
+		filePath := common.ShortPath(cwd, f.FirstVersion.Path)
 		suffix := ""
 		if extraContent != "" {
 			suffix = " " + extraContent
@@ -351,7 +345,7 @@ func fileList(t *styles.Styles, cwd string, filesWithChanges []SessionFile, widt
 
 	if len(filesWithChanges) > maxItems {
 		remaining := len(filesWithChanges) - maxItems
-		renderedFiles = append(renderedFiles, t.Files.TruncationHint.Render(fmt.Sprintf("…and %d more", remaining)))
+		renderedFiles = append(renderedFiles, t.Files.TruncationHint.Render("…"+common.MoreCount(remaining, "file")))
 	}
 
 	return lipgloss.JoinVertical(lipgloss.Left, renderedFiles...)

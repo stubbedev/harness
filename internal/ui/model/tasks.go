@@ -314,7 +314,27 @@ func (m *UI) loadAgentTasks(msgs []*message.Message, toolResults map[string]mess
 				continue
 			}
 			params, kind, decided := agent.DecodeAgentCall(tc)
-			_, hasResult := toolResults[tc.ID]
+			if tc.Name == agent.AgentToolName && (!decided || kind != agent.AgentCallDispatch) {
+				continue
+			}
+			result, hasResult := toolResults[tc.ID]
+			// A dispatch whose result is an error never ran, and its row is
+			// kept until dismissed: rebuilding the strip must keep that trace
+			// in place instead of showing the run as still under way.
+			if hasResult && result.IsError {
+				m.agentTasks = append(m.agentTasks, &agentTask{
+					toolCallID:     tc.ID,
+					startedAt:      time.Unix(msg.CreatedAt, 0),
+					endedAt:        time.Unix(msg.CreatedAt, 0),
+					status:         subagents.StatusFailed,
+					background:     !params.Blocking,
+					dispatched:     true,
+					description:    promptExcerpt(params.Prompt),
+					agentType:      dispatchAgentType(tc, params),
+					childSessionID: m.childSessionIDFor(msg.ID, tc.ID),
+				})
+				continue
+			}
 			stopped := msg.FinishReason() == message.FinishReasonCanceled ||
 				msg.FinishReason() == message.FinishReasonInterrupted
 			// A set Finished flag only means the model finished emitting
@@ -325,9 +345,6 @@ func (m *UI) loadAgentTasks(msgs []*message.Message, toolResults map[string]mess
 			// the start handle and it runs independently of the parent's
 			// busy state; the running list reconciles it instead.
 			if stopped || (params.Blocking && (hasResult || !busy)) {
-				continue
-			}
-			if tc.Name == agent.AgentToolName && (!decided || kind != agent.AgentCallDispatch) {
 				continue
 			}
 			task := &agentTask{

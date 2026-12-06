@@ -265,7 +265,8 @@ func (m *UI) handleCommandPickerKey(msg tea.KeyPressMsg) (cmd tea.Cmd, handled b
 // commandPickerHelp returns the hints for the keys the picker owns.
 func (m *UI) commandPickerHelp() []key.Binding {
 	return []key.Binding{
-		m.keyMap.Dialog.UpDown,
+		m.keyMap.Dialog.Previous,
+		m.keyMap.Dialog.Next,
 		keys.WithDesc(m.keyMap.Editor.SendMessage, "pick"),
 		m.keyMap.Editor.CompleteCommand,
 		m.keyMap.Dialog.Close,

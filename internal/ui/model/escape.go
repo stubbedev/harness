@@ -29,12 +29,25 @@ func (m *UI) armEsc(presses int) tea.Cmd {
 	})
 }
 
+// escapeRouted reports whether escape means stop/cancel here. The
+// editor of an open session always offers it, and so does the
+// transcript whenever there is something to stop: a run watched from
+// the chat must be stoppable without moving focus to the prompt first.
 func (m *UI) escapeRouted() bool {
-	return m.focus == uiFocusEditor && m.hasSession()
+	if !m.hasSession() {
+		return false
+	}
+	return m.focus == uiFocusEditor || (m.focus == uiFocusMain && m.canStop())
 }
 
+// editorOwnsEscape reports whether the editor has a meaning of its own
+// for escape that the stop sequence must leave alone: browsing prompt
+// history, a selection to drop, or the command picker, which escape
+// dismisses. A draft does not count - escape has no editor meaning
+// attached to the text, so while a run is in flight the key belongs to
+// the stop even as the user keeps typing.
 func (m *UI) editorOwnsEscape() bool {
-	return m.promptHistory.pos > 0 || m.textarea.Value() != ""
+	return m.focus == uiFocusEditor && (m.promptHistory.pos > 0 || m.textarea.HasSelection() || m.commandPicker.visible())
 }
 
 func (m *UI) canStop() bool {
@@ -53,11 +66,13 @@ func (m *UI) handleEscape() (bool, tea.Cmd) {
 		m.esc.clear()
 		return false, nil
 	}
-	presses := m.esc.state + 1
-	if presses == 1 && !m.canStop() && m.editorOwnsEscape() {
+	// The editor takes the key for its own meanings, and a stop is
+	// armed only by a press the editor did not take.
+	if m.editorOwnsEscape() {
 		m.esc.clear()
 		return false, nil
 	}
+	presses := m.esc.state + 1
 	switch presses {
 	case escPressesToStop:
 		return true, tea.Batch(m.stopAgent(), m.armEsc(presses))
@@ -129,7 +144,9 @@ func (m *UI) restorePrompts(prompts []string) tea.Cmd {
 }
 
 func (m *UI) escHintBinding() (key.Binding, bool) {
-	if !m.escapeRouted() {
+	// Hinted only where handleEscape routes it: a press the editor owns
+	// never reaches the stop, so it must not advertise one.
+	if !m.escapeRouted() || m.editorOwnsEscape() {
 		return key.Binding{}, false
 	}
 	b := m.keyMap.Chat.Cancel
