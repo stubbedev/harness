@@ -38,10 +38,11 @@ type Item interface {
 	Finished() bool
 }
 
-// Versioned is a tiny embeddable helper that satisfies Item.Version()
-// and provides a Bump() method to call from every state-mutating
-// method. Items typically embed *Versioned alongside their other
-// helpers; see chat.AssistantMessageItem for the canonical wiring.
+// Versioned is a tiny embeddable helper that satisfies Item.Version(),
+// [VersionObserver] and provides a Bump() method to call from every
+// state-mutating method. Items typically embed *Versioned alongside
+// their other helpers; see chat.AssistantMessageItem for the canonical
+// wiring.
 //
 // Bump() is not safe for concurrent use; callers must hold whatever
 // synchronization their item type already requires for state
@@ -49,6 +50,23 @@ type Item interface {
 // other than the UI thread.
 type Versioned struct {
 	v uint64
+
+	// observe is the single notification slot the owning list
+	// installs (see [Versioned.Observe]). It stays nil for items no
+	// list holds, so the Bump fast path is one nil check.
+	observe func()
+}
+
+// VersionObserver is the notification half of [Versioned]: a list
+// installs a callback here to hear an item mutate without walking its
+// items. Every item that embeds *Versioned satisfies it, so the list's
+// fold stays O(1) for the items the UI builds; an item that does not is
+// folded the slow way rather than quietly going unnoticed.
+type VersionObserver interface {
+	// Observe registers fn to run after every version bump,
+	// replacing any previous observer; nil unregisters. It is called
+	// once per item per install, never on the bump path.
+	Observe(fn func())
 }
 
 // NewVersioned returns a fresh *Versioned at version zero.
@@ -61,12 +79,24 @@ func (vc *Versioned) Version() uint64 {
 	return vc.v
 }
 
+// Observe sets the callback that runs after every [Versioned.Bump],
+// replacing the previous one (the list that holds an item is the only
+// party that needs to hear from it). Passing nil unregisters. It is
+// called once per item per install, never on the bump path, and Bump
+// allocates nothing to reach it.
+func (vc *Versioned) Observe(fn func()) {
+	vc.observe = fn
+}
+
 // Bump advances the version counter by one. Mutators on items that
 // affect the rendered output must call Bump exactly once per
 // observable state change. Bumping more than once per change is
 // harmless other than a single extra cache miss.
 func (vc *Versioned) Bump() {
 	vc.v++
+	if vc.observe != nil {
+		vc.observe()
+	}
 }
 
 // RawRenderable represents an item that can provide a raw rendering

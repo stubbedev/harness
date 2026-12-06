@@ -65,6 +65,19 @@ type List struct {
 	// per-line highlight overlays land on the latest content. Cleared
 	// on EndSelectionDrag.
 	freezeSuppressed map[Item]struct{}
+
+	// generation advances whenever an installed item bumps its version
+	// or the item set changes. Installed items report their bumps
+	// through the observer set up by install, so ItemsVersion reads
+	// this one field instead of walking every item each frame (#206).
+	generation uint64
+
+	// unobserved holds installed items whose Version does not come
+	// from [Versioned] and so cannot notify on a bump. ItemsVersion
+	// still folds them the per-item way, so an item that cannot
+	// report its own mutation is correct rather than silently
+	// stale. It is empty for every item the UI builds.
+	unobserved []Item
 }
 
 // listCacheEntry is the per-item entry in the list-level render memo.
@@ -89,11 +102,72 @@ type renderedItem struct {
 // NewList creates a new lazy-loaded list.
 func NewList(items ...Item) *List {
 	l := new(List)
-	l.items = items
 	l.selectedIdx = -1
 	l.cache = make(map[Item]*listCacheEntry)
 	l.freezeSuppressed = make(map[Item]struct{})
+	l.items = items
+	l.install(items)
 	return l
+}
+
+// install makes the list hear every version bump of items it now holds
+// and advances the generation so the item set itself reads as a change.
+// Every path that puts items into the list goes through here, which is
+// what makes a missed observation impossible.
+func (l *List) install(items []Item) {
+	for _, item := range items {
+		if obs, ok := item.(VersionObserver); ok {
+			obs.Observe(l.itemChanged)
+			l.untrackUnobserved(item)
+			continue
+		}
+		l.trackUnobserved(item)
+	}
+	l.generation++
+}
+
+// itemChanged is the observer installed on every held item. One pointer
+// increment per bump is all ItemsVersion needs to stay sound.
+func (l *List) itemChanged() {
+	l.generation++
+}
+
+// trackUnobserved records an installed item that cannot notify on its
+// own bumps so ItemsVersion keeps folding it.
+func (l *List) trackUnobserved(item Item) {
+	if slices.Contains(l.unobserved, item) {
+		return
+	}
+	l.unobserved = append(l.unobserved, item)
+}
+
+// untrackUnobserved drops an item from the fallback fold once it can
+// notify again (it is reinstalled as a [VersionObserver]) or leaves.
+func (l *List) untrackUnobserved(item Item) {
+	l.unobserved = slices.DeleteFunc(l.unobserved, func(it Item) bool { return it == item })
+}
+
+// uninstall clears the observer from items in previous that the list no
+// longer holds, so a removed item neither keeps this list alive nor
+// notifies it. An item in both sets keeps the registration install just
+// renewed; call install first.
+func (l *List) uninstall(previous []Item) {
+	if len(previous) == 0 {
+		return
+	}
+	held := make(map[Item]struct{}, len(l.items))
+	for _, item := range l.items {
+		held[item] = struct{}{}
+	}
+	for _, item := range previous {
+		if _, ok := held[item]; ok {
+			continue
+		}
+		if obs, ok := item.(VersionObserver); ok {
+			obs.Observe(nil)
+		}
+		l.untrackUnobserved(item)
+	}
 }
 
 // RenderCallback defines a function that can modify an item before it is
@@ -263,26 +337,19 @@ func (l *List) Overflows(height int) bool {
 	return false
 }
 
-// ItemsVersion folds every item's version into one number. It changes
-// whenever any item in this list mutates in a way that affects its rendered
-// output, since that is exactly the contract [Versioned.Bump] carries.
+// ItemsVersion returns a counter that changes whenever any installed
+// item mutates in a way that affects its rendered output, since that is
+// exactly the contract [Versioned.Bump] carries.
 //
-// It reads one field per item and renders nothing, so it is cheap enough to
-// call once per frame. Callers that memoize a whole rendered frame fold it
-// into their cache key to pick up item mutations they do not otherwise know
-// about.
-//
-// The walk stays O(items) on purpose (#206). An item may serve
-// [Version] from its own state and bump it without telling the list -
-// [TestItemsVersion_FoldsEveryItemVersion] pins exactly that for an item
-// outside the viewport - so any cached or prefix-folded answer can be stale
-// in a way the list cannot detect: the versions are the only channel a
-// self-mutating item has. An incremental fold would be fast and wrong, so
-// the cost stays where it is; the alternative is a notification contract on
-// [Item], which every implementation in chat/ and dialog/ would have to keep.
+// It is a single field read: every item the list holds announces its
+// bumps through [VersionObserver] (see install), so no walk over the
+// items is needed (#206). The walk remains only for an item that cannot
+// announce, so no mutation is ever missed. Callers that memoize a whole
+// rendered frame fold it into their cache key to pick up item mutations
+// they do not otherwise know about.
 func (l *List) ItemsVersion() uint64 {
-	var v uint64
-	for _, item := range l.items {
+	v := l.generation
+	for _, item := range l.unobserved {
 		v = v*31 + item.Version()
 	}
 	return v
@@ -704,6 +771,7 @@ func (l *List) Render() string {
 // PrependItems prepends items to the list.
 func (l *List) PrependItems(items ...Item) {
 	l.items = append(items, l.items...)
+	l.install(items)
 
 	// Keep view position relative to the content that was visible
 	l.offsetIdx += len(items)
@@ -719,6 +787,7 @@ func (l *List) PrependItems(items ...Item) {
 // remain after the swap are preserved; entries for removed items are
 // dropped.
 func (l *List) SetItems(items ...Item) {
+	previous := l.items
 	l.items = items
 	l.selectedIdx = min(l.selectedIdx, len(l.items)-1)
 	l.offsetIdx = min(l.offsetIdx, len(l.items)-1)
@@ -730,6 +799,8 @@ func (l *List) SetItems(items ...Item) {
 	}
 	l.offsetLine = 0
 	l.retainCacheFor(items)
+	l.install(items)
+	l.uninstall(previous)
 	l.sumsFrom = 0
 }
 
@@ -743,6 +814,7 @@ func (l *List) AppendItems(items ...Item) {
 	}
 	prev := len(l.items)
 	l.items = append(l.items, items...)
+	l.install(items)
 	l.sumsFrom = min(l.sumsFrom, prev)
 }
 
@@ -756,6 +828,8 @@ func (l *List) RemoveItem(idx int) {
 
 	// Remove the item
 	l.items = append(l.items[:idx], l.items[idx+1:]...)
+	l.uninstall([]Item{removed})
+	l.generation++
 
 	// Drop the cache entry for the removed item; entries for stable
 	// items stay valid because they are keyed by pointer, not index.

@@ -132,8 +132,9 @@ func TestItemIndexAtPosition_SnapsGapRows(t *testing.T) {
 
 // TestItemsVersion_FoldsEveryItemVersion pins the contract the frame memo
 // depends on (#206): the fold changes when any item mutates - including one
-// outside the viewport - and reading it renders nothing, so an incremental
-// fold must keep both properties.
+// outside the viewport - and reading it renders nothing. The item's bump
+// reaches the fold through the observer the list installed on it, not a
+// walk.
 func TestItemsVersion_FoldsEveryItemVersion(t *testing.T) {
 	t.Parallel()
 
@@ -153,8 +154,182 @@ func TestItemsVersion_FoldsEveryItemVersion(t *testing.T) {
 	require.Zero(t, offScreen.renderHits, "reading the fold must not render")
 }
 
-// BenchmarkItemsVersion measures the per-frame fold #206 asks about: one
-// interface call per item, over the whole transcript.
+// versionCountingItem serves Version from a counter so the test can see
+// whether ItemsVersion walks the items or reads a folded number.
+type versionCountingItem struct {
+	*Versioned
+	reads int
+}
+
+func newVersionCountingItem() *versionCountingItem {
+	return &versionCountingItem{Versioned: NewVersioned()}
+}
+
+func (v *versionCountingItem) Render(int) string { return "x" }
+
+func (v *versionCountingItem) Finished() bool { return false }
+
+func (v *versionCountingItem) Version() uint64 {
+	v.reads++
+	return v.Versioned.Version()
+}
+
+// TestItemsVersion_ReadsNoItemVersions pins that ItemsVersion is O(1):
+// it must not ask a single item for its version, however many the list
+// holds (#206).
+func TestItemsVersion_ReadsNoItemVersions(t *testing.T) {
+	t.Parallel()
+
+	const n = 1000
+	items := make([]*versionCountingItem, n)
+	listItems := make([]Item, n)
+	for i := range items {
+		items[i] = newVersionCountingItem()
+		listItems[i] = items[i]
+	}
+	l := NewList(listItems...)
+
+	before := l.ItemsVersion()
+	for range 100 {
+		require.Equal(t, before, l.ItemsVersion())
+	}
+	reads := 0
+	for _, item := range items {
+		reads += item.reads
+	}
+	require.Zero(t, reads, "ItemsVersion must not read the items at all")
+
+	items[n-1].Bump()
+	require.NotEqual(t, before, l.ItemsVersion(),
+		"the fold still moves when an item bumps")
+}
+
+// TestItemsVersion_RemovedItemStopsNotifying pins the unregister half of
+// the notification contract: an item that leaves the list keeps no
+// observer (so it cannot hold a dead list alive) and bumping it neither
+// panics nor brings it back into the fold.
+func TestItemsVersion_RemovedItemStopsNotifying(t *testing.T) {
+	t.Parallel()
+
+	kept := newTrackedItem("a", "alpha", false)
+	removed := newTrackedItem("b", "bravo", false)
+	l := NewList(kept, removed)
+
+	l.RemoveItem(1)
+	require.Nil(t, removed.observe, "removal must clear the observer")
+	afterRemove := l.ItemsVersion()
+
+	require.NotPanics(t, removed.Bump)
+	require.Equal(t, afterRemove, l.ItemsVersion(),
+		"a removed item must not resurrect into the fold")
+
+	kept.Bump()
+	require.NotEqual(t, afterRemove, l.ItemsVersion(),
+		"an item still in the list keeps notifying")
+
+	// Reinstalling the item must register it again.
+	l.AppendItems(removed)
+	beforeReadd := l.ItemsVersion()
+	removed.Bump()
+	require.NotEqual(t, beforeReadd, l.ItemsVersion(),
+		"a re-added item must notify again")
+}
+
+// TestItemsVersion_InstallPathsNotify pins that every install path wires
+// the observer, so no path can leave an item silently unwatched.
+func TestItemsVersion_InstallPathsNotify(t *testing.T) {
+	t.Parallel()
+
+	observed := func(t *testing.T, l *List, item *trackedItem) {
+		t.Helper()
+		before := l.ItemsVersion()
+		item.Bump()
+		require.NotEqual(t, before, l.ItemsVersion(),
+			"an item installed by this mutator must notify")
+	}
+
+	a := newTrackedItem("a", "alpha", false)
+	observed(t, NewList(a), a)
+
+	l := NewList()
+	b := newTrackedItem("b", "bravo", false)
+	l.SetItems(b)
+	observed(t, l, b)
+
+	c := newTrackedItem("c", "charlie", false)
+	l.AppendItems(c)
+	observed(t, l, c)
+
+	d := newTrackedItem("d", "delta", false)
+	l.PrependItems(d)
+	observed(t, l, d)
+}
+
+// TestItemsVersion_SetItemsRebinds pins that replacing the item set drops
+// the observer from dropped items and keeps it on retained ones.
+func TestItemsVersion_SetItemsRebinds(t *testing.T) {
+	t.Parallel()
+
+	a := newTrackedItem("a", "alpha", false)
+	b := newTrackedItem("b", "bravo", false)
+	c := newTrackedItem("c", "charlie", false)
+
+	l := NewList(a, b)
+	l.SetItems(a, c)
+
+	require.NotNil(t, a.observe, "a retained item keeps its observer")
+	require.NotNil(t, c.observe, "an installed item gets an observer")
+	require.Nil(t, b.observe, "a dropped item loses its observer")
+
+	before := l.ItemsVersion()
+	b.Bump()
+	require.Equal(t, before, l.ItemsVersion(), "a dropped item must not notify")
+	c.Bump()
+	require.NotEqual(t, before, l.ItemsVersion(), "an installed item must notify")
+}
+
+// TestItemsVersion_DuplicateEntryKeepsObserver pins that removing one of
+// two entries for the same item does not orphan the surviving one.
+func TestItemsVersion_DuplicateEntryKeepsObserver(t *testing.T) {
+	t.Parallel()
+
+	d := newTrackedItem("d", "delta", false)
+	l := NewList(d, d)
+	l.RemoveItem(0)
+	require.NotNil(t, d.observe, "the item is still held by the list")
+
+	before := l.ItemsVersion()
+	d.Bump()
+	require.NotEqual(t, before, l.ItemsVersion())
+}
+
+// legacyItem keeps its own version and cannot notify, standing in for an
+// item that predates the contract: the list must still see it mutate
+// rather than silently going stale.
+type legacyItem struct {
+	body string
+	v    uint64
+}
+
+func (i *legacyItem) Render(int) string { return i.body }
+
+func (i *legacyItem) Version() uint64 { return i.v }
+
+func (i *legacyItem) Finished() bool { return false }
+
+func TestItemsVersion_UnobservableItemStillFolds(t *testing.T) {
+	t.Parallel()
+
+	legacy := &legacyItem{body: "old"}
+	l := NewList(legacy)
+	before := l.ItemsVersion()
+	legacy.v++
+	require.NotEqual(t, before, l.ItemsVersion(),
+		"an item that cannot notify must still be folded")
+}
+
+// BenchmarkItemsVersion measures the per-frame fold #206 asks about; after
+// the notification contract it is a field read regardless of list size.
 func BenchmarkItemsVersion(b *testing.B) {
 	for _, size := range []int{200, 2000} {
 		b.Run(strconv.Itoa(size)+" items", func(b *testing.B) {
@@ -168,6 +343,17 @@ func BenchmarkItemsVersion(b *testing.B) {
 				_ = l.ItemsVersion()
 			}
 		})
+	}
+}
+
+// BenchmarkVersionedBumpObserved measures an item bump with a list
+// observer installed: the notification path must not allocate.
+func BenchmarkVersionedBumpObserved(b *testing.B) {
+	v := NewVersioned()
+	v.Observe(func() {})
+	b.ReportAllocs()
+	for b.Loop() {
+		v.Bump()
 	}
 }
 
