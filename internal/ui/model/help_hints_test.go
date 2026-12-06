@@ -139,6 +139,11 @@ func TestDetailsHintOnHelpRowOnlyWithSession(t *testing.T) {
 	m := newBusyUI(ws)
 	warmCaches(m, false)
 
+	// ctrl+d is forward-delete in the prompt, so the hint follows the
+	// chat's own focus.
+	require.False(t, hasDesc(m.ShortHelp(), "toggle details"))
+
+	m.focus = uiFocusMain
 	require.True(t, hasDesc(m.ShortHelp(), "toggle details"))
 	require.True(t, hasDesc(flatHelp(m.FullHelp()), "toggle details"))
 

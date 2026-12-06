@@ -37,9 +37,13 @@ type agentTask struct {
 	// activity is what the agent is doing right now, read from its
 	// session's latest assistant message: the call it is making, or
 	// thinking or writing. Empty until the agent's first step.
-	activity   string
-	status     subagents.RunStatus
-	startedAt  time.Time
+	activity  string
+	status    subagents.RunStatus
+	startedAt time.Time
+	// endedAt is when the run reached a terminal state. A settled row
+	// that stays in the strip (a failure) freezes its elapsed time
+	// against it instead of growing with the clock.
+	endedAt    time.Time
 	background bool
 	dispatched bool
 	// titled marks a description that came from the child session's
@@ -149,9 +153,10 @@ func (m *UI) upsertAgentTask(msg *message.Message, tc message.ToolCall) tea.Cmd 
 }
 
 // resolveAgentTaskResult records a parent-session tool result against its
-// task and reports whether the tool call belonged to one. A result means
-// the subagent finished, so the task is reaped: the strip is a viewer for
-// ongoing work only.
+// task and reports whether the tool call belonged to one. A successful
+// result means the subagent finished, so the task is reaped: the strip is
+// a viewer for ongoing work only. A failure keeps its row until the user
+// dismisses it, so the run leaves a trace instead of vanishing.
 func (m *UI) resolveAgentTaskResult(tr message.ToolResult) bool {
 	task := m.agentTaskByToolCall(tr.ToolCallID)
 	if task == nil {
@@ -166,18 +171,16 @@ func (m *UI) resolveAgentTaskResult(tr message.ToolResult) bool {
 	// dispatch would spin forever — it never registers with the runtime,
 	// so no terminal event can ever arrive.
 	task.dispatched = true
-	if task.background && tr.IsError {
+	if tr.IsError {
 		task.status = subagents.StatusFailed
-		m.reapAgentTask(tr.ToolCallID)
+		task.endedAt = time.Now()
 		return true
 	}
 	if task.background {
 		return true
 	}
 	task.status = subagents.StatusCompleted
-	if tr.IsError {
-		task.status = subagents.StatusFailed
-	}
+	task.endedAt = time.Now()
 	m.reapAgentTask(tr.ToolCallID)
 	return true
 }
@@ -421,11 +424,18 @@ func subagentActivity(msg message.Message, workingDir string) (activity string, 
 // its height - the elapsed column ticking, a new current step - without
 // relaying out the screen. Row count changes go through
 // updateLayoutAndSize, which sizes the strip.
-func (m *UI) refreshTasksView() {
+func (m *UI) refreshTasksViewAt(now time.Time) {
 	if m.tasksView == "" {
 		return
 	}
-	m.tasksView = m.renderTasks(m.width, time.Now())
+	m.tasksView = m.renderTasks(m.width, now)
+}
+
+// refreshTasksView is the clock-reading shorthand for refreshTasksViewAt.
+// Callers that already hold a frame timestamp (the spinner tick) should
+// pass it instead.
+func (m *UI) refreshTasksView() {
+	m.refreshTasksViewAt(time.Now())
 }
 
 // agentTaskByChildSession returns the task running the given child
@@ -634,6 +644,13 @@ func (m *UI) applyRunningSubagentInfo(info childSessionInfo) {
 		task.childSessionID = info.ChildSessionID
 	}
 	if info.Status.IsTerminal() && !info.Status.IsResumable() {
+		// A failure keeps its row so it cannot disappear unannounced;
+		// every other terminal status settles and leaves the strip.
+		if info.Status == subagents.StatusFailed {
+			task.status = info.Status
+			task.endedAt = time.Now()
+			return
+		}
 		m.reapAgentTask(toolCallID)
 		return
 	}
@@ -833,15 +850,23 @@ func (m *UI) taskRowAt(row int) taskRowRef {
 	return taskRowRef{}
 }
 
-// tasksAreaHeight returns the strip height: one line per visible row.
-func (m *UI) tasksAreaHeight() int {
+// tasksAreaHeightAt returns the strip height: one line per visible row.
+// It renders against the frame timestamp the caller supplies, so the
+// rendered view is a function of (width, version, now).
+func (m *UI) tasksAreaHeightAt(now time.Time) int {
 	if m.state != uiChat || m.taskRowCount() == 0 {
 		m.tasksView = ""
 		m.taskRows = nil
 		return 0
 	}
-	m.tasksView = m.renderTasks(m.width, time.Now())
+	m.tasksView = m.renderTasks(m.width, now)
 	return lipgloss.Height(m.tasksView)
+}
+
+// tasksAreaHeight is the clock-reading shorthand for tasksAreaHeightAt.
+// Callers that already hold a frame timestamp should pass it instead.
+func (m *UI) tasksAreaHeight() int {
+	return m.tasksAreaHeightAt(time.Now())
 }
 
 // clampTaskCursor keeps the cursor inside the row list after rows
@@ -969,6 +994,13 @@ func (m *UI) handleTaskKey(msg tea.KeyPressMsg) (bool, tea.Cmd) {
 	case key.Matches(msg, m.keyMap.Chat.ResumeAgent):
 		return true, m.resumeTaskAtCursor()
 	case key.Matches(msg, m.keyMap.Chat.ClearHighlight):
+		// A failed row is kept so it cannot vanish unannounced; escape
+		// is how the user dismisses it.
+		if row := m.taskRowAt(m.taskCursor); row.task != nil && row.task.status == subagents.StatusFailed {
+			m.reapAgentTask(row.task.toolCallID)
+			m.updateLayoutAndSize()
+			return true, m.leaveVanishedTasks()
+		}
 		// Escape is the fast way back: from an agent's transcript it
 		// returns to main without hunting for the Main row.
 		if m.agentView.shown != "" {
@@ -1112,7 +1144,7 @@ func (m *UI) renderTasks(width int, now time.Time) string {
 // by the agents when there are any and by the jobs when they are all
 // the strip holds.
 func tasksHeader(t *styles.Styles, tasks []*agentTask, jobs, indent int) string {
-	running, retrying, interrupted := 0, 0, 0
+	running, retrying, interrupted, failed := 0, 0, 0, 0
 	for _, task := range tasks {
 		switch task.status {
 		case subagents.StatusRunning:
@@ -1121,6 +1153,8 @@ func tasksHeader(t *styles.Styles, tasks []*agentTask, jobs, indent int) string 
 			retrying++
 		case subagents.StatusInterrupted:
 			interrupted++
+		case subagents.StatusFailed:
+			failed++
 		default:
 		}
 	}
@@ -1138,6 +1172,9 @@ func tasksHeader(t *styles.Styles, tasks []*agentTask, jobs, indent int) string 
 	}
 	if interrupted > 0 {
 		header += dim.Render(fmt.Sprintf(" · %d interrupted", interrupted))
+	}
+	if failed > 0 {
+		header += dim.Render(fmt.Sprintf(" · %d failed", failed))
 	}
 	switch {
 	case jobs == 1:
@@ -1212,8 +1249,17 @@ func (m *UI) visibleTaskCells(start, end int, now time.Time) []taskCells {
 		if task.status == subagents.StatusInterrupted {
 			c.activity = "interrupted"
 		}
+		if task.status == subagents.StatusFailed {
+			c.activity = "failed"
+		}
+		// A settled row measures to when it ended, so its elapsed time
+		// does not keep growing after the run is over.
+		endedAt := now
+		if !task.endedAt.IsZero() {
+			endedAt = task.endedAt
+		}
 		if !startedAt.IsZero() {
-			c.elapsed = common.FormatDuration(max(now.Sub(startedAt), 0))
+			c.elapsed = common.FormatDuration(max(endedAt.Sub(startedAt), 0))
 		}
 		cells = append(cells, c)
 	}

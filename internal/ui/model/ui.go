@@ -80,6 +80,16 @@ const editorFrameRows = 2
 // TUIOptions.MinTextareaHeight.
 const TextareaMinHeight = config.DefaultTextareaMinHeight
 
+const (
+	// statusRows is the compact status line's height, one row directly
+	// above the editor in every state that has an editor.
+	statusRows = 1
+	// minChatRows is the transcript height every layout leaves when the
+	// terminal can pay for it: one row of conversation plus the row of
+	// bottom margin main gives up.
+	minChatRows = 2
+)
+
 // uiFocusState represents the current focus state of the UI.
 type uiFocusState uint8
 
@@ -249,6 +259,15 @@ type UI struct {
 	width  int
 	height int
 	layout uiLayout
+	// layoutMemo shares one layout between Update and Draw: both derive
+	// the same spec from the same state, so the second pass of a frame
+	// reuses the first pass's result instead of solving it again.
+	layoutMemo layoutMemo
+
+	// debugFrame draws the frame-change swatch. The env flag is read once
+	// here rather than on every frame: Draw runs on the render path and
+	// an environment lookup per frame is a needless syscall there.
+	debugFrame bool
 
 	// landingMark caches the landing page's placed letter mark against
 	// the terminal size: typing grows the editor and shrinks the main
@@ -585,6 +604,7 @@ func New(com *common.Common, initialSessionID string, continueLast bool) *UI {
 		com:                 com,
 		dialog:              dialog.NewOverlay(),
 		keyMap:              keyMap,
+		debugFrame:          os.Getenv(envvars.UIDebug) == "true",
 		textarea:            ta,
 		chat:                ch,
 		header:              header,
@@ -1197,7 +1217,7 @@ func (m *UI) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		// A child's message, viewed or not, says what its agent is doing.
 		if m.applyTaskActivity(msg.Payload) {
-			m.refreshTasksView()
+			m.refreshTasksViewAt(time.Now())
 		}
 		isMain := msg.Payload.SessionID == m.session.ID
 		isViewed := m.agentView.shown != "" && msg.Payload.SessionID == m.agentView.shown
@@ -1454,8 +1474,13 @@ func (m *UI) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 
-		if cmd := m.handleClickFocus(msg); cmd != nil {
-			cmds = append(cmds, cmd)
+		// Focus first: handleClickFocus owns the whole target decision,
+		// including a background task row, so a click is acted on once.
+		if handled, cmd := m.handleClickFocus(msg); handled {
+			if cmd != nil {
+				cmds = append(cmds, cmd)
+			}
+			return m, tea.Batch(cmds...)
 		}
 
 		// Forward clicks within the textarea region to the textarea so it
@@ -1468,16 +1493,6 @@ func (m *UI) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		switch m.state {
 		case uiChat:
-			// Clicks in the background tasks strip switch the transcript
-			// to the clicked agent before the chat sees them.
-			if image.Pt(msg.X, msg.Y).In(m.layout.tasks) {
-				if handled, clickCmd := m.handleTaskClick(msg.X, msg.Y-m.layout.tasks.Min.Y); handled {
-					if clickCmd != nil {
-						cmds = append(cmds, clickCmd)
-					}
-					return m, tea.Batch(cmds...)
-				}
-			}
 			x, y := msg.X, msg.Y
 			// Adjust for chat area position
 			x -= m.layout.main.Min.X
@@ -1530,24 +1545,29 @@ func (m *UI) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if m.activeInline != nil && m.focus == uiFocusEditor {
 				break
 			}
-			if msg.Y <= 0 {
-				m.chat.ScrollBy(-1)
-				if !m.chat.SelectedItemInView() {
-					m.chat.SelectPrev()
-					m.chat.ScrollToSelected()
-				}
-			} else if msg.Y >= m.chat.Height()-1 {
-				m.chat.ScrollBy(1)
-				if !m.chat.SelectedItemInView() {
-					m.chat.SelectNext()
-					m.chat.ScrollToSelected()
-				}
-			}
-
 			x, y := msg.X, msg.Y
 			// Adjust for chat area position
 			x -= m.layout.main.Min.X
 			y -= m.layout.main.Min.Y
+			// Edge auto-scroll is judged in the chat's own space, and only
+			// inside it: the pointer over the editor or the status bar is
+			// past the transcript's bottom edge, not at it, and the
+			// transcript's top edge is layout.main.Min.Y, not row zero.
+			if image.Pt(msg.X, msg.Y).In(m.layout.main) {
+				if y <= 0 {
+					m.chat.ScrollBy(-1)
+					if !m.chat.SelectedItemInView() {
+						m.chat.SelectPrev()
+						m.chat.ScrollToSelected()
+					}
+				} else if y >= m.layout.main.Dy()-1 {
+					m.chat.ScrollBy(1)
+					if !m.chat.SelectedItemInView() {
+						m.chat.SelectNext()
+						m.chat.ScrollToSelected()
+					}
+				}
+			}
 			m.chat.HandleMouseDrag(x, y)
 		default:
 			m.clearHover()
@@ -1655,7 +1675,7 @@ func (m *UI) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			// The spinner is the strip's clock: each tick keeps the
 			// elapsed column current.
-			m.refreshTasksView()
+			m.refreshTasksViewAt(msg.Time)
 			// Backstop: settle tasks whose terminal RuntimeEvent was lost
 			// in flight, so no spinner outlives its subagent.
 			if cmd := m.maybeReconcileSpinningTasks(); cmd != nil {
@@ -1731,28 +1751,22 @@ func (m *UI) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.Type == util.InfoTypeError {
 			slog.Error("Error reported", "error", msg.Msg)
 		}
-		m.status.SetInfoMsg(msg)
-		ttl := msg.TTL
-		if ttl <= 0 {
-			ttl = DefaultStatusTTL
-		}
-		cmds = append(cmds, clearInfoMsgCmd(ttl))
+		cmds = append(cmds, m.status.ShowInfoMsg(msg))
 	case update.AvailableMsg:
 		text := fmt.Sprintf("Harness update available: v%s → v%s.", msg.CurrentVersion, msg.LatestVersion)
 		if msg.IsDevelopment {
 			text = fmt.Sprintf("This is a development version of Harness. The latest version is v%s.", msg.LatestVersion)
 		}
 		ttl := 10 * time.Second
-		m.status.SetInfoMsg(util.InfoMsg{
+		cmds = append(cmds, m.status.ShowInfoMsg(util.InfoMsg{
 			Type: util.InfoTypeUpdate,
 			Msg:  text,
 			TTL:  ttl,
-		})
-		cmds = append(cmds, clearInfoMsgCmd(ttl))
+		}))
 	case workspace.ConnectionEvent:
 		cmds = append(cmds, m.handleConnectionEvent(msg)...)
 	case util.ClearStatusMsg:
-		m.status.ClearInfoMsg()
+		m.status.ExpireInfoMsg(msg.Generation)
 	case dialog.ActionMCPAuthStarted:
 		cmds = append(cmds, m.authenticateMCP(msg.Ctx, msg.Name))
 	case dialog.ActionMCPAuthComplete, dialog.ActionMCPAuthErrored:
@@ -1917,8 +1931,7 @@ func (m *UI) handleConnectionEvent(msg workspace.ConnectionEvent) []tea.Cmd {
 			TTL:  DefaultStatusTTL,
 		}
 	}
-	m.status.SetInfoMsg(info)
-	cmds := []tea.Cmd{clearInfoMsgCmd(info.TTL)}
+	cmds := []tea.Cmd{m.status.ShowInfoMsg(info)}
 	if msg.State == workspace.ConnectionRecovered && m.session != nil {
 		cmds = append(cmds, m.loadSession(m.session.ID))
 	}
@@ -1996,24 +2009,25 @@ func (m *UI) appendSessionMessage(msg message.Message) tea.Cmd {
 	return tea.Sequence(cmds...)
 }
 
-func (m *UI) handleClickFocus(msg tea.MouseClickMsg) (cmd tea.Cmd) {
+// handleClickFocus moves focus to whatever surface was clicked and
+// reports whether it already acted on the click: a background task row
+// is activated here and nowhere else, so one click cannot issue two
+// transcript fetches.
+func (m *UI) handleClickFocus(msg tea.MouseClickMsg) (handled bool, cmd tea.Cmd) {
 	switch {
 	case m.state != uiChat:
-		return nil
-	case m.focus != uiFocusTasks && m.taskRowCount() > 0 && image.Pt(msg.X, msg.Y).In(m.layout.tasks):
+		return false, nil
+	case m.taskRowCount() > 0 && image.Pt(msg.X, msg.Y).In(m.layout.tasks):
 		m.focusTasks()
-		if _, clickCmd := m.handleTaskClick(msg.X, msg.Y-m.layout.tasks.Min.Y); clickCmd != nil {
-			return clickCmd
-		}
-		return nil
+		return m.handleTaskClick(msg.X, msg.Y-m.layout.tasks.Min.Y)
 	case m.focus != uiFocusEditor && image.Pt(msg.X, msg.Y).In(m.layout.editor):
-		cmd = m.focusEditor()
+		return false, m.focusEditor()
 	case m.focus != uiFocusMain && image.Pt(msg.X, msg.Y).In(m.layout.main):
 		m.focus = uiFocusMain
 		m.textarea.Blur()
 		m.chat.Focus()
 	}
-	return cmd
+	return false, nil
 }
 
 // updateSessionMessage updates an existing message in the current session in
@@ -2409,12 +2423,17 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 			}
 			return true
 		case key.Matches(msg, m.keyMap.Chat.Details):
-			if m.state == uiChat && m.hasSession() {
+			// ctrl+d is the editor's forward-delete while the prompt has
+			// focus (see handleDeletionKey); the transcript's details
+			// toggle must not steal it.
+			if m.focus != uiFocusEditor && m.state == uiChat && m.hasSession() {
 				m.toggleDetails()
+				return true
 			}
-			return true
 		case key.Matches(msg, m.keyMap.Chat.EndFollow):
-			if m.state == uiChat && m.hasSession() {
+			// ctrl+end moves the editor's cursor to the end of the input;
+			// jumping the transcript stays a chat-view binding.
+			if m.focus != uiFocusEditor && m.state == uiChat && m.hasSession() {
 				if cmd := m.chat.ScrollToBottomAndSelectLast(); cmd != nil {
 					cmds = append(cmds, cmd)
 				}
@@ -2835,14 +2854,7 @@ func (m *UI) drawHeader(scr uv.Screen, area uv.Rectangle) {
 	if m.header == nil {
 		return
 	}
-	m.header.drawHeader(
-		scr,
-		area,
-		m.session,
-		area.Dx(),
-		m.lspDiagnosticTotals(),
-		parentBreadcrumbLine(m.com.Styles, m.subagentColor, m.parentTitle, area.Dx()),
-	)
+	m.header.drawHeaderView(scr, area, m.headerView(area.Dx()))
 }
 
 // Draw implements [uv.Drawable] and draws the UI model.
@@ -2888,7 +2900,7 @@ func (m *UI) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	m.status.Draw(scr, layout.status)
 
 	// Debugging rendering (visually see when the tui rerenders)
-	if os.Getenv(envvars.UIDebug) == "true" {
+	if m.debugFrame {
 		debugView := lipgloss.NewStyle().Background(lipgloss.ANSIColor(rand.Intn(256))).Width(4).Height(2)
 		debug := uv.NewStyledString(debugView.String())
 		debug.Draw(scr, image.Rectangle{
@@ -3059,9 +3071,10 @@ func (m *UI) ShortHelp() []key.Binding {
 		binds = append(binds, tab)
 		binds = append(binds, m.commandHints()...)
 		binds = append(binds, k.Models)
-		// Details only routes in a chat session, so it is only hinted there;
-		// the details dialog itself declares the close/toggle hints while open.
-		if m.hasSession() {
+		// Details only routes while the chat owns the keyboard: with the
+		// prompt focused, ctrl+d is forward-delete. The details dialog
+		// itself declares the close/toggle hints while open.
+		if m.hasSession() && m.focus != uiFocusEditor {
 			binds = append(binds, k.Chat.Details)
 		}
 
@@ -3398,7 +3411,10 @@ func (m *UI) updateSize() {
 	m.status.SetWidth(m.layout.status.Dx())
 
 	m.chat.SetSize(m.layout.main.Dx(), m.layout.main.Dy())
-	m.textarea.MaxHeight = TextareaMaxHeight
+	// The textarea asks for no more rows than the frame can spare, so a
+	// long draft on a short terminal never grows the editor past the
+	// layout's own clamp (see layoutSpec).
+	m.textarea.MaxHeight = min(TextareaMaxHeight, max(TextareaMinHeight, m.layout.editorLimit-editorFrameRows))
 	m.textarea.SetWidth(m.layout.editor.Dx())
 }
 
@@ -3423,47 +3439,102 @@ func splitOffEditor(area image.Rectangle, editorHeight, sideMargin int) (rest, h
 	return rest, header, editor
 }
 
-// generateLayout calculates the layout rectangles for all UI components based
-// on the current UI state and terminal dimensions.
-func (m *UI) generateLayout(w, h int) uiLayout {
-	// The screen area we're working with
-	area := image.Rect(0, 0, w, h)
+// layoutSpec is the whole input [buildLayout] works from: the terminal
+// size and the row counts the model resolves for the bands. Keeping it a
+// value is what makes the layout a pure function of its inputs, so it can
+// be memoized and Update and Draw can never disagree about it.
+type layoutSpec struct {
+	width  int
+	height int
+	state  uiState
+	// editorRows is the editor's height, its frame rules included,
+	// already clamped to what the terminal can spare.
+	editorRows int
+	// editorLimit is the most rows the editor may occupy at this size;
+	// updateSize bounds the textarea's own height with it.
+	editorLimit int
+	helpRows    int
+	tasksRows   int
+}
 
-	// The help height
-	helpHeight := 1
-	// The editor height: its content (the textarea; an active inline
-	// editor's height instead) wrapped in the frame lines drawn above
-	// and below it.
-	editorHeight := m.textarea.Height()
-	if m.activeInline != nil {
-		// The editor content width depends only on terminal width
-		// and layout (not on editor height), so passing the current
-		// frame's width to Height() keeps layout in sync with the
-		// width Draw will use, preventing flicker during fast resize.
-		editorWidth := m.editorContentWidth()
-		if m.focus == uiFocusEditor {
-			editorHeight = m.activeInline.Height(editorWidth)
-		} else if qf, ok := m.activeInline.(*dialog.QuestionForm); ok && m.shouldCollapseQuestion(qf) {
-			editorHeight = qf.CollapsedHeight() + 1
-		} else {
-			editorHeight = m.activeInline.Height(editorWidth)
-		}
-	}
-	editorHeight += editorFrameRows
-
-	var helpKeyMap help.KeyMap = m
+// layoutSpec derives the spec for terminal size (w, h) from the model's
+// current state.
+func (m *UI) layoutSpec(w, h int) layoutSpec {
+	spec := layoutSpec{width: w, height: h, state: m.state, helpRows: 1}
 	if m.status != nil && m.status.ShowingAll() {
+		var helpKeyMap help.KeyMap = m
 		for _, row := range helpKeyMap.FullHelp() {
-			helpHeight = max(helpHeight, len(row))
+			spec.helpRows = max(spec.helpRows, len(row))
 		}
 	}
+	if m.state == uiChat {
+		spec.tasksRows = m.tasksAreaHeightAt(time.Now())
+	}
+
+	// The editor never takes rows the transcript needs: the status line,
+	// a minimum transcript and the tasks strip are fixed costs of the
+	// frame, so whatever they leave is the editor's whole budget. A long
+	// draft on a short terminal then costs the transcript nothing
+	// instead of pushing it off screen.
+	appRows := appAreaRows(h, spec.helpRows)
+	spare := appRows - statusRows - minChatRows
+	spec.tasksRows = min(spec.tasksRows, max(0, spare))
+	spec.editorLimit = max(0, spare-spec.tasksRows)
+	spec.editorRows = min(m.editorContentHeight()+editorFrameRows, spec.editorLimit)
+	return spec
+}
+
+// editorContentHeight is the rows the editor's content asks for: the
+// textarea's height, or the active inline editor's.
+func (m *UI) editorContentHeight() int {
+	if m.activeInline == nil {
+		return m.textarea.Height()
+	}
+	// The editor content width depends only on terminal width and layout
+	// (not on editor height), so passing the current frame's width to
+	// Height() keeps layout in sync with the width Draw will use,
+	// preventing flicker during fast resize.
+	editorWidth := m.editorContentWidth()
+	if m.focus != uiFocusEditor {
+		if qf, ok := m.activeInline.(*dialog.QuestionForm); ok && m.shouldCollapseQuestion(qf) {
+			return qf.CollapsedHeight() + 1
+		}
+	}
+	return m.activeInline.Height(editorWidth)
+}
+
+// appAreaRows is the height of the app area for a terminal of height h
+// with a help block of helpRows: the one row the app's top margin gives
+// up is already subtracted.
+func appAreaRows(h, helpRows int) int {
+	return max(0, h-helpRows-1)
+}
+
+// generateLayout calculates the layout rectangles for all UI components based
+// on the current UI state and terminal dimensions. It is memoized on the
+// spec it derives, so a frame that changed nothing computes it once.
+func (m *UI) generateLayout(w, h int) uiLayout {
+	spec := m.layoutSpec(w, h)
+	if m.layoutMemo.valid && m.layoutMemo.spec == spec {
+		return m.layoutMemo.layout
+	}
+	built := buildLayout(spec)
+	m.layoutMemo = layoutMemo{spec: spec, layout: built, valid: true, builds: m.layoutMemo.builds + 1}
+	return built
+}
+
+// buildLayout lays out the bands for the given spec. It reads no model
+// state, so an unchanged spec always yields the same layout.
+func buildLayout(spec layoutSpec) uiLayout {
+	// The screen area we're working with
+	area := image.Rect(0, 0, spec.width, spec.height)
 
 	// Add app margins. The app area runs all the way down to the help
 	// row: the editor and task strip sit directly above the hints, and
 	// the transcript gets the row a separator would have wasted.
 	var appRect, helpRect image.Rectangle
 	layout.Vertical(
-		layout.Len(area.Dy()-helpHeight),
+		layout.Len(max(0, spec.height-spec.helpRows)),
 		layout.Fill(1),
 	).Split(area).Assign(&appRect, &helpRect)
 	appRect.Min.Y += 1
@@ -3475,20 +3546,21 @@ func (m *UI) generateLayout(w, h int) uiLayout {
 	// a hardcoded amount that silently goes stale when a state's padding
 	// changes here.
 	sideMargin := 1
-	if m.state == uiLanding {
+	if spec.state == uiLanding {
 		// extra padding on left and right for the landing state
 		appRect.Min.X += 1
 		appRect.Max.X -= 1
 		sideMargin = 2
 	}
 
-	uiLayout := uiLayout{
-		area:   area,
-		status: helpRect,
+	out := uiLayout{
+		area:        area,
+		status:      helpRect,
+		editorLimit: spec.editorLimit,
 	}
 
 	// Handle different app states
-	switch m.state {
+	switch spec.state {
 	case uiLanding:
 		// Layout
 		//
@@ -3498,41 +3570,43 @@ func (m *UI) generateLayout(w, h int) uiLayout {
 		// editor
 		// ------
 		// help
-		mainRect, headerRect, editorRect := splitOffEditor(appRect, editorHeight, sideMargin)
-		uiLayout.header = headerRect
-		uiLayout.main = mainRect
-		uiLayout.editor = editorRect
+		mainRect, headerRect, editorRect := splitOffEditor(appRect, spec.editorRows, sideMargin)
+		out.header = headerRect
+		out.main = mainRect
+		out.editor = editorRect
 
 	case uiChat:
 		// Layout
 		//
 		// main
+		// ----
+		// tasks (background tasks strip)
 		// ------
 		// header (compact status line)
 		// editor
 		// ------
 		// help
-		mainRect, headerRect, editorRect := splitOffEditor(appRect, editorHeight, sideMargin)
+		mainRect, headerRect, editorRect := splitOffEditor(appRect, spec.editorRows, sideMargin)
 		mainRect.Max.X -= 1 // Add padding right
-		uiLayout.header = headerRect
-		tasksHeight := m.tasksAreaHeight()
-		if tasksHeight > 0 {
-			tasksHeight = min(tasksHeight, mainRect.Dy())
+		out.header = headerRect
+		// The spec leaves the tasks strip and the minimum transcript
+		// room, so the split cannot starve either.
+		if spec.tasksRows > 0 {
 			var chatRect, tasksRect image.Rectangle
 			layout.Vertical(
-				layout.Len(mainRect.Dy()-tasksHeight),
+				layout.Len(mainRect.Dy()-spec.tasksRows),
 				layout.Fill(1),
 			).Split(mainRect).Assign(&chatRect, &tasksRect)
-			uiLayout.tasks = tasksRect
+			out.tasks = tasksRect
 			mainRect = chatRect
 		}
-		uiLayout.main = mainRect
+		out.main = mainRect
 		// Add bottom margin to main
-		uiLayout.main.Max.Y -= 1
-		uiLayout.editor = editorRect
+		out.main.Max.Y -= 1
+		out.editor = editorRect
 	}
 
-	return uiLayout
+	return out.normalized()
 }
 
 // uiLayout defines the positioning of UI elements.
@@ -3556,6 +3630,36 @@ type uiLayout struct {
 
 	// status is the area for the status view.
 	status uv.Rectangle
+
+	// editorLimit is the most rows the editor may occupy at this size,
+	// frame included (see layoutSpec). updateSize bounds the textarea's
+	// own height with it.
+	editorLimit int
+}
+
+// normalized returns the layout with every rect confined to the screen
+// area. The band arithmetic subtracts fixed costs (the status line, the
+// minimum transcript, main's bottom margin) that a terminal too small to
+// hold them cannot pay for; clamping once here is what makes "every rect
+// is drawable" an invariant of uiLayout instead of a condition each
+// band's maths has to remember.
+func (l uiLayout) normalized() uiLayout {
+	l.header = l.header.Intersect(l.area)
+	l.main = l.main.Intersect(l.area)
+	l.editor = l.editor.Intersect(l.area)
+	l.tasks = l.tasks.Intersect(l.area)
+	l.status = l.status.Intersect(l.area)
+	return l
+}
+
+// layoutMemo caches the last layout built. The spec is a complete identity
+// for the result, and builds counts the misses so tests can assert a frame
+// computes the layout at most once.
+type layoutMemo struct {
+	spec   layoutSpec
+	layout uiLayout
+	valid  bool
+	builds int
 }
 
 func (m *UI) openEditor(value string, shell bool) tea.Cmd {

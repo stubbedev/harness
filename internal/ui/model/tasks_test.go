@@ -233,6 +233,39 @@ func TestBackgroundTasksStrip(t *testing.T) {
 	assert.Equal(t, 0, u.tasksAreaHeight())
 }
 
+// TestTaskRowClickActivatesOnce pins that one click on a background task
+// row issues one transcript fetch. The click's focus handler and the chat
+// branch of the same click both activated the row, and activation is not
+// idempotent while the fetch is in flight, so every click fetched twice.
+func TestTaskRowClickActivatesOnce(t *testing.T) {
+	t.Parallel()
+	u := newFrameTestUI(t)
+	u.state = uiChat
+	ws := &testWorkspace{cfg: &config.Config{}}
+	u.com.Workspace = ws
+	u.session = &session.Session{ID: "parent"}
+
+	msg := &message.Message{ID: "m1", Role: message.Assistant}
+	_ = u.upsertAgentTask(msg, agentToolCall("a1"))
+	task := u.agentTaskByToolCall("a1")
+	require.NotNil(t, task)
+
+	u.updateLayoutAndSize()
+	require.NotEmpty(t, u.taskRows)
+	require.Greater(t, u.layout.tasks.Dy(), 0, "the strip is on screen")
+
+	click := tea.MouseClickMsg(tea.Mouse{
+		Button: tea.MouseLeft,
+		X:      u.layout.tasks.Min.X + 2,
+		Y:      u.layout.tasks.Min.Y + u.taskRows[0].yStart,
+	})
+	_, cmd := u.Update(click)
+	drainMsgs(cmd)
+
+	require.Equal(t, []string{task.childSessionID}, ws.listed,
+		"one click issues one transcript fetch")
+}
+
 // TestSubagentNoteNeverRenders pins that a background sub-agent's
 // send_message content is LLM-to-LLM mail: it never renders in the
 // transcript, no matter which session is being viewed.
@@ -904,6 +937,31 @@ func TestStripCountsDispatchesOnly(t *testing.T) {
 	require.Len(t, u.agentTasks, 1, "plain tool results never reap subagent tasks")
 }
 
+// TestTasksViewRendersAgainstSuppliedTime pins issue #204: the elapsed
+// column is computed from the frame timestamp the caller supplies, not
+// from the wall clock inside the render path, so a render is a pure
+// function of (width, version, now).
+func TestTasksViewRendersAgainstSuppliedTime(t *testing.T) {
+	t.Parallel()
+	u := newTestUI()
+	u.state = uiChat
+	u.width = 120
+
+	startedAt := time.Date(2026, 11, 5, 12, 0, 0, 0, time.UTC)
+	u.agentTasks = []*agentTask{{
+		toolCallID:  "a1",
+		description: "audit",
+		status:      subagents.StatusRunning,
+		startedAt:   startedAt,
+	}}
+
+	u.tasksAreaHeightAt(startedAt.Add(5 * time.Second))
+	assert.Contains(t, ansi.Strip(u.tasksView), "5s", "the supplied frame time drives elapsed")
+
+	u.refreshTasksViewAt(startedAt.Add(65 * time.Second))
+	assert.Contains(t, ansi.Strip(u.tasksView), "1m 5s", "a later frame time ticks the elapsed column")
+}
+
 // TestBackgroundDispatchStaysVisible pins that a background dispatch is
 // not settled by its immediate handle tool result: the subagent keeps
 // running, and only the runtime's terminal event (or reconciliation
@@ -1056,14 +1114,16 @@ func TestStreamingFanOutKeepsAllRows(t *testing.T) {
 	}
 }
 
-// TestFailedBackgroundDispatchSettles pins that an error handle result
-// settles a background dispatch: the run never started (unknown type,
-// build or session failure), so it never registers with the runtime and
-// no terminal event would ever arrive.
-func TestFailedBackgroundDispatchSettles(t *testing.T) {
+// TestFailedBackgroundDispatchKeepsRow pins that an error handle result
+// settles a background dispatch - the run never started (unknown type,
+// build or session failure), so no terminal event would ever arrive -
+// but keeps its row and counts it in the strip header, so a failure
+// cannot disappear without the user ever seeing it.
+func TestFailedBackgroundDispatchKeepsRow(t *testing.T) {
 	t.Parallel()
 	u := newTestUI()
 	u.state = uiChat
+	u.width = 120
 
 	msg := &message.Message{ID: "m1", Role: message.Assistant}
 	bg := agentToolCall("a1")
@@ -1074,8 +1134,39 @@ func TestFailedBackgroundDispatchSettles(t *testing.T) {
 	assert.True(t, u.resolveAgentTaskResult(message.ToolResult{
 		ToolCallID: "a1", Name: "agent", IsError: true, Content: "unknown subagent type",
 	}))
-	assert.Empty(t, u.agentTasks, "an error handle settles the background dispatch")
+	task := u.agentTaskByToolCall("a1")
+	require.NotNil(t, task, "a failed row stays in the strip")
+	assert.Equal(t, subagents.StatusFailed, task.status)
+	assert.False(t, task.spinning())
 	assert.False(t, u.tasksSpinning())
+
+	u.tasksAreaHeight()
+	out := ansi.Strip(u.tasksView)
+	assert.Contains(t, out, "Agents · 1 failed", "the header counts the failure")
+	assert.Contains(t, out, "failed", "the row shows its settled state")
+}
+
+// TestFailedRowDismissedWithEscape pins the failed row's dismissal: it
+// stays until the user dismisses it, and escape on the focused row is
+// that dismissal.
+func TestFailedRowDismissedWithEscape(t *testing.T) {
+	t.Parallel()
+	u := newFrameTestUI(t)
+	u.state = uiChat
+	u.width = 120
+
+	msg := &message.Message{ID: "m1", Role: message.Assistant}
+	_ = u.upsertAgentTask(msg, agentToolCall("a1"))
+	assert.True(t, u.resolveAgentTaskResult(message.ToolResult{
+		ToolCallID: "a1", Name: "agent", IsError: true, Content: "boom",
+	}))
+	require.NotNil(t, u.agentTaskByToolCall("a1"))
+
+	u.focusTasks()
+	consumed, _ := u.handleTaskKey(tea.KeyPressMsg{Code: tea.KeyEscape})
+	assert.True(t, consumed)
+	assert.Nil(t, u.agentTaskByToolCall("a1"), "escape dismisses the failed row")
+	assert.True(t, u.reapedAgentTasks.has(u.currentSessionID(), "a1"), "dismissal is remembered so the row cannot resurrect")
 }
 
 // TestStripDoesNotResurrectFinishedDispatch pins the ordering that ghosts

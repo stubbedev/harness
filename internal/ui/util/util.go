@@ -77,7 +77,13 @@ type (
 		Msg  string
 		TTL  time.Duration
 	}
-	ClearStatusMsg struct{}
+	// ClearStatusMsg clears the status message that was posted with the
+	// given generation. A clear whose generation is stale - the message
+	// it was armed for has since been replaced - is ignored, so a later
+	// message keeps the TTL it was given.
+	ClearStatusMsg struct {
+		Generation uint64
+	}
 )
 
 // IsEmpty checks if the [InfoMsg] is empty.

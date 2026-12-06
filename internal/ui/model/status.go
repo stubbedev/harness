@@ -26,6 +26,10 @@ type Status struct {
 	help   help.Model
 	helpKm help.KeyMap
 	msg    util.InfoMsg
+	// gen is the generation of the message showing: it advances with
+	// every SetInfoMsg, so a clear armed for an earlier message can be
+	// recognised as stale (see ExpireInfoMsg).
+	gen uint64
 
 	// helpLine memoizes the keymap's rendered help line. Draw runs on
 	// every frame, and help.View plus its styling ran on each one;
@@ -60,14 +64,39 @@ func NewStatus(com *common.Common, km help.KeyMap) *Status {
 	return s
 }
 
-// SetInfoMsg sets the status info message.
+// SetInfoMsg sets the status info message, stamped with the next
+// generation so a clear armed for an earlier message cannot wipe it.
 func (s *Status) SetInfoMsg(msg util.InfoMsg) {
+	s.gen++
 	s.msg = msg
+}
+
+// ShowInfoMsg sets the status info message and returns the command that
+// clears it after its TTL (DefaultStatusTTL when it carries none). The
+// clear is stamped with the message's own generation: a message posted
+// after it keeps the full TTL it was given.
+func (s *Status) ShowInfoMsg(msg util.InfoMsg) tea.Cmd {
+	if msg.TTL <= 0 {
+		msg.TTL = DefaultStatusTTL
+	}
+	s.SetInfoMsg(msg)
+	return clearInfoMsgCmd(msg.TTL, s.gen)
 }
 
 // ClearInfoMsg clears the status info message.
 func (s *Status) ClearInfoMsg() {
 	s.msg = util.InfoMsg{}
+}
+
+// ExpireInfoMsg clears the message posted with the given generation and
+// leaves a newer one alone: every toast's tick is stamped with the
+// message it was armed for, so a fast succession of messages each keeps
+// its own lifetime instead of the first one's tick cutting the rest
+// short.
+func (s *Status) ExpireInfoMsg(generation uint64) {
+	if generation == s.gen {
+		s.ClearInfoMsg()
+	}
 }
 
 // SetWidth sets the width of the status bar and help view.
@@ -216,10 +245,10 @@ func bottomRect(area uv.Rectangle, height int) uv.Rectangle {
 	return image.Rect(area.Min.X, max(area.Min.Y, area.Max.Y-height), area.Max.X, area.Max.Y)
 }
 
-// clearInfoMsgCmd returns a command that clears the info message after the
-// given TTL.
-func clearInfoMsgCmd(ttl time.Duration) tea.Cmd {
+// clearInfoMsgCmd returns a command that clears the message stamped with
+// the given generation after the given TTL.
+func clearInfoMsgCmd(ttl time.Duration, generation uint64) tea.Cmd {
 	return tea.Tick(ttl, func(time.Time) tea.Msg {
-		return util.ClearStatusMsg{}
+		return util.ClearStatusMsg{Generation: generation}
 	})
 }

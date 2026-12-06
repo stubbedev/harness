@@ -1,6 +1,7 @@
 package model
 
 import (
+	"image"
 	"strconv"
 	"strings"
 	"testing"
@@ -9,6 +10,7 @@ import (
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/stretchr/testify/require"
 	"github.com/stubbedev/harness/internal/config"
+	"github.com/stubbedev/harness/internal/envvars"
 	"github.com/stubbedev/harness/internal/ui/chat"
 	"github.com/stubbedev/harness/internal/ui/common"
 )
@@ -271,4 +273,108 @@ func TestFollowStaysAtBottomWhenContentGrows(t *testing.T) {
 	if !u.chat.AtBottom() {
 		t.Fatal("expected chat to remain at bottom after streaming content grew while following")
 	}
+}
+
+// TestLayoutStaysValidOnSmallTerminals pins the layout's validity
+// invariant: no band may have a negative size, and the transcript keeps
+// at least one row on every terminal big enough to hold one. The editor
+// used to reserve its own height without consulting the terminal, so a
+// six-line draft at 40x10 left the chat -1 rows tall and 20x5 started
+// there.
+func TestLayoutStaysValidOnSmallTerminals(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		width, height int
+		// chartAllowed is whether the terminal is tall enough to show a
+		// transcript row at all (header, status and the help row are
+		// fixed costs).
+		chatAllowed bool
+	}{
+		{80, 24, true},
+		{40, 10, true},
+		{20, 5, true},
+		{10, 3, false},
+	}
+	for _, tt := range tests {
+		size := strconv.Itoa(tt.width) + "x" + strconv.Itoa(tt.height)
+		for _, draft := range []string{"empty", "long draft"} {
+			t.Run(size+"/"+draft, func(t *testing.T) {
+				t.Parallel()
+				u := newTestUI()
+				u.width, u.height = tt.width, tt.height
+				if draft == "long draft" {
+					u.textarea.SetValue(strings.Repeat("line\n", 10))
+					u.textarea.MoveToEnd()
+				}
+				u.updateLayoutAndSize()
+
+				for name, rect := range u.layout.rects() {
+					require.GreaterOrEqual(t, rect.Dx(), 0, "%s: %s has negative width", size, name)
+					require.GreaterOrEqual(t, rect.Dy(), 0, "%s: %s has negative height", size, name)
+				}
+				if tt.chatAllowed {
+					require.GreaterOrEqual(t, u.layout.main.Dy(), 1,
+						"%s: the transcript keeps a row", size)
+				}
+			})
+		}
+	}
+}
+
+// rects names every band of the layout, so a validity test cannot miss
+// one that is added later.
+func (l uiLayout) rects() map[string]uv.Rectangle {
+	return map[string]uv.Rectangle{
+		"area":   l.area,
+		"header": l.header,
+		"main":   l.main,
+		"editor": l.editor,
+		"tasks":  l.tasks,
+		"status": l.status,
+	}
+}
+
+// TestGenerateLayoutMemoized pins that a frame solves the layout once:
+// Update settles it and the Draw that follows reuses the result, while a
+// real change still recomputes. The layout used to be generated in
+// Update, again in Draw and up to twice more per frame.
+func TestGenerateLayoutMemoized(t *testing.T) {
+	t.Parallel()
+
+	u := newFrameTestUI(t)
+	builds := u.layoutMemo.builds
+	require.NotZero(t, builds, "the settled layout was built")
+
+	u.syncLayout()
+	require.Equal(t, builds, u.layoutMemo.builds, "an unchanged layout is not rebuilt")
+
+	scr := uv.NewScreenBuffer(u.width, u.height)
+	u.Draw(scr, image.Rect(0, 0, u.width, u.height))
+	require.Equal(t, builds, u.layoutMemo.builds, "Draw reuses the layout Update settled")
+
+	// A resize is new input and must recompute.
+	u.width, u.height = 100, 30
+	u.updateLayoutAndSize()
+	require.Greater(t, u.layoutMemo.builds, builds, "a resize rebuilds the layout")
+}
+
+// TestDrawReadsDebugFlagFromModel pins that the debug swatch is decided
+// by the flag read once at construction, not by an environment lookup on
+// every frame.
+func TestDrawReadsDebugFlagFromModel(t *testing.T) {
+	u := newFrameTestUI(t)
+
+	render := func() string {
+		scr := uv.NewScreenBuffer(u.width, u.height)
+		u.Draw(scr, image.Rect(0, 0, u.width, u.height))
+		return scr.String()
+	}
+
+	withoutSwatch := render()
+	t.Setenv(envvars.UIDebug, "true")
+	require.Equal(t, withoutSwatch, render(), "Draw must not read the debug env per frame")
+
+	u.debugFrame = true
+	require.NotEqual(t, withoutSwatch, render(), "the cached flag still draws the swatch")
 }
