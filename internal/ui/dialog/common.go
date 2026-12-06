@@ -1,6 +1,7 @@
 package dialog
 
 import (
+	"image"
 	"image/color"
 	"strings"
 
@@ -106,6 +107,27 @@ func sizeDialogList(t *styles.Styles, l sizer, innerWidth, dialogHeight int) (li
 	listWidth = max(0, innerWidth-scrollbarWidth)
 	l.SetSize(listWidth, listHeight)
 	return listHeight, listTotalHeight, listWidth
+}
+
+// pickerBodyArea returns the screen rectangle a list body occupies in a
+// dialog frame just drawn: the body's row comes from the RenderContext
+// that laid it out, and it is inset by the frames around it. Pointer
+// events resolve rows through this, so a click lands on the row under it
+// in every placement instead of on one derived from the chrome.
+func pickerBodyArea(area uv.Rectangle, view string, rc *RenderContext, part int, l pickerRows) image.Rectangle {
+	bodyStyle := rc.Styles.Dialog.List
+	top := rc.PartTop(part)
+	if top < 0 || l.Height() <= 0 || l.Width() <= 0 {
+		return image.Rectangle{}
+	}
+	width, height := lipgloss.Size(view)
+	anchor := AnchorRect(area, min(width, area.Dx()), min(height, area.Dy()))
+	minX := anchor.Min.X +
+		rc.ViewStyle.GetMarginLeft() + rc.ViewStyle.GetBorderLeftSize() + rc.ViewStyle.GetPaddingLeft() +
+		bodyStyle.GetMarginLeft() + bodyStyle.GetBorderLeftSize() + bodyStyle.GetPaddingLeft()
+	minY := anchor.Min.Y + top +
+		bodyStyle.GetMarginTop() + bodyStyle.GetBorderTopSize() + bodyStyle.GetPaddingTop()
+	return image.Rect(minX, minY, minX+l.Width(), minY+l.Height()).Intersect(anchor).Intersect(area)
 }
 
 // joinScrollbar appends a vertical scrollbar to the right of view when the
@@ -300,6 +322,10 @@ type RenderContext struct {
 	// input style and places it first among the content (floating) or as
 	// the panel's last line (bottom-anchored). Set it with AddInput.
 	Input string
+
+	// partTops is where each part landed in the last rendered view, by
+	// part index. Render sets it; read it with PartTop.
+	partTops map[int]int
 }
 
 // NewRenderContext creates a new RenderContext with the provided styles and width.
@@ -328,6 +354,18 @@ func (rc *RenderContext) AddPart(part string) {
 	}
 }
 
+// PartTop returns the row within the view Render just returned where the
+// part with the given index starts, or -1 when that part did not render.
+// A dialog that answers pointer events in one of its parts reads the row
+// from the frame it drew, so the hit test uses the geometry the user
+// sees instead of re-deriving the chrome arithmetic.
+func (rc *RenderContext) PartTop(index int) int {
+	if top, ok := rc.partTops[index]; ok {
+		return top
+	}
+	return -1
+}
+
 // Render renders the dialog using the provided context.
 //
 // Rows come in two kinds: gutter rows (title, content parts), which
@@ -344,16 +382,22 @@ func (rc *RenderContext) Render() string {
 	type row struct {
 		text   string
 		gutter bool
+		// part is the Parts index the row renders, or -1 for the
+		// title, the gaps and the self-spaced rows.
+		part int
 	}
 	var rows []row
 	addGutter := func(texts ...string) {
 		for _, text := range texts {
-			rows = append(rows, row{text: text, gutter: true})
+			rows = append(rows, row{text: text, gutter: true, part: -1})
 		}
+	}
+	addPart := func(index int, text string) {
+		rows = append(rows, row{text: text, gutter: true, part: index})
 	}
 	addSpaced := func(text string) {
 		if text != "" {
-			rows = append(rows, row{text: text})
+			rows = append(rows, row{text: text, part: -1})
 		}
 	}
 
@@ -410,16 +454,12 @@ func (rc *RenderContext) Render() string {
 		addSpaced(rule)
 	}
 
-	if rc.Gap <= 0 {
-		addGutter(rc.Parts...)
-	} else {
-		for i, p := range rc.Parts {
-			if len(p) > 0 {
-				addGutter(p)
-			}
-			if i < len(rc.Parts)-1 {
-				addGutter(make([]string, rc.Gap)...)
-			}
+	for i, p := range rc.Parts {
+		if len(p) > 0 {
+			addPart(i, p)
+		}
+		if rc.Gap > 0 && i < len(rc.Parts)-1 {
+			addGutter(make([]string, rc.Gap)...)
 		}
 	}
 
@@ -431,6 +471,24 @@ func (rc *RenderContext) Render() string {
 		if closesWithRule() {
 			addSpaced(rule)
 		}
+	}
+
+	// Record where each part starts. The rows flatten into view lines
+	// one for one, offset by the border the frame style itself renders:
+	// the panel's top border row when bottom-anchored, the floating
+	// box's top border otherwise.
+	rc.partTops = make(map[int]int, len(rc.Parts))
+	top := 0
+	if placementTop() {
+		top = dialogStyle.GetBorderTopSize() + dialogStyle.GetPaddingTop()
+	} else {
+		top = 1
+	}
+	for _, r := range rows {
+		if r.part >= 0 {
+			rc.partTops[r.part] = top
+		}
+		top += lipgloss.Height(r.text)
 	}
 
 	// Flatten: gutter runs are wrapped by the frame style in one go;

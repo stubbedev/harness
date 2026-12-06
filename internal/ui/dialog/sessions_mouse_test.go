@@ -86,7 +86,7 @@ func TestSessionMouseClickHighlightsEntry(t *testing.T) {
 	}, "s1")
 	scr := uv.NewScreenBuffer(80, 30)
 	dialog.Draw(scr, image.Rect(0, 0, 80, 30))
-	listArea := dialog.sessionListArea()
+	listArea := dialog.listArea()
 	require.False(t, listArea.Empty())
 
 	action := dialog.HandleMsg(tea.MouseClickMsg(tea.Mouse{
@@ -108,7 +108,7 @@ func TestSessionMouseDoubleClickOpensEntryLikeEnter(t *testing.T) {
 	}, "s1")
 	scr := uv.NewScreenBuffer(80, 30)
 	dialog.Draw(scr, image.Rect(0, 0, 80, 30))
-	listArea := dialog.sessionListArea()
+	listArea := dialog.listArea()
 	click := tea.MouseClickMsg(tea.Mouse{
 		X:      listArea.Min.X,
 		Y:      listArea.Min.Y + 1,
@@ -134,7 +134,7 @@ func TestSessionMouseDoubleClickExpires(t *testing.T) {
 	}, "s1")
 	scr := uv.NewScreenBuffer(80, 30)
 	dialog.Draw(scr, image.Rect(0, 0, 80, 30))
-	listArea := dialog.sessionListArea()
+	listArea := dialog.listArea()
 	click := tea.MouseClickMsg(tea.Mouse{
 		X:      listArea.Min.X,
 		Y:      listArea.Min.Y + 1,
@@ -142,7 +142,7 @@ func TestSessionMouseDoubleClickExpires(t *testing.T) {
 	})
 
 	require.Nil(t, dialog.HandleMsg(click))
-	dialog.lastClickTime = time.Now().Add(-sessionDoubleClickThreshold - time.Millisecond)
+	dialog.lastClickTime = time.Now().Add(-pickerDoubleClickThreshold - time.Millisecond)
 	require.Nil(t, dialog.HandleMsg(click))
 	require.Equal(t, "s2", dialog.selectedSessionItem().ID())
 }
@@ -160,7 +160,7 @@ func TestSessionMouseClickSelectsFirstVisibleEntryAfterScroll(t *testing.T) {
 	dialog := newSessionMouseDialog(t, sessions, "s00")
 	scr := uv.NewScreenBuffer(80, 30)
 	dialog.Draw(scr, image.Rect(0, 0, 80, 30))
-	listArea := dialog.sessionListArea()
+	listArea := dialog.listArea()
 	dialog.HandleMsg(common.CoalescedWheelMsg{
 		Mouse:  tea.Mouse{X: listArea.Min.X, Y: listArea.Min.Y},
 		DeltaY: 3,
@@ -216,7 +216,7 @@ func TestSessionMouseClickIgnoresUnsupportedClicks(t *testing.T) {
 			scr := uv.NewScreenBuffer(80, 30)
 			dialog.Draw(scr, image.Rect(0, 0, 80, 30))
 			dialog.sessionsMode = tt.mode
-			point := tt.point(dialog.sessionListArea())
+			point := tt.point(dialog.listArea())
 
 			action := dialog.HandleMsg(tea.MouseClickMsg(tea.Mouse{
 				X:      point.X,

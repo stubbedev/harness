@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"image"
 	"strings"
-	"time"
 
 	"charm.land/bubbles/v2/key"
 	"charm.land/bubbles/v2/textinput"
@@ -20,8 +19,6 @@ import (
 // SessionsID is the identifier for the session selector dialog.
 const SessionsID ID = "session"
 
-const sessionDoubleClickThreshold = 400 * time.Millisecond
-
 type sessionsMode uint8
 
 // Possible modes a session item can be in
@@ -33,6 +30,8 @@ const (
 
 // Session is a session selector dialog.
 type Session struct {
+	pickerState
+
 	com      *common.Common
 	list     *list.FilterableList
 	input    textinput.Model
@@ -43,17 +42,12 @@ type Session struct {
 	loadErr           error
 	selectedSessionID string
 
-	sessionsMode        sessionsMode
-	bodyArea            image.Rectangle
-	scrolledToSelection bool
-	lastClickTime       time.Time
-	lastClickID         string
+	sessionsMode sessionsMode
 
 	keyMap struct {
 		Select        key.Binding
 		Next          key.Binding
 		Previous      key.Binding
-		UpDown        key.Binding
 		Delete        key.Binding
 		Rename        key.Binding
 		ConfirmRename key.Binding
@@ -104,7 +98,7 @@ func NewSessions(com *common.Common, selectedSessionID string) (*Session, tea.Cm
 	s.input = textinput.New()
 	s.input.SetVirtualCursor(false)
 	s.input.Prompt = "❯ "
-	s.input.Placeholder = "Enter session name"
+	s.input.Placeholder = "Filter sessions"
 	s.input.SetStyles(com.Styles.TextInput)
 	s.input.Focus()
 
@@ -112,7 +106,6 @@ func NewSessions(com *common.Common, selectedSessionID string) (*Session, tea.Cm
 	s.keyMap.Select = km.Sessions.Select
 	s.keyMap.Next = km.Next
 	s.keyMap.Previous = km.Previous
-	s.keyMap.UpDown = km.UpDown
 	s.keyMap.Delete = km.Sessions.Delete
 	s.keyMap.Rename = km.Sessions.Rename
 	s.keyMap.ConfirmRename = km.Sessions.ConfirmRename
@@ -155,7 +148,7 @@ func (s *Session) applySessionsLoaded(msg sessionsLoadedMsg) Action {
 			break
 		}
 	}
-	s.scrolledToSelection = false
+	s.revealSelection()
 	return nil
 }
 
@@ -258,28 +251,37 @@ func (s *Session) HandleMsg(msg tea.Msg) Action {
 				s.list.Focus()
 				selectNextWrap(s.list)
 			case key.Matches(msg, s.keyMap.Select):
-				// The selection resolves through the selected item's value,
-				// not its position: filtering reorders the list under the
-				// selection.
-				if item, ok := s.list.SelectedItem().(PickerItem); ok && item != nil {
-					if sess, ok := item.Value().(session.Session); ok {
-						return ActionSelectSession{sess}
-					}
+				if action := s.confirmSelection(); action != nil {
+					return action
 				}
 			default:
 				cmd, _ := filterInput(&s.input, msg, applyListFilter(s.list))
 				return ActionCmd{cmd}
 			}
 		}
-	case common.CoalescedWheelMsg:
-		if image.Pt(msg.Mouse.X, msg.Mouse.Y).In(s.sessionListArea()) {
-			s.list.ScrollBy(int(msg.DeltaY))
+	case common.CoalescedWheelMsg, tea.MouseMotionMsg, tea.MouseClickMsg:
+		// The pointer gestures belong to the list itself: while the
+		// dialog is renaming or confirming a delete, the row under the
+		// pointer is not what the keyboard is on.
+		if s.sessionsMode != sessionsModeNormal {
+			return nil
 		}
-	case tea.MouseClickMsg:
-		return s.handleMouseClick(msg)
+		return s.handleMouse(msg, s.list, s.confirmSelection)
 	default:
 		if s.sessionsMode == sessionsModeUpdating {
 			return s.handleRenameInput(msg)
+		}
+	}
+	return nil
+}
+
+// confirmSelection chooses the selected session the way enter does: the
+// selection resolves through the selected item's value, not its
+// position, because filtering reorders the list under the selection.
+func (s *Session) confirmSelection() Action {
+	if item, ok := s.list.SelectedItem().(PickerItem); ok && item != nil {
+		if sess, ok := item.Value().(session.Session); ok {
+			return ActionSelectSession{sess}
 		}
 	}
 	return nil
@@ -303,60 +305,34 @@ func (s *Session) canKeepTitle() bool {
 	return item != nil && item.CanKeepTitle()
 }
 
-func (s *Session) handleMouseClick(msg tea.MouseClickMsg) Action {
-	if msg.Button != tea.MouseLeft || s.sessionsMode != sessionsModeNormal {
-		s.resetMouseClick()
-		return nil
-	}
-	area := s.sessionListArea()
-	area.Max.X = min(area.Max.X, area.Min.X+s.list.Width())
-	point := image.Pt(msg.X, msg.Y)
-	if !point.In(area) {
-		s.resetMouseClick()
-		return nil
-	}
-	index, _ := s.list.ItemIndexAtPosition(point.X-area.Min.X, point.Y-area.Min.Y)
-	if index < 0 {
-		s.resetMouseClick()
-		return nil
-	}
-	sessionItem := s.list.ItemAt(index).(*SessionItem)
-	now := time.Now()
-	if s.lastClickID == sessionItem.ID() && now.Sub(s.lastClickTime) <= sessionDoubleClickThreshold {
-		s.resetMouseClick()
-		return ActionSelectSession{sessionItem.Session}
-	}
-	s.lastClickTime = now
-	s.lastClickID = sessionItem.ID()
-	s.list.SetSelected(index)
-	return nil
-}
-
-func (s *Session) resetMouseClick() {
-	s.lastClickTime = time.Time{}
-	s.lastClickID = ""
-}
-
 // Draw implements [Dialog].
 func (s *Session) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	t := s.com.Styles
-	s.bodyArea = image.Rectangle{}
+	if s.sessionsMode == sessionsModeNormal {
+		// Hide the timestamps uniformly when the widest would crowd the
+		// title.
+		innerWidth := DialogInnerWidth(t, DialogWidth(t, area))
+		applyInfoColumnVisibility(s.list.FilteredItems(), innerWidth, sessionInfoMaxPercent)
+		header := ""
+		if status := s.loadStatus(); status != "" {
+			header = t.Dialog.NormalItem.Width(innerWidth).Render(status)
+		}
+		return drawPicker(scr, area, t, &s.input, s.list, pickerLayout{
+			title:     "Sessions",
+			header:    header,
+			maxHeight: defaultDialogHeight,
+		}, &s.pickerState)
+	}
+
+	// The confirmations are not list pickers: they keep the panel's
+	// own title colours and message, and no pointer resolves rows.
+	s.area = image.Rectangle{}
 	width := DialogWidth(t, area)
 	height := DialogHeightCeiling(t, area, defaultDialogHeight)
 	innerWidth := DialogInnerWidth(t, width)
 	s.input.SetWidth(dialogInputTextWidth(t, s.input, innerWidth))
 	listHeight, listTotalHeight, listWidth := sizeDialogList(t, s.list, innerWidth, height)
-
-	// Hide the timestamps uniformly when the widest would crowd the title.
 	applyInfoColumnVisibility(s.list.FilteredItems(), listWidth, sessionInfoMaxPercent)
-
-	// Scroll the selected item into view once, on the first draw; after
-	// that the view follows the user (wheel scrolls do not drag the
-	// selection along) until a delete lands on an off-screen successor.
-	if !s.scrolledToSelection {
-		s.scrolledToSelection = true
-		s.list.ScrollToSelected()
-	}
 
 	var cur *tea.Cursor
 	rc := NewRenderContext(t, width)
@@ -395,11 +371,6 @@ func (s *Session) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		}
 		cur = inputCursorIn(cur, t.Dialog.Sessions.RenamingingTitle,
 			t.Dialog.InputPrompt, t.Dialog.Sessions.RenamingView, rows)
-	default:
-		rc.AddInput(s.input.View())
-		if status := s.loadStatus(); status != "" {
-			rc.AddPart(t.Dialog.NormalItem.Render(status))
-		}
 	}
 	bodyView := t.Dialog.List.Height(s.list.Height()).Render(s.list.Render())
 	bodyView = joinScrollbar(t, bodyView, listHeight, listTotalHeight, listHeight, s.list.Offset())
@@ -409,7 +380,6 @@ func (s *Session) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	if cur == nil && s.sessionsMode != sessionsModeUpdating {
 		cur = DialogCursor(t, view, s.input.Cursor())
 	}
-	s.updateSessionListArea(area, view, bodyView, rc.ViewStyle, t.Dialog.List, innerWidth, listHeight)
 
 	DrawCenterCursor(scr, area, view, cur)
 	return cur
@@ -425,47 +395,6 @@ func (s *Session) loadStatus() string {
 		return "Could not load sessions."
 	}
 	return ""
-}
-
-func (s *Session) updateSessionListArea(
-	area uv.Rectangle,
-	view string,
-	bodyView string,
-	viewStyle lipgloss.Style,
-	bodyStyle lipgloss.Style,
-	bodyWidth int,
-	bodyHeight int,
-) {
-	viewWidth, viewHeight := lipgloss.Size(view)
-	dialogArea := common.CenterRect(area, min(viewWidth, area.Dx()), min(viewHeight, area.Dy()))
-	bodyViewTop := dialogArea.Max.Y -
-		viewStyle.GetMarginBottom() -
-		viewStyle.GetBorderBottomSize() -
-		viewStyle.GetPaddingBottom() -
-		lipgloss.Height(bodyView)
-	bodyMin := image.Pt(
-		dialogArea.Min.X+
-			viewStyle.GetMarginLeft()+
-			viewStyle.GetBorderLeftSize()+
-			viewStyle.GetPaddingLeft()+
-			bodyStyle.GetMarginLeft()+
-			bodyStyle.GetBorderLeftSize()+
-			bodyStyle.GetPaddingLeft(),
-		bodyViewTop+
-			bodyStyle.GetMarginTop()+
-			bodyStyle.GetBorderTopSize()+
-			bodyStyle.GetPaddingTop(),
-	)
-	s.bodyArea = image.Rect(
-		bodyMin.X,
-		bodyMin.Y,
-		bodyMin.X+bodyWidth,
-		bodyMin.Y+bodyHeight,
-	).Intersect(dialogArea).Intersect(area)
-}
-
-func (s *Session) sessionListArea() image.Rectangle {
-	return s.bodyArea
 }
 
 func (s *Session) selectedSessionItem() *SessionItem {
@@ -568,7 +497,8 @@ func (s *Session) ShortHelp() []key.Binding {
 		return s.renameBindings()
 	default:
 		return []key.Binding{
-			s.keyMap.UpDown,
+			s.keyMap.Next,
+			s.keyMap.Previous,
 			s.keyMap.Rename,
 			s.keyMap.Delete,
 			s.keyMap.Select,
@@ -581,7 +511,8 @@ func (s *Session) ShortHelp() []key.Binding {
 func (s *Session) FullHelp() [][]key.Binding {
 	m := [][]key.Binding{}
 	slice := []key.Binding{
-		s.keyMap.UpDown,
+		s.keyMap.Next,
+		s.keyMap.Previous,
 		s.keyMap.Rename,
 		s.keyMap.Delete,
 		s.keyMap.Select,

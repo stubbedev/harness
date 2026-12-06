@@ -205,14 +205,14 @@ func (p *Providers) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		header:    header,
 		minHeight: p.minHeight,
 		maxHeight: p.maxHeight,
-	})
+	}, &p.pickerState)
 }
 
 func (p *Providers) ShortHelp() []key.Binding {
 	if p.removing != nil {
 		return []key.Binding{p.remove.Confirm, p.remove.Cancel}
 	}
-	help := []key.Binding{p.keyMap.UpDown, p.keyMap.Select}
+	help := []key.Binding{p.keyMap.Next, p.keyMap.Previous, p.keyMap.Select}
 	if _, ok := p.selectedConfigured(); ok {
 		help = append(help, p.remove.Remove)
 	}

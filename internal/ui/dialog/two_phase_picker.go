@@ -26,6 +26,8 @@ type twoPhaseOwner interface {
 }
 
 type twoPhasePicker struct {
+	pickerState
+
 	com   *common.Common
 	list  *list.FilterableList
 	input textinput.Model
@@ -36,7 +38,6 @@ type twoPhasePicker struct {
 		Back     key.Binding
 		Next     key.Binding
 		Previous key.Binding
-		UpDown   key.Binding
 		Close    key.Binding
 	}
 }
@@ -48,7 +49,6 @@ func newTwoPhasePicker(com *common.Common, placeholder string, selectKey, backKe
 	p.keyMap.Back = backKey
 	p.keyMap.Next = keys.WithDesc(km.Next, "next")
 	p.keyMap.Previous = keys.WithDesc(km.Previous, "previous")
-	p.keyMap.UpDown = km.UpDown
 	p.keyMap.Close = closeKey
 
 	p.list = list.NewFilterableList()
@@ -86,6 +86,8 @@ func (p *twoPhasePicker) handleMsg(msg tea.Msg, owner twoPhaseOwner) Action {
 			cmd, _ := filterInput(&p.input, msg, applyListFilter(p.list))
 			return ActionCmd{cmd}
 		}
+	case common.CoalescedWheelMsg, tea.MouseMotionMsg, tea.MouseClickMsg:
+		return p.handleMouse(msg, p.list, owner.confirmSelection)
 	}
 	return nil
 }
@@ -107,13 +109,16 @@ func (p *twoPhasePicker) draw(scr uv.Screen, area uv.Rectangle, title, header st
 		title:     title,
 		header:    header,
 		maxHeight: twoPhasePickerMaxHeight,
-	})
+	}, &p.pickerState)
 }
 
+// ShortHelp implements [help.KeyMap]. In the detail phase esc steps back
+// to the list, so the hint names that meaning once, not the close hint
+// beside it: one key, one label.
 func (p *twoPhasePicker) ShortHelp() []key.Binding {
-	bindings := []key.Binding{p.keyMap.UpDown, p.keyMap.Select}
+	bindings := []key.Binding{p.keyMap.Next, p.keyMap.Previous, p.keyMap.Select}
 	if p.phase == pickerPhaseDetail {
-		bindings = append(bindings, p.keyMap.Back)
+		return append(bindings, p.keyMap.Back)
 	}
 	return append(bindings, p.keyMap.Close)
 }

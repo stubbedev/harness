@@ -34,7 +34,10 @@ func NewThemes(com *common.Common) *Themes {
 	t.simplePicker = newSimplePicker(com, ThemesID, "Switch Theme", themesDialogMinHeight, themesDialogMaxHeight,
 		func(name string) Action { return ActionSelectTheme{Name: name} }, t.previewAction)
 	t.input.Prompt = "❯ "
-	t.keyMap.UpDown = keys.WithDesc(t.keyMap.UpDown, "preview")
+	// Moving through the list previews each theme, so the moves carry
+	// their own hint rather than the picker's generic one.
+	t.keyMap.Next = keys.WithDesc(t.keyMap.Next, "preview")
+	t.keyMap.Previous = keys.WithDesc(t.keyMap.Previous, "preview")
 
 	t.setItems()
 	return t

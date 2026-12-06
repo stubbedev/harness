@@ -36,6 +36,8 @@ type ActionMentionCancelled struct{}
 // surface every picker uses, fed by the completions package's sources
 // and ranked by its name-priority filter.
 type MentionPicker struct {
+	pickerState
+
 	com     *common.Common
 	list    *list.FilterableList
 	input   textinput.Model
@@ -48,7 +50,6 @@ type MentionPicker struct {
 		Select   key.Binding
 		Next     key.Binding
 		Previous key.Binding
-		UpDown   key.Binding
 		Close    key.Binding
 	}
 }
@@ -75,7 +76,6 @@ func NewMentionPicker(com *common.Common, subagents []completions.SubagentComple
 	p.keyMap.Select = keys.WithDesc(km.Select, "mention")
 	p.keyMap.Next = km.Next
 	p.keyMap.Previous = km.Previous
-	p.keyMap.UpDown = km.UpDown
 	p.keyMap.Close = km.Close
 
 	return p, completions.LoadItems(depth, limit, subagents)
@@ -104,8 +104,8 @@ func (p *MentionPicker) HandleMsg(msg tea.Msg) Action {
 		case key.Matches(msg, p.keyMap.Next):
 			selectNextWrap(p.list)
 		case key.Matches(msg, p.keyMap.Select):
-			if item, ok := p.list.SelectedItem().(PickerItem); ok && item != nil {
-				return ActionMentionSelected{Value: item.Value()}
+			if action := p.confirmSelection(); action != nil {
+				return action
 			}
 		default:
 			// The typing path flows through the shared input helper; only
@@ -115,40 +115,33 @@ func (p *MentionPicker) HandleMsg(msg tea.Msg) Action {
 			})
 			return ActionCmd{cmd}
 		}
+	case common.CoalescedWheelMsg, tea.MouseMotionMsg, tea.MouseClickMsg:
+		return p.handleMouse(msg, p.list, p.confirmSelection)
+	}
+	return nil
+}
+
+// confirmSelection mentions the selected row, the way enter does.
+func (p *MentionPicker) confirmSelection() Action {
+	if item, ok := p.list.SelectedItem().(PickerItem); ok && item != nil {
+		return ActionMentionSelected{Value: item.Value()}
 	}
 	return nil
 }
 
 // Draw implements Dialog.
 func (p *MentionPicker) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
-	st := p.com.Styles
-	width := DialogWidth(st, area)
-	height := DialogHeightCeiling(st, area, mentionPickerMaxHeight)
-	innerWidth := DialogInnerWidth(st, width)
-
-	p.input.SetWidth(dialogInputTextWidth(st, p.input, innerWidth))
-
-	listHeight, listTotalHeight, _ := sizeDialogList(st, p.list, innerWidth, height)
-
-	rc := NewRenderContext(st, width)
-	rc.Title = "Mention"
-	rc.AddInput(p.input.View())
-
+	header := ""
 	if p.loading {
-		rc.AddPart(st.Dialog.SecondaryText.Render("Loading mentions..."))
-	} else if p.list.Len() == 0 {
-		rc.AddPart(st.Dialog.SecondaryText.Render("No matches."))
-	} else {
-		p.list.ScrollToSelected()
-		listView := st.Dialog.List.Height(p.list.Height()).Render(p.list.Render())
-		listView = joinScrollbar(st, listView, listHeight, listTotalHeight, listHeight, p.list.Offset())
-		rc.AddPart(listView)
+		st := p.com.Styles
+		header = st.Dialog.SecondaryText.Width(DialogInnerWidth(st, DialogWidth(st, area))).
+			Render("Loading mentions...")
 	}
-
-	view := rc.Render()
-	cur := DialogCursor(st, view, p.input.Cursor())
-	DrawCenterCursor(scr, area, view, cur)
-	return cur
+	return drawPicker(scr, area, p.com.Styles, &p.input, p.list, pickerLayout{
+		title:     "Mention",
+		header:    header,
+		maxHeight: mentionPickerMaxHeight,
+	}, &p.pickerState)
 }
 
 // mentionPickerItems builds the mention rows through the shared
@@ -172,7 +165,8 @@ func mentionPickerItems(t *styles.Styles, msg completions.CompletionItemsLoadedM
 // ShortHelp implements help.KeyMap.
 func (p *MentionPicker) ShortHelp() []key.Binding {
 	return []key.Binding{
-		p.keyMap.UpDown,
+		p.keyMap.Next,
+		p.keyMap.Previous,
 		p.keyMap.Select,
 		p.keyMap.Close,
 	}

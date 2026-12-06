@@ -34,10 +34,11 @@ const (
 
 // Commands represents a dialog that shows available commands.
 type Commands struct {
+	pickerState
+
 	com    *common.Common
 	keyMap struct {
 		Select,
-		UpDown,
 		Next,
 		Previous,
 		Tab,
@@ -77,7 +78,6 @@ func NewCommands(com *common.Common, catalog *Catalog) (*Commands, error) {
 
 	km := dialogKeys()
 	c.keyMap.Select = km.Select
-	c.keyMap.UpDown = km.UpDown
 	c.keyMap.Next = km.Next
 	c.keyMap.Previous = km.Previous
 	c.keyMap.Tab = km.Commands.Tab
@@ -128,6 +128,17 @@ func (c *Commands) HandleMsg(msg tea.Msg) Action {
 			cmd, _ := filterInput(&c.input, msg, c.applyFilter)
 			return ActionCmd{cmd}
 		}
+	case common.CoalescedWheelMsg, tea.MouseMotionMsg, tea.MouseClickMsg:
+		return c.handleMouse(msg, c.list, c.confirmSelection)
+	}
+	return nil
+}
+
+// confirmSelection runs the selected command the way enter does; a row
+// with nothing to run selects nothing.
+func (c *Commands) confirmSelection() Action {
+	if item, ok := c.list.SelectedItem().(*CommandItem); ok && item != nil {
+		return item.SelectAction()
 	}
 	return nil
 }
@@ -165,12 +176,12 @@ func (c *Commands) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		title:     "Commands",
 		titleInfo: commandsRadioView(t, c.tabs(), c.selected),
 		maxHeight: defaultDialogHeight,
-	})
+	}, &c.pickerState)
 }
 
 // ShortHelp implements [help.KeyMap].
 func (c *Commands) ShortHelp() []key.Binding {
-	binds := []key.Binding{c.keyMap.UpDown, c.keyMap.Select}
+	binds := []key.Binding{c.keyMap.Next, c.keyMap.Previous, c.keyMap.Select}
 	if c.hasTabs() {
 		binds = append([]key.Binding{c.keyMap.Tab}, binds...)
 	}

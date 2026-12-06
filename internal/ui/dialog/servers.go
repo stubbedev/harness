@@ -114,6 +114,9 @@ func (d *serversDialog) enterListPhase() {
 	if idx := slices.Index(d.listNames, d.current); idx >= 0 {
 		d.list.SetSelected(idx)
 	}
+	// The rows are new but the selection is the server the detail view
+	// showed: scroll it into view on the next draw.
+	d.revealSelection()
 }
 
 // refresh rebuilds whichever view is showing, for when fresh live

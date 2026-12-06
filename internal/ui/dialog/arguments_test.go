@@ -1,12 +1,14 @@
 package dialog
 
 import (
+	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/stretchr/testify/require"
 
 	"github.com/stubbedev/harness/internal/commands"
+	"github.com/stubbedev/harness/internal/config"
 	"github.com/stubbedev/harness/internal/ui/common"
 	"github.com/stubbedev/harness/internal/ui/styles"
 	"github.com/stubbedev/harness/internal/workspace"
@@ -81,6 +83,60 @@ func TestArgumentsCancelCloses(t *testing.T) {
 	typeIntoArguments(d, "a focus that must be dropped")
 
 	require.IsType(t, ActionClose{}, d.HandleMsg(tea.KeyPressMsg{Code: tea.KeyEscape}))
+}
+
+// specAction is an arguments action declared inline, so a test can lay
+// out a form with more than one field.
+type specAction struct{ spec commands.ArgSpec }
+
+func (a specAction) ArgSpec() commands.ArgSpec     { return a.spec }
+func (a specAction) WithArgs(commands.Args) Action { return ActionClose{} }
+
+// newTwoFieldArguments builds a form with a description and two fields.
+func newTwoFieldArguments() *Arguments {
+	st := styles.CharmtonePantera()
+	com := &common.Common{Styles: &st, Workspace: &argumentsWorkspace{}}
+	return NewArguments(com, specAction{spec: commands.ArgSpec{
+		Title:       "Two Fields",
+		Description: "Fill in both fields.",
+		Fields: []commands.Argument{
+			{ID: "one", Title: "One"},
+			{ID: "two", Title: "Two"},
+		},
+	}}, commands.Args{})
+}
+
+// TestArgumentsDrawsThroughTheSharedPanel pins issue #163: the dialog
+// joined its own title, description and body and framed them itself, so
+// it missed the shared layout and placed its cursor with floating-box
+// geometry wherever it was anchored. Built through RenderContext, the
+// description is inside the frame and the cursor sits on the focused
+// field in both placements.
+func TestArgumentsDrawsThroughTheSharedPanel(t *testing.T) {
+	placements := map[string]string{
+		"bottom anchored": config.DialogPlacementBottom,
+		"top floating":    config.DialogPlacementTop,
+	}
+	for name, placement := range placements {
+		t.Run(name, func(t *testing.T) {
+			t.Cleanup(func() { InstallPlacement(config.DialogPlacementBottom) })
+			InstallPlacement(placement)
+
+			d := newTwoFieldArguments()
+			drawRows(t, d, 100, 30)
+			typeIntoArguments(d, "first")
+			d.HandleMsg(tea.KeyPressMsg{Code: tea.KeyDown})
+			typeIntoArguments(d, "second")
+
+			cur, rows := drawRows(t, d, 100, 30)
+			requireCursorAfter(t, cur, rows, "second")
+			dump := strings.Join(rows, "\n")
+			require.GreaterOrEqual(t, rowIndex(rows, "Fill in both fields."), 0,
+				"the description renders inside the frame:\n%s", dump)
+			require.GreaterOrEqual(t, rowIndex(rows, "One"), 0, "the first label renders:\n%s", dump)
+			require.GreaterOrEqual(t, rowIndex(rows, "Two"), 0, "the second label renders:\n%s", dump)
+		})
+	}
 }
 
 // submittedCompact presses enter on d and returns the ActionCompact the

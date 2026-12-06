@@ -1,6 +1,10 @@
 package dialog
 
 import (
+	"image"
+	"reflect"
+	"time"
+
 	"charm.land/bubbles/v2/key"
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
@@ -18,6 +22,11 @@ type pickerOption struct {
 	title string
 }
 
+// pickerDoubleClickThreshold is how close together two clicks on the
+// same row must be to count as choosing it, matching the transcript.
+const pickerDoubleClickThreshold = 400 * time.Millisecond
+
+// pickerLayout is what a picker shows around its list.
 type pickerLayout struct {
 	title     string
 	titleInfo string
@@ -26,7 +35,137 @@ type pickerLayout struct {
 	maxHeight int
 }
 
-func drawPicker(scr uv.Screen, area uv.Rectangle, t *styles.Styles, input *textinput.Model, l *list.FilterableList, layout pickerLayout) *tea.Cursor {
+// pickerRows is the list a picker's pointer gestures act on. Both
+// [list.FilterableList] and the model list answer these, so the gestures
+// live in one place instead of a copy per picker.
+type pickerRows interface {
+	Width() int
+	Height() int
+	ItemAt(index int) list.Item
+	ItemIndexAtPosition(x, y int) (itemIdx, itemY int)
+	SetSelected(index int)
+	ScrollBy(lines int)
+	ScrollToSelected()
+}
+
+// pickerState is the state every picker keeps for the behaviour they
+// share: where the list last drew, so pointer events resolve to the row
+// under them, whether the opening scroll to the selection has happened,
+// and the click sequence behind double-click.
+type pickerState struct {
+	// area is the list's screen rectangle in the frame last drawn.
+	area image.Rectangle
+
+	// scrolledToSelection is set once the list has scrolled to its
+	// selection, so a wheel scroll is not yanked back on the next frame.
+	scrolledToSelection bool
+
+	lastClickTime time.Time
+	lastClickItem list.Item
+}
+
+// scrollToSelection scrolls the list to the selected row once, on the
+// first draw, so a dialog opens showing where the keyboard is. After
+// that the view follows the user: the wheel scrolls the list away from
+// the selection without dragging it back.
+func (p *pickerState) scrollToSelection(l pickerRows) {
+	if p.scrolledToSelection {
+		return
+	}
+	p.scrolledToSelection = true
+	l.ScrollToSelected()
+}
+
+// listArea is the list's screen rectangle in the last drawn frame.
+func (p *pickerState) listArea() image.Rectangle {
+	return p.area
+}
+
+// revealSelection asks the next draw to scroll the list to its selection.
+// A picker that swaps the rows under the user calls this, so the
+// restored selection is on screen instead of wherever the old offset
+// points.
+func (p *pickerState) revealSelection() {
+	p.scrolledToSelection = false
+}
+
+// handleMouse applies the pointer gestures every picker accepts: the
+// wheel scrolls the list under the pointer, moving the pointer marks the
+// row under it by selecting it (so a click target is visible before the
+// click lands), a click selects the row it hits and a second click on
+// the same row acts on it exactly as enter does.
+func (p *pickerState) handleMouse(msg tea.Msg, l pickerRows, confirm func() Action) Action {
+	switch msg := msg.(type) {
+	case common.CoalescedWheelMsg:
+		if image.Pt(msg.Mouse.X, msg.Mouse.Y).In(p.area) {
+			l.ScrollBy(int(msg.DeltaY))
+		}
+	case tea.MouseMotionMsg:
+		// A drag is not a hover: moving with a button held is scrolling
+		// or selecting text elsewhere.
+		if msg.Button != 0 {
+			return nil
+		}
+		if idx := p.rowAt(msg.X, msg.Y, l); idx >= 0 {
+			l.SetSelected(idx)
+		}
+	case tea.MouseClickMsg:
+		return p.click(msg, l, confirm)
+	}
+	return nil
+}
+
+// click selects the row under the pointer and, on a second click on the
+// same row, chooses it.
+func (p *pickerState) click(msg tea.MouseClickMsg, l pickerRows, confirm func() Action) Action {
+	idx := p.rowAt(msg.X, msg.Y, l)
+	if msg.Button != tea.MouseLeft || idx < 0 || confirm == nil {
+		p.lastClickItem, p.lastClickTime = nil, time.Time{}
+		return nil
+	}
+	l.SetSelected(idx)
+	item := l.ItemAt(idx)
+	now := time.Now()
+	if now.Sub(p.lastClickTime) <= pickerDoubleClickThreshold && sameClickTarget(item, p.lastClickItem) {
+		p.lastClickItem, p.lastClickTime = nil, time.Time{}
+		return confirm()
+	}
+	p.lastClickItem, p.lastClickTime = item, now
+	return nil
+}
+
+// rowAt returns the index of the row under the given screen point, or -1
+// when the point is outside the list.
+func (p *pickerState) rowAt(x, y int, l pickerRows) int {
+	if !image.Pt(x, y).In(p.area) {
+		return -1
+	}
+	// The list resolves the row itself, so the answer holds however the
+	// picker groups or filters its items.
+	idx, _ := l.ItemIndexAtPosition(x-p.area.Min.X, y-p.area.Min.Y)
+	if idx < 0 || l.ItemAt(idx) == nil {
+		return -1
+	}
+	return idx
+}
+
+// sameClickTarget reports whether two rows are the same click target.
+// Rows are pointers, rebuilt by every refresh, so identity is the
+// pointer itself; a row without one has no identity to compare.
+func sameClickTarget(a, b list.Item) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	av, bv := reflect.ValueOf(a), reflect.ValueOf(b)
+	return av.Kind() == reflect.Pointer && bv.Kind() == reflect.Pointer && av.Pointer() == bv.Pointer()
+}
+
+// drawPicker draws the filter input dialog every picker shares: a title,
+// the filter input, an optional header explaining the list, and the list
+// itself - or the empty-state row when there is nothing to list. It
+// records where the list landed, so the picker's pointer gestures can
+// resolve rows.
+func drawPicker(scr uv.Screen, area uv.Rectangle, t *styles.Styles, input *textinput.Model, l *list.FilterableList, layout pickerLayout, state *pickerState) *tea.Cursor {
 	width := DialogWidth(t, area)
 	innerWidth := DialogInnerWidth(t, width)
 
@@ -36,7 +175,11 @@ func drawPicker(scr uv.Screen, area uv.Rectangle, t *styles.Styles, input *texti
 	if layout.header != "" {
 		headerHeight = lipgloss.Height(layout.header)
 	}
-	height := pickerHeight(t, area, layout.minHeight, layout.maxHeight, l.TotalHeight()+headerHeight)
+	// The empty-state row takes the list's place, so the panel still
+	// sizes to what it shows.
+	listRows := l.TotalHeight()
+	emptyRows := pickerEmptyStateRows(listRows, layout.header)
+	height := pickerHeight(t, area, layout.minHeight, layout.maxHeight, max(listRows, emptyRows)+headerHeight)
 	listHeight, listTotalHeight, _ := sizeDialogList(t, l, innerWidth, height-headerHeight)
 
 	rc := NewRenderContext(t, width)
@@ -44,23 +187,48 @@ func drawPicker(scr uv.Screen, area uv.Rectangle, t *styles.Styles, input *texti
 	rc.TitleInfo = layout.titleInfo
 	rc.AddInput(input.View())
 	rc.AddPart(layout.header)
-	if listHeight > 0 {
+
+	bodyPart := -1
+	switch {
+	case emptyRows > 0:
+		rc.AddPart(t.Dialog.SecondaryText.Width(innerWidth).Render(pickerEmptyText))
+	case listHeight > 0:
 		if listHeight >= listTotalHeight {
+			// Everything fits: open at the top rather than scrolled to
+			// wherever the selection happens to be.
 			l.ScrollToTop()
 		} else {
-			l.ScrollToSelected()
+			state.scrollToSelection(l)
 		}
+		bodyPart = len(rc.Parts)
 		listView := t.Dialog.List.Height(listHeight).Render(l.Render())
 		rc.AddPart(joinScrollbar(t, listView, listHeight, listTotalHeight, listHeight, l.Offset()))
 	}
 
 	view := rc.Render()
+	state.area = pickerBodyArea(area, view, rc, bodyPart, l)
 	cur := DialogCursor(t, view, input.Cursor())
 	DrawCenterCursor(scr, area, view, cur)
 	return cur
 }
 
+// pickerEmptyText is what a picker says when the filter leaves it with
+// nothing to show.
+const pickerEmptyText = "No matches."
+
+// pickerEmptyStateRows is how many rows a picker's empty state takes: one
+// when the list has nothing to show and no header explaining it, none
+// otherwise.
+func pickerEmptyStateRows(listRows int, header string) int {
+	if listRows == 0 && header == "" {
+		return 1
+	}
+	return 0
+}
+
 type simplePicker[T any] struct {
+	pickerState
+
 	com   *common.Common
 	list  *list.FilterableList
 	input textinput.Model
@@ -76,7 +244,6 @@ type simplePicker[T any] struct {
 		Select   key.Binding
 		Next     key.Binding
 		Previous key.Binding
-		UpDown   key.Binding
 		Close    key.Binding
 	}
 }
@@ -114,7 +281,6 @@ func newSimplePicker[T any](
 	p.keyMap.Select = km.Select
 	p.keyMap.Next = km.Next
 	p.keyMap.Previous = km.Previous
-	p.keyMap.UpDown = km.UpDown
 	p.keyMap.Close = km.Close
 	return p
 }
@@ -162,6 +328,14 @@ func (p *simplePicker[T]) selected() (T, bool) {
 	return value, ok
 }
 
+// confirmSelection chooses the selected row, the way enter does.
+func (p *simplePicker[T]) confirmSelection() Action {
+	if value, ok := p.selected(); ok {
+		return p.onSelect(value)
+	}
+	return nil
+}
+
 // HandleMsg implements [Dialog].
 func (p *simplePicker[T]) HandleMsg(msg tea.Msg) Action {
 	switch msg := msg.(type) {
@@ -178,8 +352,8 @@ func (p *simplePicker[T]) HandleMsg(msg tea.Msg) Action {
 			selectNextWrap(p.list)
 			return p.onMove(nil)
 		case key.Matches(msg, p.keyMap.Select):
-			if value, ok := p.selected(); ok {
-				return p.onSelect(value)
+			if action := p.confirmSelection(); action != nil {
+				return action
 			}
 		default:
 			cmd, changed := filterInput(&p.input, msg, applyListFilter(p.list))
@@ -188,6 +362,8 @@ func (p *simplePicker[T]) HandleMsg(msg tea.Msg) Action {
 			}
 			return ActionCmd{cmd}
 		}
+	case common.CoalescedWheelMsg, tea.MouseMotionMsg, tea.MouseClickMsg:
+		return p.handleMouse(msg, p.list, p.confirmSelection)
 	}
 	return nil
 }
@@ -198,13 +374,14 @@ func (p *simplePicker[T]) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		title:     p.title,
 		minHeight: p.minHeight,
 		maxHeight: p.maxHeight,
-	})
+	}, &p.pickerState)
 }
 
 // ShortHelp implements [help.KeyMap].
 func (p *simplePicker[T]) ShortHelp() []key.Binding {
 	return []key.Binding{
-		p.keyMap.UpDown,
+		p.keyMap.Next,
+		p.keyMap.Previous,
 		p.keyMap.Select,
 		p.keyMap.Close,
 	}
@@ -212,10 +389,5 @@ func (p *simplePicker[T]) ShortHelp() []key.Binding {
 
 // FullHelp implements [help.KeyMap].
 func (p *simplePicker[T]) FullHelp() [][]key.Binding {
-	return [][]key.Binding{{
-		p.keyMap.Select,
-		p.keyMap.Next,
-		p.keyMap.Previous,
-		p.keyMap.Close,
-	}}
+	return [][]key.Binding{p.ShortHelp()}
 }

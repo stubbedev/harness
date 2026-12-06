@@ -71,6 +71,8 @@ const ModelsID ID = "models"
 
 // Models represents a model selection dialog.
 type Models struct {
+	pickerState
+
 	com *common.Common
 
 	modelType ModelType
@@ -78,7 +80,6 @@ type Models struct {
 
 	keyMap struct {
 		Tab      key.Binding
-		UpDown   key.Binding
 		Select   key.Binding
 		Edit     key.Binding
 		Connect  key.Binding
@@ -113,7 +114,6 @@ func NewModels(com *common.Common) (*Models, error) {
 	m.keyMap.Select = km.Select
 	m.keyMap.Edit = keys.WithDesc(km.Models.Edit, "edit provider")
 	m.keyMap.Connect = km.Models.Connect
-	m.keyMap.UpDown = km.UpDown
 	m.keyMap.Next = km.Next
 	m.keyMap.Previous = km.Previous
 	m.keyMap.Close = km.Close
@@ -155,14 +155,8 @@ func (m *Models) HandleMsg(msg tea.Msg) Action {
 			m.list.Focus()
 			selectNextWrap(m.list)
 		case key.Matches(msg, m.keyMap.Select):
-			modelItem, ok := m.list.SelectedItem().(*ModelItem)
-			if !ok {
-				break
-			}
-			return ActionSelectModel{
-				Provider:  modelItem.prov,
-				Model:     modelItem.SelectedModel(),
-				ModelType: modelItem.SelectedModelType(),
+			if action := m.confirmSelection(); action != nil {
+				return action
 			}
 		case key.Matches(msg, m.keyMap.Edit):
 			modelItem, ok := m.list.SelectedItem().(*ModelItem)
@@ -192,8 +186,23 @@ func (m *Models) HandleMsg(msg tea.Msg) Action {
 			})
 			return ActionCmd{cmd}
 		}
+	case common.CoalescedWheelMsg, tea.MouseMotionMsg, tea.MouseClickMsg:
+		return m.handleMouse(msg, m.list, m.confirmSelection)
 	}
 	return nil
+}
+
+// confirmSelection chooses the selected model the way enter does.
+func (m *Models) confirmSelection() Action {
+	modelItem, ok := m.list.SelectedItem().(*ModelItem)
+	if !ok {
+		return nil
+	}
+	return ActionSelectModel{
+		Provider:  modelItem.prov,
+		Model:     modelItem.SelectedModel(),
+		ModelType: modelItem.SelectedModelType(),
+	}
 }
 
 // modelTypeRadioView returns the radio view for model type selection.
@@ -232,20 +241,31 @@ func (m *Models) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 
 	rc.AddInput(m.input.View())
 
-	if m.list.Len() == 0 {
+	bodyPart := -1
+	switch {
+	case m.list.Len() == 0 && m.input.Value() == "":
 		// Nothing is connected, so the list has nothing to offer. Say
 		// where the models come from instead of showing an empty box.
-		rc.AddPart(t.Dialog.SecondaryText.Render(fmt.Sprintf(
+		rc.AddPart(t.Dialog.SecondaryText.Width(innerWidth).Render(fmt.Sprintf(
 			"No providers connected. Press %s to configure one.",
 			m.keyMap.Connect.Help().Key,
 		)))
-	} else {
+	case listTotalHeight == 0:
+		rc.AddPart(t.Dialog.SecondaryText.Width(innerWidth).Render(pickerEmptyText))
+	default:
+		if listHeight >= listTotalHeight {
+			m.list.ScrollToTop()
+		} else {
+			m.scrollToSelection(m.list)
+		}
+		bodyPart = len(rc.Parts)
 		listView := t.Dialog.List.Height(m.list.Height()).Render(m.list.Render())
 		listView = joinScrollbar(t, listView, listHeight, listTotalHeight, listHeight, m.list.Offset())
 		rc.AddPart(listView)
 	}
 
 	view := rc.Render()
+	m.area = pickerBodyArea(area, view, rc, bodyPart, m.list)
 	cur := DialogCursor(t, view, m.input.Cursor())
 	DrawCenterCursor(scr, area, view, cur)
 	return cur
@@ -254,7 +274,8 @@ func (m *Models) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 // ShortHelp returns the short help view.
 func (m *Models) ShortHelp() []key.Binding {
 	h := []key.Binding{
-		m.keyMap.UpDown,
+		m.keyMap.Next,
+		m.keyMap.Previous,
 		m.keyMap.Tab,
 		m.keyMap.Select,
 	}

@@ -72,15 +72,24 @@ func TestMCPServersDetailFilterTypesH(t *testing.T) {
 	require.Empty(t, d.input.Value())
 }
 
-// TestTwoPhasePickerHintsGateBackToDetailPhase verifies the back hint
-// only appears where the binding is routed.
-func TestTwoPhasePickerHintsGateBackToDetailPhase(t *testing.T) {
+// TestTwoPhasePickerHintsOneLabelPerEsc pins issue #160: the detail
+// phase hinted both Back and Close, which bind the same key, so esc
+// carried two labels and one of them was wrong. In the detail phase esc
+// goes back, so that is the only thing it says.
+func TestTwoPhasePickerHintsOneLabelPerEsc(t *testing.T) {
 	t.Parallel()
 
 	r := newRewindForTest(t)
-	require.NotContains(t, helpDescs(r.ShortHelp()), r.keyMap.Back.Help().Desc)
+	list := helpDescs(r.ShortHelp())
+	require.Contains(t, list, r.keyMap.Close.Help().Desc)
+	require.NotContains(t, list, r.keyMap.Back.Help().Desc)
 
 	r.HandleMsg(tea.KeyPressMsg{Code: tea.KeyDown})
 	r.HandleMsg(tea.KeyPressMsg{Code: tea.KeyEnter})
-	require.Contains(t, helpDescs(r.ShortHelp()), r.keyMap.Back.Help().Desc)
+	require.Equal(t, pickerPhaseDetail, r.phase)
+
+	detail := helpDescs(r.ShortHelp())
+	require.Contains(t, detail, r.keyMap.Back.Help().Desc)
+	require.NotContains(t, detail, r.keyMap.Close.Help().Desc,
+		"esc goes back here, so the close label would be a second name for the same key")
 }

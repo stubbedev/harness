@@ -18,7 +18,6 @@ import (
 	"github.com/stubbedev/harness/internal/oauth"
 	"github.com/stubbedev/harness/internal/ui/common"
 	"github.com/stubbedev/harness/internal/ui/keys"
-	"github.com/stubbedev/harness/internal/ui/util"
 )
 
 // OAuthState represents the current state of the device flow.
@@ -57,6 +56,10 @@ type OAuth struct {
 	userCode        string
 	verificationURL string
 	token           *oauth.Token
+	// err is why the flow failed. It stays on screen until the dialog is
+	// dismissed: the reason a sign-in failed is what the user needs to
+	// act on, and a transient status line was losing it.
+	err error
 }
 
 var _ Dialog = (*OAuth)(nil)
@@ -168,8 +171,9 @@ func (m *OAuth) HandleMsg(msg tea.Msg) Action {
 
 	case ActionOAuthErrored:
 		m.State = OAuthStateError
+		m.err = msg.Error
 		m.stopPolling()
-		return ActionCmd{util.ReportError(msg.Error)}
+		return nil
 
 	case oauthSaveDoneMsg:
 		m.State = OAuthStateSuccess
@@ -179,7 +183,8 @@ func (m *OAuth) HandleMsg(msg tea.Msg) Action {
 		// Save failed; surface the error and move to the error state so
 		// the user can dismiss and retry the flow.
 		m.State = OAuthStateError
-		return ActionCmd{util.ReportError(msg.err)}
+		m.err = msg.err
+		return nil
 	}
 	return nil
 }
@@ -319,10 +324,14 @@ func (m *OAuth) innerDialogContent() string {
 			)
 
 	case OAuthStateError:
+		message := "Authentication failed."
+		if m.err != nil {
+			message += "\n\n" + m.err.Error()
+		}
 		return errorStyle.
 			Width(innerWidth).
 			Padding(1).
-			Render("Authentication failed.")
+			Render(message)
 
 	default:
 		return ""

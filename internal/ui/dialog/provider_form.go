@@ -2,6 +2,7 @@ package dialog
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -24,6 +25,11 @@ const ProviderFormID ID = "provider_form"
 
 const providerFormMaxHeight = 20
 
+// providerTestTimeout bounds a connection test: a provider that never
+// answers must not hold the dialog in a state only closing it escapes.
+// A variable so a test can shorten it to observe the bound.
+var providerTestTimeout = 15 * time.Second
+
 type providerFormStatus uint8
 
 const (
@@ -42,6 +48,8 @@ type providerTestedMsg struct {
 }
 
 type ProviderForm struct {
+	pickerState
+
 	com     *common.Common
 	target  ProviderTarget
 	fields  []providerField
@@ -149,6 +157,11 @@ func (f *ProviderForm) HandleMsg(msg tea.Msg) Action {
 		return f.edit(msg)
 	case tea.KeyPressMsg:
 		if f.status == providerFormTesting {
+			// The values cannot change under a running test, but the
+			// dialog must not swallow the way out of it either.
+			if key.Matches(msg, f.keyMap.Close) {
+				return ActionClose{}
+			}
 			return nil
 		}
 		switch {
@@ -163,14 +176,33 @@ func (f *ProviderForm) HandleMsg(msg tea.Msg) Action {
 		case key.Matches(msg, f.keyMap.Save):
 			return f.test(true)
 		case key.Matches(msg, f.keyMap.Confirm):
-			if f.focused == len(f.fields)-1 {
-				return f.test(true)
-			}
-			f.focus(f.focused + 1)
+			return f.confirmSelection()
 		default:
 			return f.edit(msg)
 		}
+	case common.CoalescedWheelMsg, tea.MouseMotionMsg, tea.MouseClickMsg:
+		// The list is the form's field order, so the row the pointer marks
+		// is the field being edited.
+		marked := f.list.Selected()
+		action := f.handleMouse(msg, f.list, f.confirmSelection)
+		if f.list.Selected() != marked {
+			f.focus(f.list.Selected())
+		}
+		return action
 	}
+	return nil
+}
+
+// confirmSelection does what enter does: the last field tests and saves,
+// the others hand over to the next one.
+func (f *ProviderForm) confirmSelection() Action {
+	if f.status == providerFormTesting {
+		return nil
+	}
+	if f.focused == len(f.fields)-1 {
+		return f.test(true)
+	}
+	f.focus(f.focused + 1)
 	return nil
 }
 
@@ -209,8 +241,13 @@ func (f *ProviderForm) test(save bool) Action {
 
 func testProviderCmd(resolver config.VariableResolver, cand config.ProviderConfig, update config.ProviderUpdate, save bool) tea.Cmd {
 	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), providerTestTimeout)
+		defer cancel()
 		start := time.Now()
-		err := cand.TestConnection(context.Background(), resolver)
+		err := cand.TestConnection(ctx, resolver)
+		if errors.Is(err, context.DeadlineExceeded) {
+			err = fmt.Errorf("connection test timed out after %s", providerTestTimeout)
+		}
 		if wait := 500*time.Millisecond - time.Since(start); wait > 0 {
 			time.Sleep(wait)
 		}
@@ -241,7 +278,7 @@ func (f *ProviderForm) statusView(width int) string {
 	t := f.com.Styles
 	switch f.status {
 	case providerFormTesting:
-		return f.spinner.View() + t.Dialog.SecondaryText.Render(" Testing connection...")
+		return f.spinner.View() + t.Dialog.SecondaryText.Render(" Testing connection…")
 	case providerFormSaving:
 		return f.spinner.View() + t.Dialog.SecondaryText.Render(" Connection verified, saving...")
 	case providerFormVerified:
@@ -260,16 +297,22 @@ func (f *ProviderForm) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		title:     f.target.title(),
 		header:    f.statusView(DialogInnerWidth(t, DialogWidth(t, area))),
 		maxHeight: providerFormMaxHeight,
-	})
+	}, &f.pickerState)
 }
 
+// ShortHelp implements [help.KeyMap]. A running test leaves the close key
+// as the one thing the dialog still honours, so it is the one hint it
+// shows.
 func (f *ProviderForm) ShortHelp() []key.Binding {
 	if f.status == providerFormTesting {
-		return nil
+		return []key.Binding{keys.WithDesc(f.keyMap.Close, "cancel")}
 	}
-	return []key.Binding{f.keyMap.Next, f.keyMap.Test, f.keyMap.Save, f.keyMap.Close}
+	return []key.Binding{f.keyMap.Next, f.keyMap.Previous, f.keyMap.Test, f.keyMap.Save, f.keyMap.Close}
 }
 
 func (f *ProviderForm) FullHelp() [][]key.Binding {
+	if f.status == providerFormTesting {
+		return [][]key.Binding{f.ShortHelp()}
+	}
 	return [][]key.Binding{{f.keyMap.Next, f.keyMap.Previous, f.keyMap.Confirm}, {f.keyMap.Test, f.keyMap.Save, f.keyMap.Close}}
 }

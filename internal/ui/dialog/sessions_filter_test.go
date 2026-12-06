@@ -67,6 +67,15 @@ func runAction(t *testing.T, action Action) {
 	cmd.Cmd()
 }
 
+// TestSessionFilterPlaceholder pins issue #158: the filter box asked for a
+// session name, as if typing there renamed the selected session.
+func TestSessionFilterPlaceholder(t *testing.T) {
+	t.Parallel()
+
+	s := newSessionMouseDialog(t, testSessions(2), "s00")
+	require.Equal(t, "Filter sessions", s.input.Placeholder)
+}
+
 // TestSessionDeleteWhileFilteredDeletesMatch pins issue #86: entering
 // delete mode while filtered used to swap the list back to every
 // session but keep the selected index, so confirming deleted the

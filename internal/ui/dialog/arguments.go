@@ -15,6 +15,7 @@ import (
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/stubbedev/harness/internal/commands"
 	"github.com/stubbedev/harness/internal/ui/common"
+	"github.com/stubbedev/harness/internal/ui/styles"
 	"github.com/stubbedev/harness/internal/ui/util"
 )
 
@@ -27,6 +28,7 @@ const (
 	minInputWidth        = 30
 	maxViewportHeight    = 20
 	argumentsFieldHeight = 3 // label + input + spacing per field
+	argumentsLabelRows   = 1 // the label line above a field's input
 )
 
 // Arguments represents a dialog for collecting command arguments.
@@ -219,23 +221,35 @@ func (a *Arguments) HandleMsg(msg tea.Msg) Action {
 	return nil
 }
 
-// Cursor returns the cursor position relative to the dialog: under the
-// title, inside the content frame, below the description and the label
-// row of every field above the focused one.
-func (a *Arguments) Cursor(descriptionHeight int) *tea.Cursor {
-	s := a.com.Styles
-	const labelRows = 1
-	rowsAbove := descriptionHeight + a.focused*argumentsFieldHeight - a.viewport.YOffset() + labelRows
-	return inputCursorIn(a.inputs[a.focused].Cursor(), s.Dialog.Title, s.Dialog.Arguments.Content, ActiveFrame(s), rowsAbove)
+// Cursor positions the focused field's cursor from the frame last drawn:
+// the field's row is the body row the RenderContext laid it on, plus the
+// rows above it inside the viewport. Reading it from the frame keeps the
+// cursor on the field in both placements, instead of assuming the
+// floating box's chrome.
+func (a *Arguments) cursorAt(s *styles.Styles, rc *RenderContext, bodyPart int) *tea.Cursor {
+	cur := a.inputs[a.focused].Cursor()
+	if cur == nil {
+		return nil
+	}
+	bodyStyle := s.Dialog.Arguments.Content
+	frame := rc.ViewStyle
+	cur.Y = rc.PartTop(bodyPart) +
+		bodyStyle.GetMarginTop() + bodyStyle.GetBorderTopSize() + bodyStyle.GetPaddingTop() +
+		a.focused*argumentsFieldHeight + argumentsLabelRows - a.viewport.YOffset()
+	cur.X += frame.GetMarginLeft() + frame.GetBorderLeftSize() + frame.GetPaddingLeft() +
+		bodyStyle.GetMarginLeft() + bodyStyle.GetBorderLeftSize() + bodyStyle.GetPaddingLeft()
+	return cur
 }
 
 // Draw implements Dialog.
 func (a *Arguments) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	s := a.com.Styles
+	frame := ActiveFrame(s)
+	bodyStyle := s.Dialog.Arguments.Content
 
-	dialogContentStyle := s.Dialog.Arguments.Content
-	possibleWidth := area.Dx() - ActiveFrame(s).GetHorizontalFrameSize() - dialogContentStyle.GetHorizontalFrameSize()
-	// Build fields with label and input.
+	// Build fields with label and input, sized to the dialog's content
+	// area so the frame never has to re-wrap them.
+	possibleWidth := DialogWidth(s, area) - frame.GetHorizontalFrameSize() - bodyStyle.GetHorizontalFrameSize()
 	caser := cases.Title(language.English)
 
 	var fields []string
@@ -278,53 +292,40 @@ func (a *Arguments) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 
 	renderedFields := lipgloss.JoinVertical(lipgloss.Left, fields...)
 
-	// Anchor width to the longest field, capped at maxInputWidth.
-	width := lipgloss.Width(renderedFields)
-	height := lipgloss.Height(renderedFields)
+	// Hug the fields, capped to the dialog's own width.
+	width := min(
+		lipgloss.Width(renderedFields)+frame.GetHorizontalFrameSize()+bodyStyle.GetHorizontalFrameSize(),
+		DialogWidth(s, area),
+	)
+	innerWidth := DialogInnerWidth(s, width)
 
-	// Use standard header
-	titleStyle := s.Dialog.Title
-
-	titleText := cmp.Or(a.title, "Arguments")
-
-	header := common.DialogTitle(s, titleText, width, s.Dialog.TitleGradFromColor, s.Dialog.TitleGradToColor)
-
-	// Add description if available.
+	// The description takes a capped number of lines; the viewport gets
+	// whatever height is left of the drawable area.
 	var description string
 	if a.description != "" {
-		descStyle := s.Dialog.Arguments.Description.Width(width)
-		description = descStyle.Render(a.description)
+		description = s.Dialog.Arguments.Description.
+			Width(max(0, innerWidth-bodyStyle.GetHorizontalFrameSize())).
+			Render(a.description)
 	}
+	chrome := dialogTitleHeight(s) + frame.GetVerticalFrameSize() +
+		bodyStyle.GetVerticalFrameSize() + lipgloss.Height(description)
+	heightCap := DialogHeightCeiling(s, area, maxViewportHeight+chrome) - chrome
 
-	availableHeight := area.Dy() - ActiveFrame(s).GetVerticalFrameSize() - dialogContentStyle.GetVerticalFrameSize() - lipgloss.Height(header) - lipgloss.Height(description) - 2 // extra spacing
-	viewportHeight := min(height, maxViewportHeight, availableHeight)
-
-	a.viewport.SetWidth(width) // -1 for scrollbar
-	a.viewport.SetHeight(viewportHeight)
+	a.viewport.SetWidth(max(0, innerWidth-bodyStyle.GetHorizontalFrameSize()))
+	a.viewport.SetHeight(max(0, min(lipgloss.Height(renderedFields), maxViewportHeight, heightCap)))
 	a.viewport.SetContent(renderedFields)
+	body := joinScrollbar(s, a.viewport.View(), a.viewport.Height(),
+		a.viewport.TotalLineCount(), a.viewport.Height(), a.viewport.YOffset())
 
-	content := joinScrollbar(s, a.viewport.View(), viewportHeight, a.viewport.TotalLineCount(), viewportHeight, a.viewport.YOffset())
-	var contentParts []string
-	if description != "" {
-		contentParts = append(contentParts, description)
-	}
-	contentParts = append(contentParts, content)
+	rc := NewRenderContext(s, width)
+	rc.Title = cmp.Or(a.title, "Arguments")
+	rc.AddPart(description)
+	bodyPart := len(rc.Parts)
+	rc.AddPart(bodyStyle.Render(body))
 
-	view := lipgloss.JoinVertical(
-		lipgloss.Left,
-		titleStyle.Render(header),
-		dialogContentStyle.Render(lipgloss.JoinVertical(lipgloss.Left, contentParts...)),
-	)
-
-	dialog := ActiveFrame(s).Render(view)
-
-	descriptionHeight := 0
-	if a.description != "" {
-		descriptionHeight = lipgloss.Height(description)
-	}
-	cur := a.Cursor(descriptionHeight)
-
-	DrawCenterCursor(scr, area, dialog, cur)
+	view := rc.Render()
+	cur := a.cursorAt(s, rc, bodyPart)
+	DrawCenterCursor(scr, area, view, cur)
 	return cur
 }
 
