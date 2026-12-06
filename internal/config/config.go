@@ -293,9 +293,20 @@ type LSPConfig struct {
 }
 
 type TUIOptions struct {
-	CompactMode bool   `json:"compact_mode,omitempty" jsonschema:"description=Enable compact mode for the TUI interface,default=false"`
-	DiffMode    string `json:"diff_mode,omitempty" jsonschema:"description=Diff mode for the TUI interface,enum=unified,enum=split"`
-	Theme       string `json:"theme,omitempty" jsonschema:"description=Color theme for the TUI. Overrides the provider-based default theme,example=charmtone,example=catppuccin-mocha,example=gruvbox-dark"`
+	// CompactMode renders every tool call in the transcript as one line
+	// instead of its full renderer. Readers go through Compact.
+	CompactMode bool `json:"compact_mode,omitempty" jsonschema:"description=Render every tool call in the transcript as a one-line row instead of its full renderer,default=false"`
+	// DiffMode picks the diff layout. Readers go through Diff.
+	DiffMode string `json:"diff_mode,omitempty" jsonschema:"description=How file diffs render in the transcript: auto picks split or unified to fit the terminal\\, unified always renders inline\\, split always renders side by side,enum=auto,enum=unified,enum=split,default=auto"`
+	Theme    string `json:"theme,omitempty" jsonschema:"description=Color theme for the TUI. Overrides the provider-based default theme,example=charmtone,example=catppuccin-mocha,example=gruvbox-dark"`
+
+	// Icons picks the glyph set. Readers go through IconSet.
+	Icons string `json:"icons,omitempty" jsonschema:"description=Glyph set the TUI draws with: nerd font icons\\, plain Unicode glyphs\\, or 7-bit ASCII fallbacks,enum=nerd,enum=unicode,enum=ascii,default=nerd"`
+	// Animations runs the TUI's spinners and transitions. Readers go
+	// through AnimationsEnabled.
+	Animations *bool `json:"animations,omitempty" jsonschema:"description=Animate spinners and transitions in the TUI. Disabling renders static frames for reduced-motion setups and screen readers,default=true"`
+	// Color says when the TUI emits colour. Readers go through ColorMode.
+	Color string `json:"color,omitempty" jsonschema:"description=When the TUI emits colour: auto when the terminal supports it\\, always even where it looks unsupported\\, never for plain text,enum=auto,enum=always,enum=never,default=auto"`
 
 	Completions       Completions `json:"completions,omitzero" jsonschema:"description=Completions UI options"`
 	Scrollbar         string      `json:"scrollbar,omitempty" jsonschema:"description=Chat scrollbar visibility,enum=default,enum=always,enum=never,default=default"`
@@ -336,6 +347,51 @@ func (t *TUIOptions) ShowGitStatus() bool {
 // the transcript. The nil receiver and the unset pointer both mean enabled.
 func (t *TUIOptions) ShouldShowThinking() bool {
 	return t == nil || t.ShowThinking == nil || *t.ShowThinking
+}
+
+// Compact reports whether the transcript renders tool calls as one-line
+// rows (options.tui.compact_mode). The nil receiver and the unset value
+// both mean [CompactOff]. Callers must use this instead of reading the
+// field: TUI may be nil, and a raw bool at the call site is what left the
+// option unused.
+func (t *TUIOptions) Compact() CompactMode {
+	return CompactMode(t != nil && t.CompactMode)
+}
+
+// Diff returns the diff layout in effect (options.tui.diff_mode). An
+// unset or unrecognised value means [DiffModeAuto]. Callers must use this
+// instead of reading the field: TUI may be nil.
+func (t *TUIOptions) Diff() DiffMode {
+	if t == nil || t.DiffMode == "" {
+		return DiffModeAuto
+	}
+	return DiffMode(t.DiffMode)
+}
+
+// IconSet returns the glyph set in effect (options.tui.icons). The nil
+// receiver and the unset value both mean [IconSetNerd]. Callers must use
+// this instead of reading the field: TUI may be nil.
+func (t *TUIOptions) IconSet() IconSet {
+	if t == nil || t.Icons == "" {
+		return IconSetNerd
+	}
+	return IconSet(t.Icons)
+}
+
+// AnimationsEnabled reports whether the TUI animates (options.tui.animations).
+// The nil receiver and the unset pointer both mean enabled.
+func (t *TUIOptions) AnimationsEnabled() bool {
+	return t == nil || t.Animations == nil || *t.Animations
+}
+
+// ColorMode returns when the TUI emits colour (options.tui.color). The nil
+// receiver and the unset value both mean [ColorAuto]. Callers must use
+// this instead of reading the field: TUI may be nil.
+func (t *TUIOptions) ColorMode() ColorMode {
+	if t == nil || t.Color == "" {
+		return ColorAuto
+	}
+	return ColorMode(t.Color)
 }
 
 // Dialog anchor placements: "bottom" anchors floating dialogs to the
@@ -482,10 +538,62 @@ func (m *MemoryOptions) GetIndexBudget() int {
 	return max(200, *m.IndexBudget)
 }
 
-// Diff mode options.
+// DiffMode says how a file diff renders in the transcript.
+type DiffMode string
+
+// Diff mode values. They are untyped so a config field holding the raw
+// string compares to them directly; readers take the typed form from
+// [TUIOptions.Diff].
 const (
-	DiffModeUnified = "unified" // Inline unified diffs
-	DiffModeSplit   = "split"   // Side-by-side diffs
+	// DiffModeAuto picks split or unified to fit the terminal width. It is
+	// also what an unset option means.
+	DiffModeAuto = "auto"
+	// DiffModeUnified renders diffs inline, one file at a time.
+	DiffModeUnified = "unified"
+	// DiffModeSplit renders diffs side by side.
+	DiffModeSplit = "split"
+)
+
+// CompactMode says how the transcript renders a tool call.
+type CompactMode bool
+
+const (
+	// CompactOff renders a tool call with its full renderer.
+	CompactOff CompactMode = false
+	// CompactOn renders a tool call as a single-line row.
+	CompactOn CompactMode = true
+)
+
+// IconSet names the glyph set the TUI draws with, so a terminal without a
+// Nerd Font - or a screen reader - gets glyphs it can show.
+type IconSet string
+
+// Icon set values; readers take the typed form from [TUIOptions.IconSet].
+const (
+	// IconSetNerd is Nerd Font icons, private-use glyphs included. The
+	// default.
+	IconSetNerd = "nerd"
+	// IconSetUnicode is plain Unicode: no private-use glyphs, so an
+	// unpatched font still draws every icon.
+	IconSetUnicode = "unicode"
+	// IconSetASCII is 7-bit ASCII only, for terminals and readers that
+	// cannot render the others.
+	IconSetASCII = "ascii"
+)
+
+// ColorMode says when the TUI emits colour.
+type ColorMode string
+
+// Colour values; readers take the typed form from [TUIOptions.ColorMode].
+const (
+	// ColorAuto emits colour when the terminal supports it. The default.
+	ColorAuto = "auto"
+	// ColorAlways emits colour even where the terminal looks like it
+	// does not support it.
+	ColorAlways = "always"
+	// ColorNever emits no colour at all: plain text for monochrome
+	// terminals, logs and screen readers.
+	ColorNever = "never"
 )
 
 // Scrollbar visibility options.

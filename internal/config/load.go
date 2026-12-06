@@ -663,8 +663,9 @@ func (c *Config) applyEnv(resolver VariableResolver) {
 // Configs loaded from disk get this via setDefaults; configs arriving over the
 // wire from a Harness server need the same treatment before the UI reads them.
 //
-// DiffMode is deliberately left alone: the permissions dialog reads its zero
-// value as "choose split or unified from the terminal width".
+// DiffMode is deliberately left alone: its zero value reads as
+// DiffModeAuto through [TUIOptions.Diff], so an unset option keeps meaning
+// "let the terminal width choose".
 func (c *Config) NormalizeOptions() {
 	if c.Options == nil {
 		c.Options = &Options{}

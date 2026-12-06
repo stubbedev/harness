@@ -70,7 +70,62 @@ func TestOptionDefaultsMatchSchema(t *testing.T) {
 	require.Equal(t, zero.AutoLSPEnabled(), def("Options", "auto_lsp"))
 	require.Equal(t, zero.InherentGoalsEnabled(), def("Options", "inherent_goals"))
 	require.Equal(t, (*TUIOptions)(nil).MouseEnabled(), def("TUIOptions", "mouse"))
+	require.EqualValues(t, def("TUIOptions", "compact_mode"), (*TUIOptions)(nil).Compact())
+	require.EqualValues(t, def("TUIOptions", "diff_mode"), (*TUIOptions)(nil).Diff())
+	require.EqualValues(t, def("TUIOptions", "icons"), (*TUIOptions)(nil).IconSet())
+	require.EqualValues(t, def("TUIOptions", "animations"), (*TUIOptions)(nil).AnimationsEnabled())
+	require.EqualValues(t, def("TUIOptions", "color"), (*TUIOptions)(nil).ColorMode())
 	depth, items := Completions{}.Limits()
 	require.EqualValues(t, depth, def("Completions", "max_depth"))
 	require.EqualValues(t, items, def("Completions", "max_items"))
+}
+
+// TestTUIOptionsAccessorsCarryValues holds an option's typed accessor to
+// the value the config sets, so nothing is lost between the file and its
+// reader, and to the default on a nil receiver.
+func TestTUIOptionsAccessorsCarryValues(t *testing.T) {
+	t.Parallel()
+
+	off := false
+	tui := &TUIOptions{
+		CompactMode: true,
+		DiffMode:    DiffModeSplit,
+		Icons:       IconSetASCII,
+		Animations:  &off,
+		Color:       ColorNever,
+	}
+	require.Equal(t, CompactOn, tui.Compact())
+	require.EqualValues(t, DiffModeSplit, tui.Diff())
+	require.EqualValues(t, IconSetASCII, tui.IconSet())
+	require.False(t, tui.AnimationsEnabled())
+	require.EqualValues(t, ColorNever, tui.ColorMode())
+
+	var nilTUI *TUIOptions
+	require.Equal(t, CompactOff, nilTUI.Compact())
+	require.EqualValues(t, DiffModeAuto, nilTUI.Diff())
+	require.EqualValues(t, IconSetNerd, nilTUI.IconSet())
+	require.True(t, nilTUI.AnimationsEnabled())
+	require.EqualValues(t, ColorAuto, nilTUI.ColorMode())
+}
+
+func TestUnknownAccessibilityValuesFallBackToDefault(t *testing.T) {
+	t.Parallel()
+
+	cfg := &Config{Options: &Options{TUI: &TUIOptions{
+		DiffMode: "side-by-side",
+		Icons:    "emoji",
+		Color:    "sometimes",
+	}}}
+	cfg.NormalizeOptions()
+	require.Empty(t, cfg.Options.TUI.DiffMode)
+	require.Empty(t, cfg.Options.TUI.Icons)
+	require.Empty(t, cfg.Options.TUI.Color)
+	require.EqualValues(t, DiffModeAuto, cfg.Options.TUI.Diff())
+	require.EqualValues(t, IconSetNerd, cfg.Options.TUI.IconSet())
+	require.EqualValues(t, ColorAuto, cfg.Options.TUI.ColorMode())
+
+	// auto is a value of diff_mode, not a typo.
+	cfg.Options.TUI.DiffMode = DiffModeAuto
+	cfg.NormalizeOptions()
+	require.Equal(t, DiffModeAuto, cfg.Options.TUI.DiffMode)
 }

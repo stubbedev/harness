@@ -482,9 +482,10 @@ func TestConfig_setDefaults(t *testing.T) {
 		)
 		require.NoFileExists(t, filepath.Join(workingDir, defaultDataDirectory))
 		require.Equal(t, "AGENTS.md", cfg.Options.InitializeAs)
-		// DiffMode is deliberately left empty: the permissions dialog treats
-		// the zero value as "pick split or unified based on terminal width".
+		// DiffMode is deliberately left empty: Diff reads the zero value as
+		// DiffModeAuto, which lets the terminal width choose the layout.
 		require.Empty(t, cfg.Options.TUI.DiffMode)
+		require.EqualValues(t, DiffModeAuto, cfg.Options.TUI.Diff())
 		require.Equal(t, ScrollbarDefault, cfg.Options.TUI.Scrollbar)
 		require.Equal(t, ExitBannerDefault, cfg.Options.TUI.ExitBanner)
 		for _, path := range defaultContextPaths {
@@ -505,8 +506,12 @@ func TestConfig_setDefaults(t *testing.T) {
 		cfg.Options.TUI.DiffMode = DiffModeSplit
 		cfg.Options.TUI.Scrollbar = ScrollbarNever
 		cfg.Options.TUI.ExitBanner = ExitBannerCompact
+		cfg.Options.TUI.Icons = IconSetASCII
+		cfg.Options.TUI.Color = ColorNever
 		cfg.setDefaults(workingDir, "")
 
+		require.EqualValues(t, IconSetASCII, cfg.Options.TUI.IconSet())
+		require.EqualValues(t, ColorNever, cfg.Options.TUI.ColorMode())
 		require.Equal(t, DiffModeSplit, cfg.Options.TUI.DiffMode)
 		require.Equal(t, ScrollbarNever, cfg.Options.TUI.Scrollbar)
 		require.Equal(t, ExitBannerCompact, cfg.Options.TUI.ExitBanner)

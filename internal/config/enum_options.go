@@ -25,7 +25,9 @@ type enumOption struct {
 func (c *Config) enumOptions() []enumOption {
 	tui := c.Options.TUI
 	return []enumOption{
-		{path: "options.tui.diff_mode", field: &tui.DiffMode, allowed: []string{DiffModeUnified, DiffModeSplit}},
+		{path: "options.tui.diff_mode", field: &tui.DiffMode, allowed: []string{DiffModeAuto, DiffModeUnified, DiffModeSplit}},
+		{path: "options.tui.icons", field: &tui.Icons, allowed: []string{IconSetNerd, IconSetUnicode, IconSetASCII}},
+		{path: "options.tui.color", field: &tui.Color, allowed: []string{ColorAuto, ColorAlways, ColorNever}},
 		{path: "options.tui.scrollbar", field: &tui.Scrollbar, allowed: []string{ScrollbarDefault, ScrollbarAlways, ScrollbarNever}},
 		{path: "options.tui.exit_banner", field: (*string)(&tui.ExitBanner), allowed: []string{string(ExitBannerDefault), string(ExitBannerCompact), string(ExitBannerNone)}},
 		{path: "options.tui.dialog_placement", field: &tui.DialogPlacement, allowed: []string{DialogPlacementBottom, DialogPlacementTop}},

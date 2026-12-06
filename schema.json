@@ -991,16 +991,18 @@
       "properties": {
         "compact_mode": {
           "type": "boolean",
-          "description": "Enable compact mode for the TUI interface",
+          "description": "Render every tool call in the transcript as a one-line row instead of its full renderer",
           "default": false
         },
         "diff_mode": {
           "type": "string",
           "enum": [
+            "auto",
             "unified",
             "split"
           ],
-          "description": "Diff mode for the TUI interface"
+          "description": "How file diffs render in the transcript: auto picks split or unified to fit the terminal, unified always renders inline, split always renders side by side",
+          "default": "auto"
         },
         "theme": {
           "type": "string",
@@ -1010,6 +1012,31 @@
             "catppuccin-mocha",
             "gruvbox-dark"
           ]
+        },
+        "icons": {
+          "type": "string",
+          "enum": [
+            "nerd",
+            "unicode",
+            "ascii"
+          ],
+          "description": "Glyph set the TUI draws with: nerd font icons, plain Unicode glyphs, or 7-bit ASCII fallbacks",
+          "default": "nerd"
+        },
+        "animations": {
+          "type": "boolean",
+          "description": "Animate spinners and transitions in the TUI. Disabling renders static frames for reduced-motion setups and screen readers",
+          "default": true
+        },
+        "color": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "always",
+            "never"
+          ],
+          "description": "When the TUI emits colour: auto when the terminal supports it, always even where it looks unsupported, never for plain text",
+          "default": "auto"
         },
         "completions": {
           "$ref": "#/$defs/Completions",
@@ -1153,7 +1180,6 @@
               "dialog.sessions.keep_title",
               "dialog.sessions.rename",
               "dialog.sessions.select",
-              "dialog.up_down",
               "editor.commands",
               "editor.complete_command",
               "editor.copy_selection",

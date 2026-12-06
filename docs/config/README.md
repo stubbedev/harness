@@ -441,7 +441,7 @@ options:
   tui:
     theme: charmtone # charmtone | catppuccin-mocha | gruvbox-dark
     compact_mode: false # tool calls render as one-line rows only
-    diff_mode: unified # unified | split
+    diff_mode: auto # auto | unified | split
     mouse: true # false lets the terminal or tmux own selection and copy
     scrollbar: default # default | always | never
     exit_banner: default # default | compact | none
@@ -449,6 +449,9 @@ options:
     git_status: true # branch and working-tree status in the header
     show_thinking: true # render reasoning blocks in the transcript
     textarea_min_height: 1 # collapsed height of the prompt; it grows to fit
+    icons: nerd # nerd | unicode | ascii
+    animations: true # false renders static frames
+    color: auto # auto | always | never
     keybinds:
       quit: ctrl+q # one key...
       editor.newline: [shift+enter, ctrl+j] # ...or a list
@@ -456,6 +459,29 @@ options:
       max_depth: 5
       max_items: 500
 ```
+
+`compact_mode`, `diff_mode`, `icons`, `animations` and `color` each reach the
+UI through one typed accessor on `TUIOptions` (`Compact()`, `Diff()`,
+`IconSet()`, `AnimationsEnabled()`, `ColorMode()`), which applies the default
+for an unset option. The UI reads them once at construction and again
+whenever it replaces the transcript; an unknown value is dropped at load time
+and reads as the default.
+
+- `compact_mode` renders every tool call as a single line (`Compactable`'s
+  `SetCompact`) instead of its full renderer. Tool groups still expand, but
+  their children stay one-liners.
+- `diff_mode` picks the diff layout: `auto` lets the terminal width choose
+  between inline (`unified`) and side-by-side (`split`), `unified` always
+  renders inline and `split` always side by side.
+- `icons` picks the glyph set: `nerd` for Nerd Font icons (private-use
+  glyphs), `unicode` for plain Unicode glyphs that an unpatched font still
+  draws, `ascii` for 7-bit ASCII fallbacks.
+- `animations: false` stops the spinners and sliding transitions, leaving a
+  static frame that is easier to read with a screen reader or reduced
+  motion.
+- `color` decides whether the TUI emits colour: `auto` when the terminal
+  supports it, `always` even where the terminal looks monochrome, `never`
+  for plain text (logs, monochrome terminals, screen readers).
 
 The theme picker (`ctrl+shift+t`) and the command palette's "Disable Mouse"
 toggle write to the **global state file**. If a project config also sets
@@ -568,7 +594,6 @@ rewind picker. `editor.escape` only leaves prompt-history browsing.
 | `dialog.sessions.keep_title` | `ctrl+k` |
 | `dialog.sessions.rename` | `ctrl+r` |
 | `dialog.sessions.select` | `enter`, `tab`, `ctrl+y` |
-| `dialog.up_down` | `up`, `down` |
 | `editor.commands` | `/`, `:` |
 | `editor.complete_command` | `tab` |
 | `editor.copy_selection` | `ctrl+shift+c` |
