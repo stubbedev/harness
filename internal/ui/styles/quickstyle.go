@@ -83,6 +83,19 @@ type quickStyleOpts struct {
 	subagentPalette [8]color.Color
 }
 
+// diffTintSteps is the resolution of the blend that tints a diff row's
+// background toward its status color. A low step keeps the row reading as
+// the theme background while still telling an insert from a delete.
+const diffTintSteps = 32
+
+// diffTint mixes bg a few steps toward status, so a diff row carries the
+// theme's own success or error color instead of a hardcoded hex tint that
+// ignores the palette.
+func diffTint(bg, status color.Color, step int) color.Color {
+	ramp := lipgloss.Blend1D(diffTintSteps, bg, status)
+	return ramp[min(step, len(ramp)-1)]
+}
+
 // quickStyle builds the default Styles (that is, the default theme, Charmtone
 // Pantera) from a palette of semi-semanticly-named colors.
 //
@@ -543,58 +556,26 @@ func quickStyle(o quickStyleOpts) Styles {
 		FullSeparator:  base.Foreground(o.separator),
 	}
 
-	s.Diff = diffview.Style{
-		DividerLine: diffview.LineStyle{
-			LineNumber: lipgloss.NewStyle().
-				Foreground(o.fgSubtle).
-				Background(o.bgLeastVisible),
-			Code: lipgloss.NewStyle().
-				Foreground(o.fgSubtle).
-				Background(o.bgLeastVisible),
-		},
-		MissingLine: diffview.LineStyle{
-			LineNumber: lipgloss.NewStyle().
-				Background(o.bgLeastVisible),
-			Code: lipgloss.NewStyle().
-				Background(o.bgLeastVisible),
-		},
-		EqualLine: diffview.LineStyle{
-			LineNumber: lipgloss.NewStyle().
-				Foreground(o.fgMoreSubtle).
-				Background(o.bgBase),
-			Code: lipgloss.NewStyle().
-				Foreground(o.fgMoreSubtle).
-				Background(o.bgBase),
-		},
-		InsertLine: diffview.LineStyle{
-			LineNumber: lipgloss.NewStyle().
-				Foreground(lipgloss.Color("#629657")).
-				Background(lipgloss.Color("#2b322a")),
-			Symbol: lipgloss.NewStyle().
-				Foreground(lipgloss.Color("#629657")).
-				Background(lipgloss.Color("#323931")),
-			Code: lipgloss.NewStyle().
-				Background(lipgloss.Color("#323931")),
-		},
-		DeleteLine: diffview.LineStyle{
-			LineNumber: lipgloss.NewStyle().
-				Foreground(lipgloss.Color("#a45c59")).
-				Background(lipgloss.Color("#312929")),
-			Symbol: lipgloss.NewStyle().
-				Foreground(lipgloss.Color("#a45c59")).
-				Background(lipgloss.Color("#383030")),
-			Code: lipgloss.NewStyle().
-				Background(lipgloss.Color("#383030")),
-		},
-		Filename: diffview.LineStyle{
-			LineNumber: lipgloss.NewStyle().
-				Foreground(o.fgSubtle).
-				Background(o.bgLeastVisible),
-			Code: lipgloss.NewStyle().
-				Foreground(o.fgSubtle).
-				Background(o.bgLeastVisible),
-		},
-	}
+	// The diff follows the palette: the gutters take the success and error
+	// tokens, and the row tints are the theme background blended a step
+	// (code) or two (gutter) toward them, so no diff color is a literal.
+	s.Diff = diffview.Palette{
+		DividerFg:     o.fgSubtle,
+		DividerBg:     o.bgLeastVisible,
+		DividerCodeFg: o.fgSubtle,
+		DividerCodeBg: o.bgLeastVisible,
+		GutterFg:      o.fgMoreSubtle,
+		GutterBg:      o.bgBase,
+		MissingFg:     o.fgSubtle,
+		Text:          o.fgMoreSubtle,
+		TextBg:        o.bgBase,
+		InsertFg:      o.success,
+		InsertNumBg:   diffTint(o.bgBase, o.success, 2),
+		InsertBg:      diffTint(o.bgBase, o.success, 1),
+		DeleteFg:      o.error,
+		DeleteNumBg:   diffTint(o.bgBase, o.error, 2),
+		DeleteBg:      diffTint(o.bgBase, o.error, 1),
+	}.Style()
 
 	// borders
 	s.ToolCallSuccess = lipgloss.NewStyle().Foreground(o.success).SetString(ToolSuccess)

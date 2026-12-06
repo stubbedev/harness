@@ -4,7 +4,6 @@ import (
 	"image/color"
 
 	"charm.land/lipgloss/v2"
-	"github.com/charmbracelet/x/exp/charmtone"
 )
 
 // LineStyle defines the styles for a given line type in the diff view.
@@ -26,69 +25,98 @@ type Style struct {
 	Filename    LineStyle
 }
 
-// palette holds the colors a diff [Style] is built from; the light and
-// dark defaults differ only in these.
-type palette struct {
-	dividerFg, dividerBg         color.Color // Hunk and file-name gutter.
-	dividerCodeFg, dividerCodeBg color.Color // Hunk header text.
-	gutterFg, gutterBg           color.Color // Line numbers of unchanged lines.
-	text, textBg                 color.Color // Code of unchanged lines.
-	insertNumBg, insertBg        color.Color
-	deleteNumBg, deleteBg        color.Color
+// Palette holds the semantic colors a diff [Style] is built from. The fields
+// are a theme's own tokens - its success and error colors, foregrounds and
+// backgrounds - rather than diff-specific literals, so every diff surface
+// follows the theme it was handed.
+type Palette struct {
+	DividerFg, DividerBg         color.Color // Hunk and file-name gutter.
+	DividerCodeFg, DividerCodeBg color.Color // Hunk header text.
+	GutterFg, GutterBg           color.Color // Line numbers of unchanged lines.
+	MissingFg                    color.Color // Line numbers of missing lines.
+	Text, TextBg                 color.Color // Code of unchanged lines.
+	InsertFg, InsertNumBg        color.Color // Inserted gutter and line numbers.
+	InsertBg                     color.Color // Inserted code.
+	DeleteFg, DeleteNumBg        color.Color // Deleted gutter and line numbers.
+	DeleteBg                     color.Color // Deleted code.
 }
 
-func (p palette) style() Style {
+// Style builds the diff styles for the palette.
+func (p Palette) Style() Style {
 	s := lipgloss.NewStyle
 	return Style{
 		DividerLine: LineStyle{
-			LineNumber: s().Foreground(p.dividerFg).Background(p.dividerBg),
-			Code:       s().Foreground(p.dividerCodeFg).Background(p.dividerCodeBg),
+			LineNumber: s().Foreground(p.DividerFg).Background(p.DividerBg),
+			Code:       s().Foreground(p.DividerCodeFg).Background(p.DividerCodeBg),
 		},
 		MissingLine: LineStyle{
-			LineNumber: s().Background(p.gutterBg),
-			Code:       s().Background(p.gutterBg),
+			LineNumber: s().Foreground(p.MissingFg).Background(p.GutterBg),
+			Code:       s().Foreground(p.MissingFg).Background(p.GutterBg),
 		},
 		EqualLine: LineStyle{
-			LineNumber: s().Foreground(p.gutterFg).Background(p.gutterBg),
-			Code:       s().Foreground(p.text).Background(p.textBg),
+			LineNumber: s().Foreground(p.GutterFg).Background(p.GutterBg),
+			Code:       s().Foreground(p.Text).Background(p.TextBg),
 		},
 		InsertLine: LineStyle{
-			LineNumber: s().Foreground(charmtone.Turtle).Background(p.insertNumBg),
-			Symbol:     s().Foreground(charmtone.Turtle).Background(p.insertBg),
-			Code:       s().Foreground(p.text).Background(p.insertBg),
+			LineNumber: s().Foreground(p.InsertFg).Background(p.InsertNumBg),
+			Symbol:     s().Foreground(p.InsertFg).Background(p.InsertBg),
+			Code:       s().Foreground(p.Text).Background(p.InsertBg),
 		},
 		DeleteLine: LineStyle{
-			LineNumber: s().Foreground(charmtone.Cherry).Background(p.deleteNumBg),
-			Symbol:     s().Foreground(charmtone.Cherry).Background(p.deleteBg),
-			Code:       s().Foreground(p.text).Background(p.deleteBg),
+			LineNumber: s().Foreground(p.DeleteFg).Background(p.DeleteNumBg),
+			Symbol:     s().Foreground(p.DeleteFg).Background(p.DeleteBg),
+			Code:       s().Foreground(p.Text).Background(p.DeleteBg),
 		},
 		Filename: LineStyle{
-			LineNumber: s().Foreground(p.dividerFg).Background(p.dividerBg),
-			Code:       s().Foreground(p.dividerFg).Background(p.dividerBg),
+			LineNumber: s().Foreground(p.DividerFg).Background(p.DividerBg),
+			Code:       s().Foreground(p.DividerFg).Background(p.DividerBg),
 		},
 	}
 }
 
 // DefaultLightStyle provides a default light theme style for the diff view.
+//
+// The defaults are the zero-configuration fallback: this package cannot
+// import the theme palette (the styles package builds its Diff from here), so
+// a themed surface passes [Palette] instead. Their foregrounds are dark enough
+// to read on the light backgrounds they sit on.
 func DefaultLightStyle() Style {
-	return palette{
-		dividerFg: charmtone.Iron, dividerBg: charmtone.Thunder,
-		dividerCodeFg: charmtone.Oyster, dividerCodeBg: charmtone.Anchovy,
-		gutterFg: charmtone.Char, gutterBg: charmtone.Sash,
-		text: charmtone.Pepper, textBg: charmtone.Salt,
-		insertNumBg: lipgloss.Color("#c8e6c9"), insertBg: lipgloss.Color("#e8f5e9"),
-		deleteNumBg: lipgloss.Color("#ffcdd2"), deleteBg: lipgloss.Color("#ffebee"),
-	}.style()
+	return Palette{
+		DividerFg:     lipgloss.Color("#2B2B36"),
+		DividerBg:     lipgloss.Color("#CFE0FF"),
+		DividerCodeFg: lipgloss.Color("#2B2B36"),
+		DividerCodeBg: lipgloss.Color("#DCE8FF"),
+		GutterFg:      lipgloss.Color("#4D4C57"),
+		GutterBg:      lipgloss.Color("#ECEBF0"),
+		MissingFg:     lipgloss.Color("#4D4C57"),
+		Text:          lipgloss.Color("#201F26"),
+		TextBg:        lipgloss.Color("#F7F6FB"),
+		InsertFg:      lipgloss.Color("#1B5E20"),
+		InsertNumBg:   lipgloss.Color("#C8E6C9"),
+		InsertBg:      lipgloss.Color("#E8F5E9"),
+		DeleteFg:      lipgloss.Color("#7F1D1D"),
+		DeleteNumBg:   lipgloss.Color("#FFCDD2"),
+		DeleteBg:      lipgloss.Color("#FFEBEE"),
+	}.Style()
 }
 
 // DefaultDarkStyle provides a default dark theme style for the diff view.
 func DefaultDarkStyle() Style {
-	return palette{
-		dividerFg: charmtone.Smoke, dividerBg: charmtone.Sapphire,
-		dividerCodeFg: charmtone.Smoke, dividerCodeBg: charmtone.Ox,
-		gutterFg: charmtone.Sash, gutterBg: charmtone.Char,
-		text: charmtone.Salt, textBg: charmtone.Pepper,
-		insertNumBg: lipgloss.Color("#293229"), insertBg: lipgloss.Color("#303a30"),
-		deleteNumBg: lipgloss.Color("#332929"), deleteBg: lipgloss.Color("#3a3030"),
-	}.style()
+	return Palette{
+		DividerFg:     lipgloss.Color("#BFBCC8"),
+		DividerBg:     lipgloss.Color("#2D2C36"),
+		DividerCodeFg: lipgloss.Color("#BFBCC8"),
+		DividerCodeBg: lipgloss.Color("#3331B2"),
+		GutterFg:      lipgloss.Color("#ECEBF0"),
+		GutterBg:      lipgloss.Color("#3A3943"),
+		MissingFg:     lipgloss.Color("#BFBCC8"),
+		Text:          lipgloss.Color("#F7F6FB"),
+		TextBg:        lipgloss.Color("#201F26"),
+		InsertFg:      lipgloss.Color("#0ADCD9"),
+		InsertNumBg:   lipgloss.Color("#293229"),
+		InsertBg:      lipgloss.Color("#303A30"),
+		DeleteFg:      lipgloss.Color("#FF6BA3"),
+		DeleteNumBg:   lipgloss.Color("#332929"),
+		DeleteBg:      lipgloss.Color("#3A3030"),
+	}.Style()
 }

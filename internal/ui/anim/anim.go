@@ -58,13 +58,38 @@ var (
 	defaultGradColorB = color.RGBA{R: 0, G: 0, B: 0xff, A: 0xff}
 )
 
-var (
-	availableRunes = []rune("0123456789abcdefABCDEF~!@#$£€%^&*()+=_")
-	ellipsisFrames = []string{".", "..", "...", ""}
+// GlyphSet is the glyph vocabulary of an animation: the frames of a minimal
+// pulse spinner and the alphabet the scrambled cycling characters are drawn
+// from. A set is a value so a caller picks Unicode or ASCII as one whole
+// vocabulary instead of the package scattering alternatives. An empty Pulse
+// leaves the animation unpulsed; an empty Scramble falls back to the Unicode
+// alphabet.
+type GlyphSet struct {
+	Pulse    []string
+	Scramble []rune
+}
 
-	// DefaultPulseGlyphs is the default frame set for the minimal
-	// single-glyph spinner: the classic braille dot sequence.
-	DefaultPulseGlyphs = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
+var (
+	// UnicodeGlyphs is the default vocabulary: braille pulse frames and a
+	// scramble alphabet that includes currency symbols.
+	UnicodeGlyphs = GlyphSet{
+		Pulse:    []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"},
+		Scramble: []rune("0123456789abcdefABCDEF~!@#$£€%^&*()+=_"),
+	}
+
+	// ASCIIGlyphs is the fallback for terminals that cannot render braille
+	// or non-ASCII symbols: a classic four-frame spinner and a scramble
+	// alphabet of printable ASCII.
+	ASCIIGlyphs = GlyphSet{
+		Pulse:    []string{"|", "/", "-", "\\"},
+		Scramble: []rune("0123456789abcdefABCDEF~!@#$%^&*()+=_"),
+	}
+
+	// DefaultPulseGlyphs is the braille pulse frame set of UnicodeGlyphs,
+	// kept for callers that only choose the pulse frames.
+	DefaultPulseGlyphs = UnicodeGlyphs.Pulse
+
+	ellipsisFrames = []string{".", "..", "...", ""}
 )
 
 // Internal ID management. The ID seeds the deterministic birth schedule so
@@ -87,11 +112,16 @@ type animCache struct {
 
 var animCacheMap = csync.NewMap[string, *animCache]()
 
-// settingsHash creates a hash key for the settings to use for caching
+// settingsHash creates a hash key for the settings to use for caching. It
+// must cover every field that shapes the cached frames (and the width they
+// were sized for): a field left out makes two different animations share one
+// entry, and the second one renders with frame widths generated for the
+// first.
 func settingsHash(opts Settings) string {
 	h := xxh3.New()
-	fmt.Fprintf(h, "%d-%s-%v-%v-%v-%t-%v-%v",
-		opts.Size, opts.Label, opts.LabelColor, opts.GradColorA, opts.GradColorB, opts.CycleColors, opts.SuffixColor, opts.PulseGlyphs)
+	fmt.Fprintf(h, "%d-%s-%v-%v-%v-%t-%v-%v-%t",
+		opts.Size, opts.Label, opts.LabelColor, opts.GradColorA, opts.GradColorB,
+		opts.CycleColors, opts.SuffixColor, opts.Glyphs, opts.NoScramble)
 	return fmt.Sprintf("%x", h.Sum(nil))
 }
 
@@ -118,10 +148,16 @@ type Settings struct {
 	// scrambled glyphs imply "thinking" rather than "running".
 	NoScramble bool
 
+	// Glyphs selects the animation's glyph vocabulary (pulse frames and
+	// scramble alphabet). The zero value falls back to UnicodeGlyphs; see
+	// [GlyphSet].
+	Glyphs GlyphSet
+
 	// PulseGlyphs replaces the scrambled rune animation with a minimal
 	// single-glyph pulse: one cell cycling through the given glyphs,
 	// colored along a ramp that brightens and dims. When set, Size and
 	// CycleColors are ignored and there is no staggered birth animation.
+	// It overrides Glyphs.Pulse; new callers should pass Glyphs instead.
 	PulseGlyphs []string
 
 	// Suffix is an optional function that returns a dynamic suffix string
@@ -174,12 +210,23 @@ func New(opts Settings) *Anim {
 	// No fallback is applied so non-interactive callers can opt out
 	// of explicit coloring.
 
+	// Normalise the glyph vocabulary before hashing so the cache key
+	// depends on the glyphs actually drawn, not on which field carried
+	// them.
+	if len(opts.PulseGlyphs) > 0 {
+		opts.Glyphs.Pulse = opts.PulseGlyphs
+		opts.PulseGlyphs = nil
+	}
+	if len(opts.Glyphs.Scramble) == 0 {
+		opts.Glyphs.Scramble = UnicodeGlyphs.Scramble
+	}
+
 	if opts.ID != "" {
 		a.id = opts.ID
 	} else {
 		a.id = fmt.Sprintf("%d", nextID())
 	}
-	a.pulse = len(opts.PulseGlyphs) > 0
+	a.pulse = len(opts.Glyphs.Pulse) > 0
 	switch {
 	case opts.NoScramble:
 		a.cyclingCharWidth = 0
@@ -240,14 +287,14 @@ func New(opts Settings) *Anim {
 		if a.pulse {
 			// Minimal pulse: one cell, glyph frames colored along a ramp
 			// that rises and falls so the glyph appears to breathe.
-			ramp := makeGradientRamp(len(opts.PulseGlyphs), opts.GradColorA, opts.GradColorB, opts.GradColorA)
-			a.cyclingFrames = make([][]string, len(opts.PulseGlyphs))
+			ramp := makeGradientRamp(len(opts.Glyphs.Pulse), opts.GradColorA, opts.GradColorB, opts.GradColorA)
+			a.cyclingFrames = make([][]string, len(opts.Glyphs.Pulse))
 			for i := range a.cyclingFrames {
 				a.cyclingFrames[i] = []string{lipgloss.NewStyle().
 					Foreground(ramp[i]).
-					Render(opts.PulseGlyphs[i])}
+					Render(opts.Glyphs.Pulse[i])}
 			}
-			a.initialFrames = make([][]string, len(opts.PulseGlyphs))
+			a.initialFrames = make([][]string, len(opts.Glyphs.Pulse))
 		} else {
 			// Pre-generate gradient.
 			var ramp []color.Color
@@ -305,7 +352,7 @@ func New(opts Settings) *Anim {
 
 					// Also prerender the color with Lip Gloss here to avoid processing
 					// in the render loop.
-					r := availableRunes[rng.IntN(len(availableRunes))]
+					r := opts.Glyphs.Scramble[rng.IntN(len(opts.Glyphs.Scramble))]
 					a.cyclingFrames[i][j] = lipgloss.NewStyle().
 						Foreground(ramp[j+offset]).
 						Render(string(r))
@@ -397,24 +444,6 @@ func (a *Anim) renderLabel(label string) {
 		a.label = csync.NewSlice[string]()
 		a.ellipsisFrames = csync.NewSlice[string]()
 	}
-}
-
-// Width returns the total width of the animation.
-func (a *Anim) Width() (w int) {
-	w = a.width
-	if a.labelWidth > 0 {
-		w += labelGapWidth + a.labelWidth
-
-		var widestEllipsisFrame int
-		for _, f := range ellipsisFrames {
-			fw := lipgloss.Width(f)
-			if fw > widestEllipsisFrame {
-				widestEllipsisFrame = fw
-			}
-		}
-		w += widestEllipsisFrame
-	}
-	return w
 }
 
 // Advance moves the animation forward by one frame. It is called by the

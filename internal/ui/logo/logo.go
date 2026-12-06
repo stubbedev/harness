@@ -10,21 +10,42 @@ import (
 	"github.com/stubbedev/harness/internal/ui/styles"
 )
 
-// wordmark is the "Harness" wordmark in ANSI Shadow block letters.
-const wordmark = `██╗  ██╗ █████╗ ██████╗ ███╗   ██╗███████╗███████╗███████╗
+// Marks are the glyphs a logo is drawn from, widest first: the block
+// wordmark, the block letter, and a plain-text mark for widths that fit
+// neither. A mark set is a value so a caller picks Unicode or ASCII as one
+// whole vocabulary instead of the package scattering alternatives.
+type Marks struct {
+	Wordmark string // the full wordmark, one block-art line per row
+	Letter   string // the standalone letter mark
+	Text     string // plain text, for widths too narrow for block art
+}
+
+var (
+	// UnicodeMarks is the default block-art wordmark.
+	UnicodeMarks = Marks{
+		Wordmark: `██╗  ██╗ █████╗ ██████╗ ███╗   ██╗███████╗███████╗███████╗
 ██║  ██║██╔══██╗██╔══██╗████╗  ██║██╔════╝██╔════╝██╔════╝
 ███████║███████║██████╔╝██╔██╗ ██║█████╗  ███████╗███████╗
 ██╔══██║██╔══██║██╔══██║██║╚██╗██║██╔══╝  ╚════██║╚════██║
 ██║  ██║██║  ██║██║  ██║██║ ╚████║███████╗███████╗███████║
-╚═╝  ╚═╝╚═╝  ╚═╝╚═╝  ╚═╝╚═╝  ╚═══╝╚══════╝╚══════╝╚══════╝`
-
-// letterMark is the "H" of the wordmark in ANSI Shadow block letters.
-const letterMark = `██╗  ██╗
+╚═╝  ╚═╝╚═╝  ╚═╝╚═╝  ╚═╝╚═╝  ╚═══╝╚══════╝╚══════╝╚══════╝`,
+		Letter: `██╗  ██╗
 ██║  ██║
 ███████║
 ██╔══██║
 ██║  ██║
-╚═╝  ╚═╝`
+╚═╝  ╚═╝`,
+		Text: "Harness",
+	}
+
+	// ASCIIMarks is the fallback for terminals that cannot render block
+	// art: the wordmark and letter collapse to plain text.
+	ASCIIMarks = Marks{
+		Wordmark: "Harness",
+		Letter:   "H",
+		Text:     "H",
+	}
+)
 
 // Opts are the options for rendering the Harness logo.
 type Opts struct {
@@ -32,27 +53,64 @@ type Opts struct {
 	TitleColorB  color.Color // right gradient ramp point
 	VersionColor color.Color // version text color
 	Width        int         // width of the rendered logo, used for truncation
+	Marks        Marks       // glyph vocabulary; the zero value is UnicodeMarks
 }
 
-// Render renders the Harness logo: the block wordmark with the version
-// right-aligned in the meta row above it.
-func Render(base lipgloss.Style, version string, o Opts) string {
-	firstLine, _, _ := strings.Cut(wordmark, "\n")
-	markWidth := lipgloss.Width(firstLine)
-	mark := gradientMark(base, wordmark, o.TitleColorA, o.TitleColorB)
+// marks returns the caller's mark set, defaulting to the Unicode wordmark.
+func (o Opts) marks() Marks {
+	if o.Marks == (Marks{}) {
+		return UnicodeMarks
+	}
+	return o.Marks
+}
 
-	// Version, right-aligned in the meta row above the wordmark.
+// Render renders the Harness logo: the wordmark with the version
+// right-aligned in the meta row above it. A mark that does not fit Width
+// falls back to the next, narrower mark.
+func Render(base lipgloss.Style, version string, o Opts) string {
+	marks := o.marks()
+	// Truncating a wordmark that does not fit slices its block glyphs mid
+	// cell, leaving broken half letters, so fall back to the narrower
+	// marks instead.
+	mark := marks.Wordmark
+	if !fits(mark, o.Width) {
+		mark = marks.Letter
+	}
+	if !fits(mark, o.Width) {
+		mark = marks.Text
+	}
+	markWidth := lipgloss.Width(firstLine(mark))
+	painted := gradientMark(base, mark, o.TitleColorA, o.TitleColorB)
+
+	// Version, right-aligned in the meta row above the mark.
 	version = ansi.Truncate(version, markWidth, "…") // truncate version if too long.
 	gap := max(0, markWidth-lipgloss.Width(version))
 	metaRow := strings.Repeat(" ", gap) + lipgloss.NewStyle().Foreground(o.VersionColor).Render(version)
-	return truncateLines(strings.TrimSpace(metaRow+"\n"+mark), o.Width)
+	return truncateLines(strings.TrimSpace(metaRow+"\n"+painted), o.Width)
 }
 
 // RenderMark renders the block letter mark painted with the title
 // gradient - the single source for every surface that shows the
 // standalone "H".
 func RenderMark(base lipgloss.Style, o Opts) string {
-	return truncateLines(gradientMark(base, letterMark, o.TitleColorA, o.TitleColorB), o.Width)
+	marks := o.marks()
+	mark := marks.Letter
+	if !fits(mark, o.Width) {
+		mark = marks.Text
+	}
+	return truncateLines(gradientMark(base, mark, o.TitleColorA, o.TitleColorB), o.Width)
+}
+
+// fits reports whether a mark is narrow enough for width; a width of zero
+// means no limit.
+func fits(mark string, width int) bool {
+	return width <= 0 || lipgloss.Width(firstLine(mark)) <= width
+}
+
+// firstLine returns the first row of a mark, whose width is the mark's.
+func firstLine(mark string) string {
+	line, _, _ := strings.Cut(mark, "\n")
+	return line
 }
 
 // gradientMark paints each line of a block-letter mark with the title
