@@ -39,7 +39,7 @@ The `UI` struct is the top-level Bubble Tea model. Key fields:
 
 - `width`, `height` — terminal dimensions
 - `layout uiLayout` — computed layout rectangles
-- `state uiState` — `uiOnboarding | uiLanding | uiChat`
+- `state uiState` — `uiLanding | uiChat`
 - `focus uiFocusState` — `uiFocusNone | uiFocusEditor | uiFocusMain`
 - `chat *Chat` — wraps `list.List` for the message view
 - `textarea textarea.Model` — the input editor
@@ -130,7 +130,12 @@ RenderTool(sty *styles.Styles, width int, opts *ToolRenderOpts) string
 ```
 
 `NewToolMessageItem` in `chat/tools.go` is the central factory that routes
-tool names to specific types. Renderers label a file through
+tool names to specific types. A renderer reports what a call produced
+through `ToolOutcome` and `toolHeaderWith`, never by formatting its own
+badges: the wording, order and formatting of an outcome (exit code, HTTP
+status, bytes, lines, results, files, duration) live in that one type. A
+truncated body names its hidden lines through `hiddenLinesHint`, which is
+also the only wording and placement the transcript uses. Renderers label a file through
 `ToolRenderOpts.ShortPath`, never by shortening it themselves: the path
 then reads relative to the workspace (`common.ShortPath`) and falls back
 to home-shortening outside it. The workspace root reaches items through
@@ -156,9 +161,12 @@ history label the same file identically.
 | `chat/user.go`        | User messages (input + attachments)            |
 
 Consecutive tool calls are folded into one `ToolGroupMessageItem`
-(`chat/toolgroup.go`): a collapsed header that names the run and, as
-width allows, its failures, kinds of call and duration (`Ran (4 calls,
-1 failed · Shell ×3, View · 12s)`), expanding first to one-liners
+(`chat/toolgroup.go`): while collapsed it is exactly one header line that
+names the run and, as width allows, its failures, kinds of call, changed
+files, diff stat and duration (`Ran (6 calls · 1 failed · Shell ×3,
+Edit ×2 · 4 files · +120 -31 · 41s)`). `runSummary` is the single
+summariser, and the per-file patches stay behind expansion: expanding
+first shows the one-liners
 - status glyph, tool name, argument summary, diff stat, settled duration
 - and then to the calls' full renderers. Children are
 never list items of their own — `Chat.ToolItem` resolves through groups.
@@ -228,6 +236,10 @@ agents cannot leave the mark on another row.
 
 - Implement the `Dialog` interface in `dialog/dialog.go`:
   `ID()`, `HandleMsg()` returning an `Action`, `Draw()` onto `uv.Screen`.
+- A list dialog is built on the shared picker (`drawPicker` with
+  `pickerState`): click, hover, wheel, the double-click target, the
+  "No matches." empty state and the up/down binding all come from it. A
+  picker that hand-rolls any of those is a bug, not a variation.
 - `Overlay` manages a stack of dialogs with push/pop/contains operations.
 - Dialogs draw last and overlay everything else.
 - Position via `DrawCenterCursor`/`DrawCenter` — never center by hand. They
@@ -259,11 +271,14 @@ text:
   cursor in view and answers hit tests from the frame it last drew. Never
   draw a question row by row and compute its height separately: the two
   drift.
-- A batch renders its questions as a step line of names (the current one
-  lit, answered ones plain), not as bordered tabs, and ends with a review
-  step summarising the answers and flagging the unanswered ones.
-- The form owns the close key and cancels the whole batch; the question
-  components only use it to leave a textarea or a note.
+- A batch renders its questions as a step line of names with a state
+  glyph in a fixed slot (`✓` answered, `▸` current, blank open), so the
+  line says where you are without relying on colour, and ends with a
+  review step summarising the answers and flagging the unanswered ones.
+- A step consumes a key first (`handleKey` returns whether it was
+  consumed and whether the step is done); the form closes the batch only
+  when nothing consumed the close key. Adding a step means implementing
+  that contract, not adding a key case to the form.
 
 #### Dialog rendering rules
 
@@ -288,6 +303,16 @@ box width — border and padding live *inside* it.
   - titles → `common.DialogTitle` (truncates instead of wrapping);
   - list + scrollbar → `joinScrollbar`;
   - hiding a crowded info column → `applyInfoColumnVisibility`.
+
+### Frame composition
+
+`View` goes through `frameContent`, which memoizes the regions under the
+dialog stack (header, chat, tasks, editor) keyed by
+`{width, height, dialog, RenderState}` and composites the live stack over
+them, re-rendering only the rows the stack touched. A dialog therefore no
+longer disables the cache: a message a dialog consumes without asking for
+anything is marked scroll-only. Anything drawn outside that key must
+invalidate the frame, or it will be served stale for one TTL.
 
 ### Keybind hints
 
