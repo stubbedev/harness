@@ -249,19 +249,18 @@ func (s *ShellItem) HandleKeyEvent(msg tea.KeyMsg, keys ItemKeymap) (bool, tea.C
 		}
 	}
 	if keys.MatchesScrollRight(msg) {
-		s.xOffset = min(s.xOffset+shellHScrollStep, max(s.maxLineWidth, s.xOffset))
+		s.xOffset = min(s.xOffset+shellHScrollStep, s.maxLineWidth)
 		s.Bump()
 		return true, nil
 	}
 	return false, nil
 }
 
-// ScrollHorizontal adjusts the horizontal scroll offset by delta columns.
+// ScrollHorizontal adjusts the horizontal scroll offset by delta columns,
+// clamped to what the visible window can scroll: with nothing wider than
+// the content, the offset stays at zero.
 func (s *ShellItem) ScrollHorizontal(delta int) {
-	s.xOffset = max(0, s.xOffset+delta)
-	if s.maxLineWidth > 0 {
-		s.xOffset = min(s.xOffset, s.maxLineWidth)
-	}
+	s.xOffset = min(max(0, s.xOffset+delta), s.maxLineWidth)
 	s.Bump()
 }
 
@@ -417,11 +416,9 @@ func (o *shellOutput) process(raw string) string {
 // travel with the output, so nothing here rescans it.
 func (o *shellOutput) reshape(expanded, streaming bool) {
 	o.tailLine, o.tailBlank = "", true
-	o.width = o.maxW
 	if o.tail.Len() > 0 {
 		if trimmed := trimShellTail(o.tail.String()); trimmed != "" {
 			o.tailLine, o.tailBlank = o.process(trimmed), false
-			o.width = max(o.width, ansi.StringWidth(o.tailLine))
 		}
 	}
 
@@ -460,6 +457,25 @@ func (o *shellOutput) reshape(expanded, streaming bool) {
 		// padding the stream's own last line would have had trimmed.
 		o.last = o.lines[end]
 	}
+
+	// Horizontal scrolling clamps against what is on screen: a fold must
+	// not let the offset reach lines it hides. Expanded, the window is the
+	// whole stream, so the running measure is already exact.
+	if expanded {
+		o.width = max(o.maxW, ansi.StringWidth(o.tailLine))
+	} else {
+		lo, hi := min(o.lo, len(o.lines)), min(o.hi+1, len(o.lines))
+		o.width = windowWidth(o.lines[lo:hi], o.last, o.tailLine)
+	}
+}
+
+// windowWidth is the widest line of the visible window.
+func windowWidth(lines []string, last, tail string) int {
+	w := max(ansi.StringWidth(last), ansi.StringWidth(tail))
+	for _, ln := range lines {
+		w = max(w, ansi.StringWidth(ln))
+	}
+	return w
 }
 
 // trimShellTail removes the trailing whitespace and bare ANSI resets a

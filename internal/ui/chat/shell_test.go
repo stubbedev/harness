@@ -321,11 +321,11 @@ func BenchmarkShellItemAppendOutput(b *testing.B) {
 	}
 }
 
-// TestShellItemScrollClampCoversWidestWrittenLine pins that the clamp is the
-// width of the widest line the command wrote, tracked as output arrives, not
-// of the visible window alone: a long line behind the collapsed fold stays
-// reachable by scrolling right.
-func TestShellItemScrollClampCoversWidestWrittenLine(t *testing.T) {
+// TestShellItemScrollClampCoversWidestVisibleLine pins that the clamp is
+// the width of the widest line on screen: scrolling right must not reach
+// into a line the collapsed fold hides, so the offset stops at what the
+// reader can see.
+func TestShellItemScrollClampCoversWidestVisibleLine(t *testing.T) {
 	t.Parallel()
 
 	sty := styles.CharmtonePantera()
@@ -338,8 +338,18 @@ func TestShellItemScrollClampCoversWidestWrittenLine(t *testing.T) {
 	const width = 80
 	item.RawRender(width)
 	item.ScrollHorizontal(500)
-	require.Equal(t, 200-messageContentWidth(width), item.xOffset,
-		"the widest line written sets the scroll clamp, even out of view")
+	require.Equal(t, 0, item.xOffset,
+		"the wide line is behind the fold, so there is nothing to scroll to")
+
+	// A wide line inside the window sets the clamp.
+	wide := NewPendingShellItem(&sty, "seq")
+	for i := range 4 {
+		wide.AppendOutput("line " + strconv.Itoa(i) + "\n")
+	}
+	wide.AppendOutput(strings.Repeat("x", 200) + "\n")
+	wide.RawRender(width)
+	wide.ScrollHorizontal(500)
+	require.Equal(t, 200-messageContentWidth(width), wide.xOffset)
 }
 
 // BenchmarkShellItemTickByOutputSize reports what one animation tick costs
