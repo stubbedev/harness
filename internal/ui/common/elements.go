@@ -31,18 +31,10 @@ func FormatReasoningEffort(effort string) string {
 // sidebar panel.
 func FormatSubagentTokenCount(prompt, completion int64) string {
 	tokens := prompt + completion
-	switch {
-	case tokens <= 0:
+	if tokens <= 0 {
 		return ""
-	case tokens < 1_000:
-		return fmt.Sprintf("%d tok", tokens)
-	case tokens < 1_000_000:
-		tenths := tokens / 100
-		return fmt.Sprintf("%d.%dk tok", tenths/10, tenths%10)
-	default:
-		tenths := tokens / 100_000
-		return fmt.Sprintf("%d.%dM tok", tenths/10, tenths%10)
 	}
+	return FormatTokens(tokens)
 }
 
 // SubagentStatusSuffix renders a non-running subagent status in the
@@ -111,22 +103,7 @@ func ModelInfo(t *styles.Styles, modelName, providerName, reasoningInfo string, 
 // formatTokensAndCost formats token usage and cost with appropriate units
 // (K/M) and percentage of context window.
 func formatTokensAndCost(t *styles.Styles, tokens, contextWindow int64, cost float64, estimated bool) string {
-	var formattedTokens string
-	switch {
-	case tokens >= 1_000_000:
-		formattedTokens = fmt.Sprintf("%.1fM", float64(tokens)/1_000_000)
-	case tokens >= 1_000:
-		formattedTokens = fmt.Sprintf("%.1fK", float64(tokens)/1_000)
-	default:
-		formattedTokens = fmt.Sprintf("%d", tokens)
-	}
-
-	if strings.HasSuffix(formattedTokens, ".0K") {
-		formattedTokens = strings.Replace(formattedTokens, ".0K", "K", 1)
-	}
-	if strings.HasSuffix(formattedTokens, ".0M") {
-		formattedTokens = strings.Replace(formattedTokens, ".0M", "M", 1)
-	}
+	formattedTokens := FormatCount(tokens)
 
 	var percentage float64
 	if contextWindow > 0 {
