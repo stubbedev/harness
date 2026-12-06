@@ -7,6 +7,9 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
+// pad left-pads v to width cells for the line-number gutters, which
+// right-align their digits. It is the mirror of [common.PadToWidth],
+// which only pads on the right.
 func pad(v any, width int) string {
 	s := fmt.Sprintf("%v", v)
 	w := ansi.StringWidth(s)

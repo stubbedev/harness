@@ -277,6 +277,7 @@ type UI struct {
 	// resize recomputes its position. See landing.go.
 	landingMarkSize image.Point
 	landingMarkView string
+	landingRecent   landingRecentSessions
 
 	// mouseEnabled controls whether Bubble Tea mouse reporting is active.
 	// When false, the terminal emulator (or tmux) handles text selection,
@@ -551,6 +552,14 @@ type UI struct {
 		draft message.PromptHistoryEntry
 	}
 
+	// historySearch is the editor's searchable prompt history (see
+	// openHistorySearch).
+	historySearch completions.HistorySearch
+
+	// transcriptSearch is the search over the rendered conversation (see
+	// openTranscriptSearch).
+	transcriptSearch transcriptSearch
+
 	// drafts holds the editor draft of every session the user left,
 	// keyed by session ID (empty for the landing screen, which is the
 	// editor belonging to no session yet). A switch replaces the editor
@@ -711,6 +720,7 @@ func (m *UI) Init() tea.Cmd {
 	// when a background refresh produces a different summary.
 	cmds = append(cmds, waitGitStatusChanged)
 	cmds = append(cmds, m.checkPendingMCPAuth())
+	cmds = append(cmds, m.loadRecentSessions())
 	return tea.Batch(cmds...)
 }
 
@@ -1043,6 +1053,10 @@ func (m *UI) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if cmd := m.dispatchPromptQueueRefresh(); cmd != nil {
 			cmds = append(cmds, cmd)
+		}
+	case recentSessionsMsg:
+		if msg.err == nil {
+			m.landingRecent.Set(msg.sessions)
 		}
 	case continueSessionMsg:
 		if m.state == uiLanding && m.sessionLoadRequested == "" {
@@ -2546,6 +2560,17 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 		return tea.Batch(cmds...)
 	}
 
+	// A search takes escape for itself: it dismisses the search rather
+	// than arming the stop sequence.
+	if key.Matches(msg, m.keyMap.Dialog.Close) {
+		switch {
+		case m.focus == uiFocusEditor && m.historySearch.Active():
+			return tea.Batch(append(cmds, m.closeHistorySearch())...)
+		case m.focus == uiFocusMain && m.transcriptSearch.active():
+			return tea.Batch(append(cmds, m.closeTranscriptSearch())...)
+		}
+	}
+
 	if key.Matches(msg, m.keyMap.Chat.Cancel) {
 		if consumed, cmd := m.handleEscape(); consumed {
 			return tea.Batch(append(cmds, cmd)...)
@@ -2556,6 +2581,17 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 	case uiChat, uiLanding:
 		switch m.focus {
 		case uiFocusEditor:
+			// The history search reads typing into its query: it takes
+			// every key the globals do not, so a letter filters instead
+			// of editing the draft.
+			if m.historySearch.Active() {
+				if cmd, handled := m.handleHistorySearchKey(msg); handled {
+					cmds = append(cmds, cmd)
+				} else {
+					handleGlobalKeys(msg)
+				}
+				return tea.Sequence(cmds...)
+			}
 			if cmd, handled := m.handleCommandPickerKey(msg); handled {
 				cmds = append(cmds, cmd)
 				break
@@ -2597,8 +2633,18 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 					return tea.Batch(append(cmds, m.runShellCommand(draft))...)
 				}
 
-				// An empty enter just clears the editor.
+				// On the landing screen an empty enter resumes the
+				// session the cursor is on; anywhere else it clears.
 				if draft == "" {
+					if m.state == uiLanding && !m.bangMode {
+						if sess, ok := m.landingRecent.Selected(); ok {
+							m.textarea.Reset()
+							if cmd := m.handleTextareaHeightChange(prevHeight); cmd != nil {
+								cmds = append(cmds, cmd)
+							}
+							return m.loadSession(sess.ID)
+						}
+					}
 					m.textarea.Reset()
 					if cmd := m.handleTextareaHeightChange(prevHeight); cmd != nil {
 						cmds = append(cmds, cmd)
@@ -2680,6 +2726,17 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 					if cmd := m.handleTextareaHeightChange(prevHeight); cmd != nil {
 						cmds = append(cmds, cmd)
 					}
+				}
+			case key.Matches(msg, m.keyMap.Editor.HistorySearch):
+				m.openHistorySearch()
+			case m.state == uiLanding && m.textarea.Value() == "" && m.landingRecent.Len() > 0 &&
+				key.Matches(msg, m.keyMap.Chat.UpDown):
+				// With an empty draft on the landing screen the arrows
+				// walk the recent-session list instead of prompt history.
+				if key.Matches(msg, m.keyMap.Chat.Up) {
+					m.landingRecent.Move(-1)
+				} else {
+					m.landingRecent.Move(1)
 				}
 			case key.Matches(msg, m.keyMap.Editor.HistoryPrev):
 				cmd := m.handleHistoryUp(msg)
@@ -2772,7 +2829,23 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 				m.updateHistoryDraft(curValue)
 			}
 		case uiFocusMain:
+			// The search prompt reads typing itself: a letter filters the
+			// transcript instead of scrolling it.
+			if m.transcriptSearch.query.Active() {
+				if cmd, handled := m.handleTranscriptSearchKey(msg); handled {
+					cmds = append(cmds, cmd)
+				} else {
+					handleGlobalKeys(msg)
+				}
+				return tea.Sequence(cmds...)
+			}
 			switch {
+			case key.Matches(msg, m.keyMap.Chat.Search):
+				cmds = append(cmds, m.openTranscriptSearch())
+			case key.Matches(msg, m.keyMap.Chat.SearchNext):
+				cmds = append(cmds, m.stepTranscriptSearch(1))
+			case key.Matches(msg, m.keyMap.Chat.SearchPrev):
+				cmds = append(cmds, m.stepTranscriptSearch(-1))
 			case key.Matches(msg, m.keyMap.Tab):
 				// Tab cycles chat -> background tasks (when present) -> editor.
 				if m.state == uiChat && m.taskRowCount() > 0 {
@@ -2936,6 +3009,7 @@ func (m *UI) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		above = layout.header
 	}
 	m.drawCommandPicker(scr, above)
+	m.drawHistorySearch(scr, above)
 
 	// Add status and help layer
 	m.status.Draw(scr, layout.status)
@@ -3067,6 +3141,14 @@ func (m *UI) ShortHelp() []key.Binding {
 		return m.commandPickerHelp()
 	}
 
+	// So does each search, while its keys are the ones routed.
+	if m.historySearch.Active() {
+		return m.historySearchHelp()
+	}
+	if m.transcriptSearch.query.Active() {
+		return m.transcriptSearchHelp()
+	}
+
 	tab := k.Tab
 
 	switch m.state {
@@ -3101,6 +3183,7 @@ func (m *UI) ShortHelp() []key.Binding {
 			binds = append(
 				binds,
 				k.Editor.Newline,
+				k.Editor.HistorySearch,
 			)
 		case uiFocusMain:
 			binds = append(
@@ -3110,7 +3193,11 @@ func (m *UI) ShortHelp() []key.Binding {
 				k.Chat.PageUp,
 				k.Chat.PageDown,
 				k.Chat.Copy,
+				k.Chat.Search,
 			)
+			if m.transcriptSearch.submitted != "" {
+				binds = append(binds, k.Chat.SearchNext, k.Chat.SearchPrev)
+			}
 		case uiFocusTasks:
 			binds = append(
 				binds,
@@ -3161,8 +3248,16 @@ func (m *UI) FullHelp() [][]key.Binding {
 		return [][]key.Binding{m.activeInline.ShortHelp()}
 	}
 
+	// The command picker owns its keys while it shows.
 	if m.commandPicker.visible() {
 		return [][]key.Binding{m.commandPickerHelp()}
+	}
+
+	if m.historySearch.Active() {
+		return [][]key.Binding{m.historySearchHelp()}
+	}
+	if m.transcriptSearch.query.Active() {
+		return [][]key.Binding{m.transcriptSearchHelp()}
 	}
 
 	var binds [][]key.Binding
@@ -3204,6 +3299,7 @@ func (m *UI) FullHelp() [][]key.Binding {
 		case uiFocusEditor:
 			editorBinds := []key.Binding{
 				k.Editor.Newline,
+				k.Editor.HistorySearch,
 				k.Editor.MentionFile,
 				k.Editor.OpenEditor,
 				k.Editor.SelectAll,
@@ -3224,6 +3320,7 @@ func (m *UI) FullHelp() [][]key.Binding {
 					k.Chat.UpDownOneItem,
 					k.Chat.PageUp,
 					k.Chat.PageDown,
+					k.Chat.Search,
 				},
 				[]key.Binding{
 					k.Chat.HalfPageUp,
@@ -3237,6 +3334,9 @@ func (m *UI) FullHelp() [][]key.Binding {
 					k.Chat.ClearHighlight,
 				},
 			)
+			if m.transcriptSearch.submitted != "" {
+				binds = append(binds, []key.Binding{k.Chat.SearchNext, k.Chat.SearchPrev})
+			}
 		case uiFocusTasks:
 			binds = append(
 				binds,
@@ -3264,6 +3364,9 @@ func (m *UI) FullHelp() [][]key.Binding {
 					k.Themes,
 				),
 			)
+			if m.landingRecent.Len() > 0 {
+				binds = append(binds, []key.Binding{k.Chat.UpDown, k.Dialog.Select})
+			}
 			editorBinds := []key.Binding{
 				k.Editor.Newline,
 				k.Editor.MentionFile,
@@ -4901,6 +5004,7 @@ func (m *UI) newSession() tea.Cmd {
 	m.setState(uiLanding, uiFocusEditor)
 	cmd := m.focusEditor()
 	m.chat.ClearMessages()
+	m.landingRecent.Set(nil)
 	// A new session has no queue to fetch.
 	m.promptQueueCheckedAt = time.Now()
 	m.historyReset()
@@ -4910,6 +5014,7 @@ func (m *UI) newSession() tea.Cmd {
 			return util.ErrorMsgOrNil(m.com.Workspace.LSPStopAll(context.Background()))
 		},
 		m.loadPromptHistory(),
+		m.loadRecentSessions(),
 		m.reportCurrentSession(""),
 		cmd,
 		// The landing editor is its own slot: going back to a session

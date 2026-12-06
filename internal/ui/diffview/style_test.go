@@ -1,8 +1,6 @@
 package diffview_test
 
 import (
-	"image/color"
-	"math"
 	"testing"
 
 	"charm.land/lipgloss/v2"
@@ -12,26 +10,7 @@ import (
 
 // readableContrast is the WCAG AA ratio for normal text against its
 // background. Diff gutters are small and dense, so they must clear it.
-const readableContrast = 4.5
-
-// contrastRatio returns the WCAG contrast ratio between two colors.
-func contrastRatio(a, b color.Color) float64 {
-	la, lb := relativeLuminance(a), relativeLuminance(b)
-	return (max(la, lb) + 0.05) / (min(la, lb) + 0.05)
-}
-
-// relativeLuminance returns the WCAG relative luminance of a color.
-func relativeLuminance(c color.Color) float64 {
-	r, g, b, _ := c.RGBA()
-	linear := func(v uint32) float64 {
-		s := float64(v) / math.MaxUint16
-		if s <= 0.04045 {
-			return s / 12.92
-		}
-		return math.Pow((s+0.055)/1.055, 2.4)
-	}
-	return 0.2126*linear(r) + 0.7152*linear(g) + 0.0722*linear(b)
-}
+const readableContrast = diffview.WCAGAA
 
 // requireReadable checks every styled part of a line type against the
 // background it is painted over.
@@ -46,7 +25,7 @@ func requireReadable(t *testing.T, name string, line diffview.LineStyle) {
 		if fg == (lipgloss.NoColor{}) {
 			continue
 		}
-		ratio := contrastRatio(fg, style.GetBackground())
+		ratio := diffview.ContrastRatio(fg, style.GetBackground())
 		require.GreaterOrEqualf(t, ratio, readableContrast,
 			"%s %s is only %.2f:1 against its background", name, part, ratio)
 	}
@@ -81,7 +60,7 @@ func TestDefaultLightPaletteContrast(t *testing.T) {
 
 	s := diffview.DefaultLightStyle()
 	measure := func(style lipgloss.Style) float64 {
-		return contrastRatio(style.GetForeground(), style.GetBackground())
+		return diffview.ContrastRatio(style.GetForeground(), style.GetBackground())
 	}
 	require.GreaterOrEqual(t, measure(s.InsertLine.LineNumber), readableContrast)
 	require.GreaterOrEqual(t, measure(s.DeleteLine.LineNumber), readableContrast)

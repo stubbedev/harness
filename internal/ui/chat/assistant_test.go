@@ -12,6 +12,7 @@ import (
 
 	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/require"
+	"github.com/stubbedev/harness/internal/config"
 	"github.com/stubbedev/harness/internal/message"
 	"github.com/stubbedev/harness/internal/ui/common"
 	"github.com/stubbedev/harness/internal/ui/styles"
@@ -401,4 +402,41 @@ func TestAssistantSpinnerIsAlwaysLabeled(t *testing.T) {
 	summary := &message.Message{ID: "m2", Role: message.Assistant, IsSummaryMessage: true}
 	summaryItem := NewAssistantMessageItem(&sty, summary).(*AssistantMessageItem)
 	require.Contains(t, ansi.Strip(summaryItem.renderSpinning()), "Summarizing")
+}
+
+// TestASCIIAssistantSpinnerIsASCII is #212: the spinner's pulse frames come
+// from the display, so a 7-bit terminal gets an ASCII spinner rather than
+// braille it draws as tofu.
+func TestASCIIAssistantSpinnerIsASCII(t *testing.T) {
+	t.Parallel()
+
+	sty := styles.CharmtonePantera()
+	env := &ItemEnv{Display: styles.Display{Icons: config.IconSetASCII}}
+	item := NewAssistantMessageItem(&sty,
+		&message.Message{ID: "ascii-spinner", Role: message.Assistant}, env,
+	).(*AssistantMessageItem)
+
+	spinner := ansi.Strip(item.renderSpinning())
+	require.Contains(t, spinner, "Thinking")
+	requireASCII(t, spinner)
+
+	// Every frame the pulse advances to stays 7-bit, not just the first.
+	for range 8 {
+		item.Advance()
+		requireASCII(t, ansi.Strip(item.renderSpinning()))
+	}
+
+	// The default display keeps the braille frames the pulse is built from.
+	plain := NewAssistantMessageItem(&sty,
+		&message.Message{ID: "unicode-spinner", Role: message.Assistant},
+	).(*AssistantMessageItem)
+	require.NotEqual(t, spinner, ansi.Strip(plain.renderSpinning()))
+}
+
+// requireASCII fails when s holds any non-ASCII rune, control codes aside.
+func requireASCII(t *testing.T, s string) {
+	t.Helper()
+	for _, r := range s {
+		require.Less(t, r, rune(0x80), "a 7-bit display must not emit %q in: %q", r, s)
+	}
 }

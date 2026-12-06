@@ -7,6 +7,7 @@ import (
 
 	"charm.land/lipgloss/v2"
 	"github.com/stretchr/testify/require"
+	"github.com/stubbedev/harness/internal/ui/diffview"
 )
 
 func TestLoadTheme(t *testing.T) {
@@ -71,6 +72,13 @@ func TestLoadTheme(t *testing.T) {
 // palette's success and error colors, the missing-line gutter has a readable
 // foreground of its own, and the tints behind them follow the theme's own
 // backgrounds, so two themes cannot render the same diff identically.
+//
+// A gutter takes its token verbatim whenever the token already clears
+// WCAG AA on its background; a palette whose token is too dark to read
+// there (Gruvbox's error red is 2.7:1 on its own background) gets the
+// token lifted toward the theme's readable foreground, and only as far as
+// the threshold requires (#235). The gutter therefore stays near its
+// token rather than becoming a literal.
 func TestDiffIsTokenDriven(t *testing.T) {
 	t.Parallel()
 
@@ -80,14 +88,10 @@ func TestDiffIsTokenDriven(t *testing.T) {
 			s := ThemeFromConfig(name)
 			opts := builtinThemes[name]()
 
-			require.Equal(t, colorHex(opts.success), colorHex(s.Diff.InsertLine.LineNumber.GetForeground()),
-				"insert gutter must use the success token")
-			require.Equal(t, colorHex(opts.error), colorHex(s.Diff.DeleteLine.LineNumber.GetForeground()),
-				"delete gutter must use the error token")
-			require.Equal(t, colorHex(opts.success), colorHex(s.Diff.InsertLine.Symbol.GetForeground()),
-				"insert symbol must use the success token")
-			require.Equal(t, colorHex(opts.error), colorHex(s.Diff.DeleteLine.Symbol.GetForeground()),
-				"delete symbol must use the error token")
+			requireGutterFromToken(t, "insert gutter", opts.success, opts.fgBase, s.Diff.InsertLine.LineNumber)
+			requireGutterFromToken(t, "delete gutter", opts.error, opts.fgBase, s.Diff.DeleteLine.LineNumber)
+			requireGutterFromToken(t, "insert symbol", opts.success, opts.fgBase, s.Diff.InsertLine.Symbol)
+			requireGutterFromToken(t, "delete symbol", opts.error, opts.fgBase, s.Diff.DeleteLine.Symbol)
 
 			require.NotEqualf(t, lipgloss.NoColor{}, s.Diff.MissingLine.Code.GetForeground(),
 				"missing lines must not fall back to the terminal default foreground")
@@ -100,6 +104,31 @@ func TestDiffIsTokenDriven(t *testing.T) {
 	require.NotEqual(t, colorHex(ThemeFromConfig("charmtone").Diff.InsertLine.LineNumber.GetForeground()),
 		colorHex(ThemeFromConfig("catppuccin-mocha").Diff.InsertLine.LineNumber.GetForeground()),
 		"the diff must follow the theme")
+}
+
+// requireGutterFromToken checks one gutter foreground against the palette
+// token it is built from.
+func requireGutterFromToken(t *testing.T, name string, token, fgBase color.Color, style lipgloss.Style) {
+	t.Helper()
+
+	fg, bg := style.GetForeground(), style.GetBackground()
+	if diffview.ContrastRatio(token, bg) >= diffview.WCAGAA {
+		require.Equal(t, colorHex(token), colorHex(fg), "%s keeps its token", name)
+		return
+	}
+
+	require.GreaterOrEqualf(t, diffview.ContrastRatio(fg, bg), diffview.WCAGAA,
+		"%s is only %.2f:1 against its background", name, diffview.ContrastRatio(fg, bg))
+	require.Lessf(t, colorDistance(fg, token), colorDistance(fg, fgBase),
+		"%s must stay near its token, not become a literal", name)
+}
+
+// colorDistance returns the squared RGB distance between two colors.
+func colorDistance(a, b color.Color) uint64 {
+	ar, ag, ab, _ := a.RGBA()
+	br, bg, bb, _ := b.RGBA()
+	sq := func(x, y uint32) uint64 { d := uint64(x) - uint64(y); return d * d }
+	return sq(ar, br) + sq(ag, bg) + sq(ab, bb)
 }
 
 func TestThemeFromConfig_FallsBackOnUnknown(t *testing.T) {

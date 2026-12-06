@@ -1226,7 +1226,7 @@ func toolOutputCodeContent(sty *styles.Styles, path, content string, offset, wid
 // toolOutputImageContent renders image data with size info.
 func toolOutputImageContent(sty *styles.Styles, data, mediaType string) string {
 	dataSize := len(data) * 3 / 4
-	sizeStr := formatSize(dataSize)
+	sizeStr := common.FormatBytes(int64(dataSize))
 
 	return sty.Tool.Body.Render(fmt.Sprintf(
 		"%s %s %s %s",
@@ -1477,22 +1477,6 @@ func getDigits(n int) int {
 		digits++
 	}
 	return digits
-}
-
-// formatSize formats byte size into human readable format.
-func formatSize(bytes int) string {
-	const (
-		kb = 1024
-		mb = kb * 1024
-	)
-	switch {
-	case bytes >= mb:
-		return fmt.Sprintf("%.1f MB", float64(bytes)/float64(mb))
-	case bytes >= kb:
-		return fmt.Sprintf("%.1f KB", float64(bytes)/float64(kb))
-	default:
-		return fmt.Sprintf("%d B", bytes)
-	}
 }
 
 // toolOutputDiffContent renders a diff between old and new content in the

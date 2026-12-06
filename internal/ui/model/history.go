@@ -2,11 +2,19 @@ package model
 
 import (
 	"context"
+	"image"
 	"log/slog"
 
+	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/stubbedev/harness/internal/message"
+	"github.com/stubbedev/harness/internal/ui/keys"
 )
+
+// historySearchMaxRows caps the rows the history search shows at once.
+const historySearchMaxRows = 8
 
 // promptHistoryLoadedMsg is sent when prompt history is loaded.
 type promptHistoryLoadedMsg struct {
@@ -148,6 +156,86 @@ func (m *UI) historyNext() bool {
 func (m *UI) historyReset() {
 	m.promptHistory.pos = 0
 	m.promptHistory.draft = message.PromptHistoryEntry{}
+}
+
+// openHistorySearch opens the searchable prompt history over the entries
+// the editor already holds, newest first. The command picker and the
+// search both draw above the editor, so opening one closes the other.
+func (m *UI) openHistorySearch() {
+	m.commandPicker.close()
+	m.historySearch.Open(m.com.Styles, m.promptHistory.messages)
+}
+
+// closeHistorySearch closes the search and leaves the draft alone.
+func (m *UI) closeHistorySearch() tea.Cmd {
+	m.historySearch.Close()
+	return nil
+}
+
+// pickHistorySearch puts the selected prompt in the editor, the way
+// browsing history does, and closes the search.
+func (m *UI) pickHistorySearch() tea.Cmd {
+	entry, ok := m.historySearch.Selected()
+	m.historySearch.Close()
+	if !ok {
+		return nil
+	}
+	prevHeight := m.textarea.Height()
+	m.showPromptEntry(entry)
+	m.historyReset()
+	return m.handleTextareaHeightChange(prevHeight)
+}
+
+// handleHistorySearchKey gives the open history search its keys: typing
+// filters, up/down walk the matches, enter fills the editor, esc closes
+// it. It reports whether the search took the key, so nothing types into
+// the draft while the query is being edited.
+func (m *UI) handleHistorySearchKey(msg tea.KeyPressMsg) (tea.Cmd, bool) {
+	if !m.historySearch.Active() {
+		return nil, false
+	}
+	switch {
+	case key.Matches(msg, m.keyMap.Dialog.Previous):
+		m.historySearch.SelectPrev()
+		return nil, true
+	case key.Matches(msg, m.keyMap.Dialog.Next):
+		m.historySearch.SelectNext()
+		return nil, true
+	case key.Matches(msg, m.keyMap.Dialog.Close):
+		return m.closeHistorySearch(), true
+	case key.Matches(msg, m.keyMap.Editor.SendMessage):
+		return m.pickHistorySearch(), true
+	}
+	if m.historySearch.Edit(msg) {
+		return nil, true
+	}
+	return nil, false
+}
+
+// historySearchHelp returns the hints the open history search owns.
+func (m *UI) historySearchHelp() []key.Binding {
+	return []key.Binding{
+		m.keyMap.Dialog.Previous,
+		m.keyMap.Dialog.Next,
+		keys.WithDesc(m.keyMap.Editor.SendMessage, "pick"),
+		m.keyMap.Dialog.Close,
+	}
+}
+
+// drawHistorySearch draws the prompt history search directly above
+// above, the top edge of the area below it, as wide as that area.
+func (m *UI) drawHistorySearch(scr uv.Screen, above uv.Rectangle) {
+	if !m.historySearch.Active() || above.Min.Y <= 0 {
+		return
+	}
+	rows := min(historySearchMaxRows, above.Min.Y)
+	view := m.historySearch.Render(above.Dx(), rows)
+	if view == "" {
+		return
+	}
+	height := lipgloss.Height(view)
+	area := image.Rect(above.Min.X, above.Min.Y-height, above.Max.X, above.Min.Y)
+	uv.NewStyledString(view).Draw(scr, area)
 }
 
 // clearEditorDraft empties the input together with the state riding it

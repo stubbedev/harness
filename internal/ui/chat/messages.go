@@ -636,7 +636,7 @@ func ExtractMessageItems(sty *styles.Styles, msg *message.Message, toolResults m
 		}
 		var items []MessageItem
 		if ShouldRenderAssistantMessage(msg) {
-			items = append(items, NewAssistantMessageItem(sty, msg))
+			items = append(items, NewAssistantMessageItem(sty, msg, firstEnv(env)))
 		}
 		for _, tc := range msg.ToolCalls() {
 			// Dispatches render in the background tasks strip; context

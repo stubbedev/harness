@@ -130,6 +130,71 @@ func TestItemIndexAtPosition_SnapsGapRows(t *testing.T) {
 	})
 }
 
+// TestItemIndexAtPosition_MapsReverseOrder pins #234: Render flips the
+// lines in reverse mode, so the hit test must flip the row it is given or
+// a click resolves to the mirror-image item. Every rendered row is
+// checked against the item its text belongs to, with the viewport both
+// aligned to the top of the content and scrolled into the middle of it.
+func TestItemIndexAtPosition_MapsReverseOrder(t *testing.T) {
+	t.Parallel()
+
+	l := NewList(
+		newMultiLineItem("a", 2),
+		newMultiLineItem("b", 3),
+		newMultiLineItem("c", 1),
+	)
+	l.SetSize(20, 6)
+	l.SetReverse(true)
+
+	index := map[string]int{"a": 0, "b": 1, "c": 2}
+
+	checkRows := func(t *testing.T) {
+		t.Helper()
+		lines := strings.Split(l.Render(), "\n")
+		for y, line := range lines {
+			id, lineInItem, _ := strings.Cut(line, ":")
+			wantY, err := strconv.Atoi(lineInItem)
+			require.NoError(t, err)
+
+			idx, itemY := l.ItemIndexAtPosition(0, y)
+			require.Equal(t, index[id], idx, "row %d holds %q", y, line)
+			require.Equal(t, wantY, itemY, "row %d holds %q", y, line)
+		}
+
+		// Rows past the drawn lines are blank, and a reversed list
+		// draws its content from the bottom up: the blank space is
+		// above it.
+		for y := len(lines); y < l.height; y++ {
+			idx, itemY := l.ItemIndexAtPosition(0, y)
+			require.Equal(t, -1, idx, "row %d is blank", y)
+			require.Equal(t, -1, itemY, "row %d is blank", y)
+		}
+	}
+
+	t.Run("top of the content", func(t *testing.T) {
+		// The visual top row is the last item's last line, not the
+		// first item's first.
+		require.Equal(t, 6, strings.Count(l.Render(), "\n")+1)
+		require.Equal(t, "c:0", strings.Split(l.Render(), "\n")[0])
+		checkRows(t)
+	})
+
+	t.Run("scrolled", func(t *testing.T) {
+		l.offsetLine = 1
+		checkRows(t)
+	})
+
+	t.Run("a blank row below the content holds no item", func(t *testing.T) {
+		short := NewList(newMultiLineItem("a", 2))
+		short.SetSize(20, 5)
+		short.SetReverse(true)
+
+		idx, itemY := short.ItemIndexAtPosition(0, 3)
+		require.Equal(t, -1, idx, "the reversed list's blank rows sit above its content")
+		require.Equal(t, -1, itemY)
+	})
+}
+
 // TestItemsVersion_FoldsEveryItemVersion pins the contract the frame memo
 // depends on (#206): the fold changes when any item mutates - including one
 // outside the viewport - and reading it renders nothing. The item's bump

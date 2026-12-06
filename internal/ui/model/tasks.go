@@ -1404,18 +1404,20 @@ func (m *UI) renderTaskRow(ref taskRowRef, row, y int, c taskCells, cols taskCol
 }
 
 // padCell fits text to exactly width cells: truncated with an ellipsis
-// when longer, padded with spaces (on the left when alignRight) when
-// shorter. The padding sits outside the style so it carries no color.
+// when longer, padded with spaces when shorter. It is not
+// [common.PadToWidth], which never truncates, nor [ansi.Truncate], which
+// never pads: a strip cell must do both, and the padding sits outside the
+// style so it carries no color. The numeric columns right-align, padding
+// on the left where common.PadToWidth pads on the right.
 func padCell(style lipgloss.Style, text string, width int, alignRight bool) string {
-	text = ansi.Truncate(text, width, "…")
-	pad := strings.Repeat(" ", max(width-ansi.StringWidth(text), 0))
 	if text == "" {
-		return pad
+		return common.PadToWidth(text, width)
 	}
+	cell := style.Render(ansi.Truncate(text, width, "…"))
 	if alignRight {
-		return pad + style.Render(text)
+		return strings.Repeat(" ", max(width-ansi.StringWidth(cell), 0)) + cell
 	}
-	return style.Render(text) + pad
+	return common.PadToWidth(cell, width)
 }
 
 func boolToInt(b bool) int {

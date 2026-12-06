@@ -70,6 +70,27 @@ type continueSessionMsg struct {
 	sessionID string
 }
 
+// recentSessionsMsg carries the workspace's sessions for the landing
+// empty state. The workspace lists them newest first, so the head is the
+// session "continue last" would open.
+type recentSessionsMsg struct {
+	sessions []session.Session
+	err      error
+}
+
+// loadRecentSessions returns a tea.Cmd that lists the workspace's
+// sessions for the landing screen. It runs off the Update goroutine; the
+// list is the same data the session picker shows.
+func (m *UI) loadRecentSessions() tea.Cmd {
+	ws := m.com.Workspace
+	return func() tea.Msg {
+		ctx, cancel := common.WorkspaceCallContext()
+		defer cancel()
+		sessions, err := ws.ListSessions(ctx)
+		return recentSessionsMsg{sessions: sessions, err: err}
+	}
+}
+
 // loadSession requests a switch to sessionID: it records the request and
 // returns a tea.Cmd that fetches the session, its associated files with
 // their diff statistics (additions and deletions), its transcript and

@@ -1,11 +1,13 @@
 package model
 
 import (
+	"fmt"
 	"image"
 	"slices"
 	"strings"
 	"time"
 
+	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	uv "github.com/charmbracelet/ultraviolet"
@@ -17,8 +19,11 @@ import (
 	"github.com/stubbedev/harness/internal/ui/anim"
 	"github.com/stubbedev/harness/internal/ui/chat"
 	"github.com/stubbedev/harness/internal/ui/common"
+	"github.com/stubbedev/harness/internal/ui/completions"
+	"github.com/stubbedev/harness/internal/ui/keys"
 	"github.com/stubbedev/harness/internal/ui/list"
 	"github.com/stubbedev/harness/internal/ui/styles"
+	"github.com/stubbedev/harness/internal/ui/util"
 )
 
 // Constants for multi-click detection.
@@ -1081,6 +1086,206 @@ func (m *Chat) ScrollItemIntoView(index int) tea.Cmd {
 	m.list.ScrollItemIntoView(index)
 	m.follow = m.AtBottom()
 	return m.showScrollbar()
+}
+
+// SearchHit is one place a transcript search matched: a content line of
+// an item and the cells the match covers on it.
+type SearchHit struct {
+	// Item is the list index of the item the match renders in.
+	Item int
+	// Line is the content line within the item's raw render.
+	Line int
+	// Col and Width are the match's cells on that line.
+	Col   int
+	Width int
+}
+
+// FindSearchHits returns every place query occurs in the transcript's
+// rendered text, in reading order: item by item, line by line, left to
+// right. It matches the rendered lines rather than the message data, so
+// a hit is always something the transcript actually shows, and it runs
+// the shared case-insensitive substring matcher.
+func (m *Chat) FindSearchHits(query string) []SearchHit {
+	if query == "" {
+		return nil
+	}
+	width := m.list.Width()
+	var hits []SearchHit
+	for idx := range m.list.Len() {
+		item := m.list.ItemAt(idx)
+		if item == nil {
+			continue
+		}
+		var rendered string
+		if rr, ok := item.(list.RawRenderable); ok {
+			rendered = rr.RawRender(width)
+		} else {
+			rendered = item.Render(width)
+		}
+		for lineNo, line := range strings.Split(rendered, "\n") {
+			plain := ansi.Strip(line)
+			for _, rng := range completions.Ranges(plain, query) {
+				start, end := list.BytePosToVisibleCharPos(plain, rng)
+				if end <= start {
+					continue
+				}
+				hits = append(hits, SearchHit{Item: idx, Line: lineNo, Col: start, Width: end - start})
+			}
+		}
+	}
+	return hits
+}
+
+// ShowSearchHit paints a hit through the selection painting, so a search
+// match looks like a selection, and brings its item into view.
+func (m *Chat) ShowSearchHit(hit SearchHit) tea.Cmd {
+	m.SetSelected(hit.Item)
+	m.setSelectionCells(hit.Item, hit.Line, hit.Col, hit.Col+hit.Width-1)
+	return m.ScrollToSelected()
+}
+
+// ClearSearchHighlight drops the painting a search hit left behind.
+func (m *Chat) ClearSearchHighlight() {
+	m.ClearMouse()
+}
+
+// transcriptSearch is the transcript's search: the query being typed,
+// the hits it found and which of them the viewport is on. While the
+// prompt is open the hits follow every keystroke; once it is submitted
+// they stay put and the next/previous keys walk them.
+type transcriptSearch struct {
+	query     completions.Search
+	submitted string
+	hits      []SearchHit
+	current   int
+}
+
+// active reports whether a search is open or submitted, and so whether
+// its keys and hints are live.
+func (s *transcriptSearch) active() bool {
+	return s.query.Active() || s.submitted != ""
+}
+
+// displayQuery is the query the search is showing: the one being typed,
+// or the submitted one once the prompt is closed.
+func (s *transcriptSearch) displayQuery() string {
+	if s.submitted != "" {
+		return s.submitted
+	}
+	return s.query.Query()
+}
+
+// openTranscriptSearch starts a search over the transcript.
+func (m *UI) openTranscriptSearch() tea.Cmd {
+	s := &m.transcriptSearch
+	s.query.Open()
+	s.submitted = ""
+	s.hits = nil
+	s.current = 0
+	m.updateSearchStatus()
+	return nil
+}
+
+// retargetTranscriptSearch recomputes the hits for the query typed so
+// far and puts the viewport on the first of them.
+func (m *UI) retargetTranscriptSearch() tea.Cmd {
+	s := &m.transcriptSearch
+	s.hits = m.chat.FindSearchHits(s.query.Query())
+	s.current = 0
+	m.updateSearchStatus()
+	if len(s.hits) == 0 {
+		// Nothing matches: drop the painting the previous query left
+		// behind, so the transcript shows no current match.
+		m.chat.ClearSearchHighlight()
+		return nil
+	}
+	return m.chat.ShowSearchHit(s.hits[0])
+}
+
+// commitTranscriptSearch keeps the hits found for the query and closes
+// the prompt, so the next/previous keys can walk them.
+func (m *UI) commitTranscriptSearch() tea.Cmd {
+	s := &m.transcriptSearch
+	if s.query.Query() == "" {
+		// An empty query has nothing to walk: enter leaves the search.
+		return m.closeTranscriptSearch()
+	}
+	s.submitted = s.query.Query()
+	s.query.Close()
+	m.updateSearchStatus()
+	return nil
+}
+
+// closeTranscriptSearch leaves the search: the match highlight and the
+// status bar entry go with it.
+func (m *UI) closeTranscriptSearch() tea.Cmd {
+	s := &m.transcriptSearch
+	s.query.Close()
+	s.submitted = ""
+	s.hits = nil
+	s.current = 0
+	m.chat.ClearSearchHighlight()
+	m.status.ClearInfoMsg()
+	return nil
+}
+
+// stepTranscriptSearch moves the viewport to the next (delta 1) or
+// previous (delta -1) hit, wrapping at either end so every match is one
+// keypress away whatever the direction.
+func (m *UI) stepTranscriptSearch(delta int) tea.Cmd {
+	s := &m.transcriptSearch
+	if len(s.hits) == 0 {
+		return nil
+	}
+	s.current = (s.current + delta + len(s.hits)) % len(s.hits)
+	m.updateSearchStatus()
+	return m.chat.ShowSearchHit(s.hits[s.current])
+}
+
+// updateSearchStatus writes the search's position into the status bar:
+// "3 of 12" once a query is submitted, the running count while it is
+// typed, and the no-match state both share.
+func (m *UI) updateSearchStatus() {
+	s := &m.transcriptSearch
+	query := s.displayQuery()
+	switch {
+	case !s.active():
+		m.status.ClearInfoMsg()
+	case query == "":
+		m.status.SetInfoMsg(util.InfoMsg{Msg: "search transcript"})
+	case len(s.hits) == 0:
+		m.status.SetInfoMsg(util.InfoMsg{Msg: "no matches: " + query})
+	default:
+		m.status.SetInfoMsg(util.InfoMsg{
+			Msg: fmt.Sprintf("%d of %d · %s", s.current+1, len(s.hits), query),
+		})
+	}
+}
+
+// handleTranscriptSearchKey gives the open search prompt its keys:
+// typing filters, enter keeps the matches, esc drops the search. It
+// reports whether the search took the key, so no transcript action runs
+// on a key the query was meant to read.
+func (m *UI) handleTranscriptSearchKey(msg tea.KeyPressMsg) (tea.Cmd, bool) {
+	s := &m.transcriptSearch
+	switch {
+	case key.Matches(msg, m.keyMap.Editor.SendMessage):
+		return m.commitTranscriptSearch(), true
+	case key.Matches(msg, m.keyMap.Dialog.Close):
+		return m.closeTranscriptSearch(), true
+	}
+	if s.query.Edit(msg) {
+		return m.retargetTranscriptSearch(), true
+	}
+	return nil, false
+}
+
+// transcriptSearchHelp returns the hints the open search prompt owns.
+func (m *UI) transcriptSearchHelp() []key.Binding {
+	return []key.Binding{
+		keys.WithDesc(m.keyMap.Editor.SendMessage, "search"),
+		m.keyMap.Dialog.Close,
+	}
 }
 
 // reanchorAfterExpand restores the view after an item's rendered height

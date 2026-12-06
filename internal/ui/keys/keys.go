@@ -52,6 +52,10 @@ type KeyMap struct {
 		HistoryPrev key.Binding
 		HistoryNext key.Binding
 
+		// HistorySearch opens the searchable prompt history: typing
+		// filters the past prompts, picking one fills the editor.
+		HistorySearch key.Binding
+
 		// CopySelection copies the current textarea selection to the
 		// clipboard.
 		CopySelection key.Binding
@@ -107,6 +111,13 @@ type KeyMap struct {
 		ScrollRight     key.Binding
 		BackgroundTasks key.Binding
 		ResumeAgent     key.Binding
+
+		// Search starts a search over the transcript's rendered text;
+		// SearchNext and SearchPrev walk its matches once the query is
+		// entered.
+		Search     key.Binding
+		SearchNext key.Binding
+		SearchPrev key.Binding
 	}
 
 	// Dialog holds the bindings every dialog consults.
@@ -362,6 +373,12 @@ func DefaultKeyMap() KeyMap {
 		key.WithKeys("down"),
 		key.WithHelp("↓", "next prompt"),
 	)
+	// ctrl+r renames a session only inside the session picker, so the
+	// editor is free to use it for the history search.
+	km.Editor.HistorySearch = key.NewBinding(
+		key.WithKeys("ctrl+r"),
+		key.WithHelp("ctrl+r", "search history"),
+	)
 	km.Editor.CopySelection = key.NewBinding(
 		key.WithKeys("ctrl+shift+c"),
 		key.WithHelp("ctrl+shift+c", "copy selection"),
@@ -483,6 +500,20 @@ func DefaultKeyMap() KeyMap {
 	km.Chat.ResumeAgent = key.NewBinding(
 		key.WithKeys("r"),
 		key.WithHelp("r", "resume agent"),
+	)
+	km.Chat.Search = key.NewBinding(
+		key.WithKeys("/"),
+		key.WithHelp("/", "search transcript"),
+	)
+	// n/N are free in the transcript: the search prompt reads keys
+	// itself while it is open, so they only walk matches after it.
+	km.Chat.SearchNext = key.NewBinding(
+		key.WithKeys("n"),
+		key.WithHelp("n", "next match"),
+	)
+	km.Chat.SearchPrev = key.NewBinding(
+		key.WithKeys("N"),
+		key.WithHelp("N", "previous match"),
 	)
 
 	km.Dialog.Select = key.NewBinding(
@@ -793,6 +824,7 @@ func (km *KeyMap) keybindActions() map[string]*key.Binding {
 		"editor.escape":               &km.Editor.Escape,
 		"editor.history_prev":         &km.Editor.HistoryPrev,
 		"editor.history_next":         &km.Editor.HistoryNext,
+		"editor.history_search":       &km.Editor.HistorySearch,
 		"editor.copy_selection":       &km.Editor.CopySelection,
 		"editor.cut_selection":        &km.Editor.CutSelection,
 		"editor.select_all":           &km.Editor.SelectAll,
@@ -825,6 +857,9 @@ func (km *KeyMap) keybindActions() map[string]*key.Binding {
 		"chat.scroll_right":           &km.Chat.ScrollRight,
 		"chat.background_tasks":       &km.Chat.BackgroundTasks,
 		"chat.resume_agent":           &km.Chat.ResumeAgent,
+		"chat.search":                 &km.Chat.Search,
+		"chat.search_next":            &km.Chat.SearchNext,
+		"chat.search_prev":            &km.Chat.SearchPrev,
 
 		"dialog.select":                   &km.Dialog.Select,
 		"dialog.next":                     &km.Dialog.Next,
@@ -999,7 +1034,8 @@ func (km *KeyMap) HelpGroups() []HelpGroup {
 			"editor.send_message", "editor.open_editor", "editor.newline",
 			"editor.mention_file", "editor.commands", "editor.complete_command",
 			"editor.shell_mode", "editor.escape", "editor.history_prev",
-			"editor.history_next", "editor.copy_selection", "editor.cut_selection",
+			"editor.history_next", "editor.history_search", "editor.copy_selection",
+			"editor.cut_selection",
 			"editor.select_all", "editor.select_line_up", "editor.select_line_down",
 			"editor.paste", "editor.delete_word_backward", "editor.line_start",
 		}},
@@ -1010,7 +1046,8 @@ func (km *KeyMap) HelpGroups() []HelpGroup {
 			"chat.half_page_down", "chat.half_page_up", "chat.home", "chat.end",
 			"chat.end_follow", "chat.copy", "chat.clear_highlight", "chat.expand",
 			"chat.dig_in", "chat.scroll_left", "chat.scroll_right",
-			"chat.background_tasks", "chat.resume_agent",
+			"chat.background_tasks", "chat.resume_agent", "chat.search",
+			"chat.search_next", "chat.search_prev",
 		}},
 		{Title: "Dialog", Actions: []string{
 			"dialog.select", "dialog.next", "dialog.previous", "dialog.close",

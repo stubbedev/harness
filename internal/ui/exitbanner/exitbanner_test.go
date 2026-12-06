@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/stubbedev/harness/internal/config"
 	"github.com/stubbedev/harness/internal/session"
+	"github.com/stubbedev/harness/internal/ui/styles"
 )
 
 func testSession() *session.Session {
@@ -18,12 +19,14 @@ func TestRender(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name    string
-		banner  config.ExitBanner
-		sess    *session.Session
-		want    []string
-		notWant []string
-		empty   bool
+		name        string
+		banner      config.ExitBanner
+		sess        *session.Session
+		interrupted bool
+		queued      int
+		want        []string
+		notWant     []string
+		empty       bool
 	}{
 		{
 			name:   "none prints nothing even with a session",
@@ -43,6 +46,31 @@ func TestRender(t *testing.T) {
 			want:   []string{"Session", "Fix the flaky test", "Continue", "harness -s "},
 			// No logo, and no padding around the two lines.
 			notWant: []string{"Thanks for using Harness!"},
+		},
+		{
+			name:        "an interrupted run says so between the title and the resume command",
+			banner:      config.ExitBannerCompact,
+			sess:        testSession(),
+			interrupted: true,
+			want:        []string{"Interrupted", "Continue"},
+		},
+		{
+			name:   "queued prompts are counted in the state line",
+			banner: config.ExitBannerCompact,
+			sess:   testSession(),
+			queued: 3,
+			want:   []string{"3 prompts still queued"},
+		},
+		{
+			name:   "a clean exit with nothing pending prints no state line",
+			banner: config.ExitBannerCompact,
+			sess:   testSession(),
+			want:   []string{"Continue"},
+			notWant: []string{
+				"State",
+				"Interrupted",
+				"queued",
+			},
 		},
 		{
 			name:   "default with a session prints the logo and the resume lines",
@@ -75,7 +103,11 @@ func TestRender(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			got := Render(tt.banner, tt.sess, 100, "")
+			got := Render(tt.banner, Summary{
+				Session:       tt.sess,
+				Interrupted:   tt.interrupted,
+				QueuedPrompts: tt.queued,
+			}, 100, "")
 			if tt.empty {
 				require.Empty(t, got)
 				return
@@ -91,10 +123,34 @@ func TestRender(t *testing.T) {
 	}
 }
 
+// TestRenderStateLineOnlyWhenThereIsState keeps the clean exit quiet: the
+// state line exists to report an interrupted run or a queue left behind, not
+// to say nothing every time.
+func TestRenderStateLineOnlyWhenThereIsState(t *testing.T) {
+	t.Parallel()
+
+	got := Render(config.ExitBannerCompact, Summary{Session: testSession(), Interrupted: true, QueuedPrompts: 1}, 100, "")
+
+	require.Contains(t, got, "Interrupted · 1 prompt still queued")
+	require.Len(t, strings.Split(got, "\n"), 3)
+}
+
+// TestRenderStateLineFitsTheWidth keeps the state line inside the frame the
+// same way the title is: a narrow terminal truncates it instead of
+// overflowing.
+func TestRenderStateLineFitsTheWidth(t *testing.T) {
+	t.Parallel()
+
+	got := Render(config.ExitBannerCompact, Summary{Session: testSession(), Interrupted: true, QueuedPrompts: 12}, 30, "")
+	for line := range strings.SplitSeq(got, "\n") {
+		require.LessOrEqual(t, ansi.StringWidth(line), 30, "line wider than the terminal: %q", line)
+	}
+}
+
 func TestRenderCompactIsExactlyTwoLines(t *testing.T) {
 	t.Parallel()
 
-	got := Render(config.ExitBannerCompact, testSession(), 100, "")
+	got := Render(config.ExitBannerCompact, Summary{Session: testSession()}, 100, "")
 	require.Len(t, strings.Split(got, "\n"), 2)
 }
 
@@ -104,7 +160,7 @@ func TestRenderTruncatesLongTitles(t *testing.T) {
 	sess := testSession()
 	sess.Title = strings.Repeat("long ", 60)
 
-	got := Render(config.ExitBannerCompact, sess, 40, "")
+	got := Render(config.ExitBannerCompact, Summary{Session: sess}, 40, "")
 	for line := range strings.SplitSeq(got, "\n") {
 		require.LessOrEqual(t, ansi.StringWidth(line), 40, "line wider than the terminal: %q", line)
 	}
@@ -117,7 +173,7 @@ func TestRenderFlattensNewlinesInTitles(t *testing.T) {
 	sess := testSession()
 	sess.Title = "first\nsecond"
 
-	got := Render(config.ExitBannerCompact, sess, 100, "")
+	got := Render(config.ExitBannerCompact, Summary{Session: sess}, 100, "")
 	require.Len(t, strings.Split(got, "\n"), 2)
 	require.Contains(t, got, "first second")
 }
@@ -127,7 +183,7 @@ func TestRenderFitsTheGivenWidth(t *testing.T) {
 
 	for _, width := range []int{40, 80, 200} {
 		for _, banner := range []config.ExitBanner{config.ExitBannerCompact, config.ExitBannerDefault} {
-			got := Render(banner, testSession(), width, "")
+			got := Render(banner, Summary{Session: testSession()}, width, "")
 			for line := range strings.SplitSeq(got, "\n") {
 				require.LessOrEqual(t, ansi.StringWidth(line), width,
 					"%s banner overflows width %d: %q", banner, width, line)
@@ -142,8 +198,27 @@ func TestRenderNonPositiveWidthUsesFallback(t *testing.T) {
 	sess := testSession()
 	sess.Title = strings.Repeat("long ", 60)
 
-	got := Render(config.ExitBannerCompact, sess, 0, "")
+	got := Render(config.ExitBannerCompact, Summary{Session: sess}, 0, "")
 	for line := range strings.SplitSeq(got, "\n") {
 		require.LessOrEqual(t, ansi.StringWidth(line), FallbackWidth)
 	}
+}
+
+// TestRenderASCIIDisplayDrawsTheTextLogo is #212: a 7-bit terminal cannot
+// draw the block-art wordmark, so the banner falls back to the plain-text
+// mark instead of printing half letters.
+func TestRenderASCIIDisplayDrawsTheTextLogo(t *testing.T) {
+	t.Parallel()
+
+	ascii := Render(config.ExitBannerDefault, Summary{Session: testSession()}, 100, "",
+		styles.Display{Icons: config.IconSetASCII})
+
+	require.Contains(t, ascii, "Thanks for using Harness!")
+	require.Contains(t, ascii, "Harness")
+	for _, r := range ansi.Strip(ascii) {
+		require.Less(t, r, rune(0x80), "a 7-bit display must not emit %q", r)
+	}
+
+	// The default display keeps the block wordmark.
+	require.Contains(t, Render(config.ExitBannerDefault, Summary{Session: testSession()}, 100, ""), "█")
 }

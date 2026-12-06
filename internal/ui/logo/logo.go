@@ -7,8 +7,20 @@ import (
 
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/stubbedev/harness/internal/config"
 	"github.com/stubbedev/harness/internal/ui/styles"
 )
+
+// MarksFor returns the mark vocabulary a display draws with: the ASCII
+// marks when the icon set asks for printable glyphs, else the Unicode
+// wordmark. Both the landing screen and the exit banner read it, so the
+// two can never disagree about what a terminal can show.
+func MarksFor(display styles.Display) Marks {
+	if display.Icons == config.IconSetASCII {
+		return ASCIIMarks
+	}
+	return UnicodeMarks
+}
 
 // Marks are the glyphs a logo is drawn from, widest first: the block
 // wordmark, the block letter, and a plain-text mark for widths that fit
@@ -125,6 +137,8 @@ func gradientMark(base lipgloss.Style, mark string, colorA, colorB color.Color) 
 }
 
 // truncateLines truncates every line of a multi-line string to width.
+// A block mark is several rows of art, and ansi.Truncate cuts a single
+// line, so each row is cut to keep the mark inside a narrow surface.
 func truncateLines(s string, width int) string {
 	if width <= 0 {
 		return s

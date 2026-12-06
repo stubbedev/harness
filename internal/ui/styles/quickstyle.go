@@ -96,6 +96,37 @@ func diffTint(bg, status color.Color, step int) color.Color {
 	return ramp[min(step, len(ramp)-1)]
 }
 
+// diffGutterSteps is the resolution of the ramp that lifts a diff
+// foreground toward the theme's readable foreground. A low step lands on
+// the smallest lift that clears the AA threshold.
+const diffGutterSteps = 16
+
+// diffForeground returns status blended toward fgBase by the smallest
+// step that clears WCAG AA against every background it is painted on.
+// The row tints move the background only a step or two toward status,
+// which left the bare token under AA on the delete gutter and on
+// unchanged line numbers once the palette became token-driven (#235).
+// Blending toward the theme's readable foreground keeps the hue and
+// borrows contrast, so the result is correct for any palette rather than
+// for one theme's hex values; a token that already clears is returned
+// untouched.
+func diffForeground(status, fgBase color.Color, bgs ...color.Color) color.Color {
+	ramp := lipgloss.Blend1D(diffGutterSteps, status, fgBase)
+	for _, c := range ramp {
+		readable := true
+		for _, bg := range bgs {
+			if diffview.ContrastRatio(c, bg) < diffview.WCAGAA {
+				readable = false
+				break
+			}
+		}
+		if readable {
+			return c
+		}
+	}
+	return ramp[len(ramp)-1]
+}
+
 // quickStyle builds the default Styles (that is, the default theme, Charmtone
 // Pantera) from a palette of semi-semanticly-named colors.
 //
@@ -557,24 +588,29 @@ func quickStyle(o quickStyleOpts) Styles {
 	}
 
 	// The diff follows the palette: the gutters take the success and error
-	// tokens, and the row tints are the theme background blended a step
-	// (code) or two (gutter) toward them, so no diff color is a literal.
+	// tokens lifted just enough to stay readable, and the row tints are
+	// the theme background blended a step (code) or two (gutter) toward
+	// them, so no diff color is a literal.
+	insertNumBg := diffTint(o.bgBase, o.success, 2)
+	insertBg := diffTint(o.bgBase, o.success, 1)
+	deleteNumBg := diffTint(o.bgBase, o.error, 2)
+	deleteBg := diffTint(o.bgBase, o.error, 1)
 	s.Diff = diffview.Palette{
 		DividerFg:     o.fgSubtle,
 		DividerBg:     o.bgLeastVisible,
 		DividerCodeFg: o.fgSubtle,
 		DividerCodeBg: o.bgLeastVisible,
-		GutterFg:      o.fgMoreSubtle,
+		GutterFg:      diffForeground(o.fgMoreSubtle, o.fgBase, o.bgBase),
 		GutterBg:      o.bgBase,
 		MissingFg:     o.fgSubtle,
-		Text:          o.fgMoreSubtle,
+		Text:          diffForeground(o.fgMoreSubtle, o.fgBase, o.bgBase, insertBg, deleteBg),
 		TextBg:        o.bgBase,
-		InsertFg:      o.success,
-		InsertNumBg:   diffTint(o.bgBase, o.success, 2),
-		InsertBg:      diffTint(o.bgBase, o.success, 1),
-		DeleteFg:      o.error,
-		DeleteNumBg:   diffTint(o.bgBase, o.error, 2),
-		DeleteBg:      diffTint(o.bgBase, o.error, 1),
+		InsertFg:      diffForeground(o.success, o.fgBase, insertNumBg, insertBg),
+		InsertNumBg:   insertNumBg,
+		InsertBg:      insertBg,
+		DeleteFg:      diffForeground(o.error, o.fgBase, deleteNumBg, deleteBg),
+		DeleteNumBg:   deleteNumBg,
+		DeleteBg:      deleteBg,
 	}.Style()
 
 	// borders

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"charm.land/fantasy"
 	"github.com/stretchr/testify/require"
@@ -245,6 +246,27 @@ func TestAppendContent_CreatesPartWhenAbsent(t *testing.T) {
 	tc, ok := m.Parts[1].(TextContent)
 	require.True(t, ok, "expected TextContent appended after ToolCall")
 	require.Equal(t, "hello", tc.Text)
+}
+
+// TestThinkingDurationReadsNoClock pins #233: a thinking phase that has
+// not finished has no duration yet, so the helper reports zero instead of
+// measuring against time.Now, which made every caller's render depend on
+// when it ran. A finished phase is exactly FinishedAt - StartedAt.
+func TestThinkingDurationReadsNoClock(t *testing.T) {
+	t.Parallel()
+
+	unfinished := &Message{Parts: []ContentPart{ReasoningContent{Thinking: "...", StartedAt: 100}}}
+	require.Zero(t, unfinished.ThinkingDuration())
+	require.Zero(t, unfinished.ThinkingDuration(),
+		"an unfinished phase's duration must not grow with the wall clock")
+
+	finished := &Message{Parts: []ContentPart{
+		ReasoningContent{Thinking: "...", StartedAt: 100, FinishedAt: 145},
+	}}
+	require.Equal(t, 45*time.Second, finished.ThinkingDuration())
+
+	require.Zero(t, (&Message{}).ThinkingDuration(),
+		"a message with no reasoning phase has no thinking duration")
 }
 
 func TestAppendReasoningContent_OnlyAppendsToFirstMatch(t *testing.T) {

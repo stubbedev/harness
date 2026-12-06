@@ -536,6 +536,9 @@ rewind picker. `editor.escape` only leaves prompt-history browsing.
 | `chat.resume_agent` | `r` |
 | `chat.scroll_left` | `shift+left`, `H` |
 | `chat.scroll_right` | `shift+right`, `L` |
+| `chat.search` | `/` |
+| `chat.search_next` | `n` |
+| `chat.search_prev` | `N` |
 | `chat.up` | `up`, `ctrl+k`, `k` |
 | `chat.up_down` | `up`, `down` |
 | `chat.up_down_one_item` | `shift+up`, `shift+down` |
@@ -603,6 +606,7 @@ rewind picker. `editor.escape` only leaves prompt-history browsing.
 | `editor.escape` | `esc` |
 | `editor.history_next` | `down` |
 | `editor.history_prev` | `up` |
+| `editor.history_search` | `ctrl+r` |
 | `editor.line_start` | `home`, `ctrl+a` |
 | `editor.mention_file` | `@` |
 | `editor.newline` | `shift+enter`, `ctrl+j` |

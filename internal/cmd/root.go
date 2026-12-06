@@ -49,6 +49,7 @@ import (
 	"github.com/stubbedev/harness/internal/ui/common"
 	"github.com/stubbedev/harness/internal/ui/exitbanner"
 	ui "github.com/stubbedev/harness/internal/ui/model"
+	"github.com/stubbedev/harness/internal/ui/styles"
 	"github.com/stubbedev/harness/internal/version"
 	"github.com/stubbedev/harness/internal/workspace"
 )
@@ -140,9 +141,11 @@ harness --continue
 
 		var banner config.ExitBanner
 		theme := ""
+		var displayOptions *config.TUIOptions
 		if cfg := com.Config(); cfg != nil {
 			banner = cfg.Options.TUI.ExitBanner
 			theme = cfg.Options.TUI.Theme
+			displayOptions = cfg.Options.TUI
 		}
 
 		reportsBefore := crash.Written()
@@ -152,7 +155,7 @@ harness --continue
 		// The banner carries the only command that gets the user back to
 		// this session, so it prints whether the program exited cleanly or
 		// not: the crash paths are exactly when it matters most.
-		printSessionResume(model, banner, theme)
+		printSessionResume(exitSummary(ws, model, err), banner, theme, styles.DisplayFor(displayOptions))
 		if err != nil {
 			slog.Error("TUI run error", "error", err)
 			if errors.Is(err, tea.ErrProgramPanic) {
@@ -173,12 +176,30 @@ var logoMark = lipgloss.NewStyle().Foreground(lipgloss.Color("#ffb454")).SetStri
 ╚═╝  ╚═╝
 `)
 
+// exitSummary gathers what the exit banner reports about the run. The queued
+// count is read back from the workspace because it outlives the TUI, and a
+// read failure only costs the count: the banner still names the session to
+// resume.
+func exitSummary(ws workspace.Workspace, model *ui.UI, runErr error) exitbanner.Summary {
+	summary := exitbanner.Summary{
+		Session:     model.CurrentSession(),
+		Interrupted: runErr != nil,
+	}
+	if summary.Session != nil {
+		if queued, err := ws.AgentQueuedPrompts(summary.Session.ID); err == nil {
+			summary.QueuedPrompts = queued
+		}
+	}
+	return summary
+}
+
 // printSessionResume prints the exit banner after the TUI exits, including the
-// session title and the hint to resume it with `harness -s <id>`. The banner
-// style decides how much of that is shown; see config.ExitBanner.
-func printSessionResume(model *ui.UI, banner config.ExitBanner, theme string) {
+// session title, the run's state and the hint to resume it with `harness -s
+// <id>`. The banner style decides how much of that is shown; see
+// config.ExitBanner.
+func printSessionResume(summary exitbanner.Summary, banner config.ExitBanner, theme string, display styles.Display) {
 	tw, _, _ := term.GetSize(os.Stdout.Fd())
-	body := exitbanner.Render(banner, model.CurrentSession(), tw, theme)
+	body := exitbanner.Render(banner, summary, tw, theme, display)
 	if body == "" {
 		return
 	}

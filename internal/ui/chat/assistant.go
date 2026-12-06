@@ -242,8 +242,11 @@ type AssistantMessageItem struct {
 	*focusableMessageItem
 	*hoverableMessageItem
 
-	message           *message.Message
-	sty               *styles.Styles
+	message *message.Message
+	sty     *styles.Styles
+	// display is the glyph, animation and colour vocabulary the item was
+	// built with; the zero value is the default display.
+	display           styles.Display
 	anim              *anim.Anim
 	thinkingViewMode  thinkingViewMode
 	thinkingBoxHeight int // Tracks the rendered thinking box height for click detection.
@@ -305,8 +308,10 @@ var (
 	_ WorkingSpinner = (*AssistantMessageItem)(nil)
 )
 
-// NewAssistantMessageItem creates a new AssistantMessageItem.
-func NewAssistantMessageItem(sty *styles.Styles, message *message.Message) MessageItem {
+// NewAssistantMessageItem creates a new AssistantMessageItem. env may be
+// nil; it carries the live bindings (see [ItemEnv]) that only live views
+// can supply.
+func NewAssistantMessageItem(sty *styles.Styles, message *message.Message, env ...*ItemEnv) MessageItem {
 	v := list.NewVersioned()
 	a := &AssistantMessageItem{
 		Versioned:                v,
@@ -316,6 +321,9 @@ func NewAssistantMessageItem(sty *styles.Styles, message *message.Message) Messa
 		hoverableMessageItem:     newHoverableMessageItem(v),
 		message:                  message,
 		sty:                      sty,
+	}
+	if e := firstEnv(env); e != nil {
+		a.display = e.Display
 	}
 
 	// Summary messages are generated outside a regular turn, so the turn
@@ -329,8 +337,11 @@ func NewAssistantMessageItem(sty *styles.Styles, message *message.Message) Messa
 	}
 
 	a.anim = anim.New(anim.Settings{
-		ID:          a.ID(),
-		PulseGlyphs: anim.DefaultPulseGlyphs,
+		ID: a.ID(),
+		// The pulse glyphs come from the display settings, so an ASCII
+		// terminal gets an ASCII spinner; the zero display keeps the
+		// Unicode defaults.
+		Glyphs:      a.display.Glyphs(),
 		GradColorA:  sty.WorkingGradFromColor,
 		GradColorB:  sty.WorkingGradToColor,
 		LabelColor:  sty.WorkingLabelColor,

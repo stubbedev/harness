@@ -3,6 +3,7 @@ package model
 import (
 	"testing"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/stretchr/testify/require"
 	"github.com/stubbedev/harness/internal/config"
 	"github.com/stubbedev/harness/internal/message"
@@ -35,6 +36,52 @@ func (historyWorkspace) Config() *config.Config {
 
 func (historyWorkspace) PermissionSkipRequests() bool {
 	return false
+}
+
+// TestHistorySearchPicksPrompt pins the editor's history search: the
+// key opens it, typing filters, enter fills the editor with the chosen
+// prompt — its shell mode included — and the search closes.
+func TestHistorySearchPicksPrompt(t *testing.T) {
+	t.Parallel()
+
+	u := newFrameTestUI(t)
+	u.focus = uiFocusEditor
+	u.promptHistory.messages = []message.PromptHistoryEntry{
+		{Text: "deploy the service"},
+		{Text: "fix the tests"},
+		{Text: "echo done", Shell: true},
+	}
+
+	u.Update(tea.KeyPressMsg{Code: 'r', Mod: tea.ModCtrl})
+	require.True(t, u.historySearch.Active(), "ctrl+r opens the history search")
+
+	for _, r := range "echo" {
+		u.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
+	}
+	u.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+
+	require.False(t, u.historySearch.Active())
+	require.Equal(t, "echo done", u.textarea.Value())
+	require.True(t, u.bangMode, "a shell prompt keeps its mode")
+}
+
+// TestHistorySearchEscapeKeepsDraft pins escape: it closes the search
+// and leaves the draft the editor held untouched.
+func TestHistorySearchEscapeKeepsDraft(t *testing.T) {
+	t.Parallel()
+
+	u := newFrameTestUI(t)
+	u.focus = uiFocusEditor
+	u.promptHistory.messages = []message.PromptHistoryEntry{{Text: "fix the tests"}}
+	u.textarea.SetValue("a draft")
+
+	u.Update(tea.KeyPressMsg{Code: 'r', Mod: tea.ModCtrl})
+	require.True(t, u.historySearch.Active())
+	u.Update(tea.KeyPressMsg{Code: 't', Text: "t"})
+
+	u.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	require.False(t, u.historySearch.Active(), "escape closes the search")
+	require.Equal(t, "a draft", u.textarea.Value(), "and leaves the draft alone")
 }
 
 func TestHistoryBangCommandStripsPrefixWhileAlreadyInBangMode(t *testing.T) {

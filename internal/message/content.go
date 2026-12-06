@@ -545,18 +545,19 @@ func (m *Message) FinishThinking() {
 	}
 }
 
+// ThinkingDuration returns how long the thinking phase lasted, or 0 when
+// it has not finished. It deliberately reads no clock: an unfinished
+// phase has no duration yet, and measuring one here would make every
+// caller's render depend on when it ran (#233). A caller that wants the
+// elapsed time of a phase still streaming supplies its own reference
+// point.
 func (m *Message) ThinkingDuration() time.Duration {
 	reasoning := m.ReasoningContent()
-	if reasoning.StartedAt == 0 {
+	if reasoning.StartedAt == 0 || reasoning.FinishedAt == 0 {
 		return 0
 	}
 
-	endTime := reasoning.FinishedAt
-	if endTime == 0 {
-		endTime = time.Now().Unix()
-	}
-
-	return time.Duration(endTime-reasoning.StartedAt) * time.Second
+	return time.Duration(reasoning.FinishedAt-reasoning.StartedAt) * time.Second
 }
 
 // FinishToolCall marks a streamed tool call complete. The call is

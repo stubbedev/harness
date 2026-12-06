@@ -8,6 +8,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/require"
 	"github.com/stubbedev/harness/internal/agent"
+	"github.com/stubbedev/harness/internal/config"
 	"github.com/stubbedev/harness/internal/message"
 	"github.com/stubbedev/harness/internal/ui/styles"
 )
@@ -148,4 +149,26 @@ func TestSpinningWaitToolKeepsLiveLabelAndNoWaitingLine(t *testing.T) {
 	stable := item.Render(80)
 	tick(t, item)
 	require.Equal(t, stable, item.Render(80))
+}
+
+// TestASCIIToolRowIsASCII is #212: a tool row built from a 7-bit display
+// draws no glyph its terminal cannot show.
+func TestASCIIToolRowIsASCII(t *testing.T) {
+	t.Parallel()
+
+	sty := styles.CharmtonePantera()
+	item := NewToolMessageItem(&sty, "msg", message.ToolCall{
+		ID:       "ascii-view",
+		Name:     "view",
+		Input:    `{"file_path":"internal/ui/chat/tools.go"}`,
+		Finished: true,
+	}, &message.ToolResult{
+		ToolCallID: "ascii-view",
+		Name:       "view",
+		Content:    "1  package chat\n2\n3  import (",
+	}, false, &ItemEnv{Display: styles.Display{Icons: config.IconSetASCII}})
+
+	rendered := ansi.Strip(item.Render(120))
+	require.Contains(t, rendered, "tools.go")
+	requireASCII(t, rendered)
 }

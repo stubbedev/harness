@@ -37,8 +37,100 @@ func DisplayFor(t *config.TUIOptions) Display {
 	}
 }
 
+// Icons is the icon vocabulary the TUI draws its marks from: the glyph
+// for every place a surface shows an icon instead of a word. The whole
+// vocabulary is one value, so a terminal without a Nerd Font, or without
+// Unicode at all, gets its fallback everywhere at once rather than each
+// site choosing its own.
+type Icons struct {
+	// Agent marks a subagent row in the background tasks strip.
+	Agent string
+	// MainAgent marks the pinned main-session row.
+	MainAgent string
+	// Job marks a background shell job's row.
+	Job string
+	// Subagent marks a subagent dispatch.
+	Subagent string
+	// Queued marks a prompt queued behind the running turn.
+	Queued string
+	// Model marks the model information.
+	Model string
+	// Success marks a settled, successful item.
+	Success string
+	// Failure marks a failed item, where colour alone would be the
+	// only cue.
+	Failure string
+	// Cancelled marks a canceled item, likewise.
+	Cancelled string
+	// ArrowRight separates a source from what it leads to.
+	ArrowRight string
+}
+
+var (
+	// NerdIcons is the default vocabulary: Nerd Font marks where the
+	// style tokens carry a private-use icon, plain Unicode symbols
+	// elsewhere.
+	NerdIcons = Icons{
+		Agent:      AgentIcon,
+		MainAgent:  MainAgentIcon,
+		Job:        JobIcon,
+		Subagent:   SubagentIcon,
+		Queued:     QueuedIcon,
+		Model:      ModelIcon,
+		Success:    ToolSuccess,
+		Failure:    ToolFailure,
+		Cancelled:  ToolCancelled,
+		ArrowRight: ArrowRightIcon,
+	}
+
+	// UnicodeIcons is the fallback for terminals without a Nerd Font:
+	// no private-use glyphs, so an unpatched font still draws every
+	// mark.
+	UnicodeIcons = Icons{
+		Agent:      "●",
+		MainAgent:  "⌂",
+		Job:        "▣",
+		Subagent:   SubagentIcon,
+		Queued:     "○",
+		Model:      ModelIcon,
+		Success:    ToolSuccess,
+		Failure:    ToolFailure,
+		Cancelled:  ToolCancelled,
+		ArrowRight: ArrowRightIcon,
+	}
+
+	// ASCIIIcons is the fallback for terminals and readers that cannot
+	// render the others: every mark is 7-bit ASCII and one cell wide.
+	ASCIIIcons = Icons{
+		Agent:      "*",
+		MainAgent:  "#",
+		Job:        "$",
+		Subagent:   "*",
+		Queued:     "~",
+		Model:      "=",
+		Success:    "+",
+		Failure:    "x",
+		Cancelled:  "!",
+		ArrowRight: ">",
+	}
+)
+
 // Animates reports whether the frame clock ticks spinners.
 func (d Display) Animates() bool { return !d.Static }
+
+// Marks returns the icon vocabulary for the glyph set: Nerd Font icons on
+// the default set, plain Unicode without private-use glyphs on the
+// Unicode set, 7-bit ASCII on the ASCII set.
+func (d Display) Marks() Icons {
+	switch d.Icons {
+	case config.IconSetASCII:
+		return ASCIIIcons
+	case config.IconSetUnicode:
+		return UnicodeIcons
+	default:
+		return NerdIcons
+	}
+}
 
 // Glyphs returns the spinner vocabulary for the glyph set: braille pulse
 // frames and a symbol scramble on Unicode terminals, a printable ASCII

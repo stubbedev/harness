@@ -2,9 +2,34 @@ package diffview
 
 import (
 	"image/color"
+	"math"
 
 	"charm.land/lipgloss/v2"
 )
+
+// WCAGAA is the WCAG contrast ratio for normal text against its
+// background. Every diff foreground must clear it, and it is the single
+// threshold both the palette builder and its tests measure against.
+const WCAGAA = 4.5
+
+// ContrastRatio returns the WCAG contrast ratio between two colors.
+func ContrastRatio(a, b color.Color) float64 {
+	la, lb := relativeLuminance(a), relativeLuminance(b)
+	return (max(la, lb) + 0.05) / (min(la, lb) + 0.05)
+}
+
+// relativeLuminance returns the WCAG relative luminance of a color.
+func relativeLuminance(c color.Color) float64 {
+	r, g, b, _ := c.RGBA()
+	linear := func(v uint32) float64 {
+		s := float64(v) / math.MaxUint16
+		if s <= 0.04045 {
+			return s / 12.92
+		}
+		return math.Pow((s+0.055)/1.055, 2.4)
+	}
+	return 0.2126*linear(r) + 0.7152*linear(g) + 0.0722*linear(b)
+}
 
 // LineStyle defines the styles for a given line type in the diff view.
 type LineStyle struct {

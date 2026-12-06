@@ -1240,6 +1240,20 @@ func (l *List) ItemIndexAtPosition(x, y int) (itemIdx int, itemY int) {
 	return l.findItemAtY(x, y)
 }
 
+// renderedLineCount returns how many lines Render draws, which is the
+// viewport height when the content fills it and the content's own height
+// otherwise. The hit test needs it to invert Render's reversal.
+func (l *List) renderedLineCount() int {
+	lines := -l.offsetLine
+	for idx := l.offsetIdx; idx < len(l.items) && lines < l.height; idx++ {
+		lines += l.getItem(idx).height
+		if l.gap > 0 {
+			lines += l.gap
+		}
+	}
+	return min(max(lines, 0), max(l.height, 0))
+}
+
 // findItemAtY finds the item at the given viewport position. Returns the
 // item index and the line offset within that item. It returns -1, -1 if no
 // item is found.
@@ -1249,6 +1263,17 @@ func (l *List) findItemAtY(x, y int) (itemIdx int, itemY int) {
 	// belongs to no item.
 	if x < 0 || x >= l.width || y < 0 || y >= l.height {
 		return -1, -1
+	}
+
+	// Render flips the drawn lines in reverse mode, so the row the
+	// pointer is on holds the line at lines-1-y of the buffer below.
+	// Mapping it back is what makes a click resolve to the item the
+	// user sees rather than its mirror image (#234).
+	if l.reverse {
+		y = l.renderedLineCount() - 1 - y
+		if y < 0 {
+			return -1, -1
+		}
 	}
 
 	// Walk through visible items to find which one contains this y

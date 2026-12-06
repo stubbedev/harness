@@ -288,12 +288,29 @@ func (s *SessionItem) SetFocused(focused bool) {
 	}
 }
 
+// NewSessionItem returns one session list row. It is the same row the
+// sessions dialog draws, so a surface that lists sessions outside the
+// dialog (the landing screen's recent sessions) renders them identically
+// instead of growing a second copy of the layout.
+func NewSessionItem(t *styles.Styles, sess session.Session) *SessionItem {
+	return newSessionItem(t, sess, sessionsModeNormal)
+}
+
+func newSessionItem(t *styles.Styles, sess session.Session, mode sessionsMode) *SessionItem {
+	return &SessionItem{
+		Versioned:    list.NewVersioned(),
+		Session:      sess,
+		t:            t,
+		sessionsMode: mode,
+	}
+}
+
 // sessionItems takes a slice of [session.Session]s and convert them to a slice
 // of [ListItem]s.
 func sessionItems(t *styles.Styles, mode sessionsMode, sessions ...session.Session) []list.FilterableItem {
 	items := make([]list.FilterableItem, len(sessions))
 	for i, s := range sessions {
-		item := &SessionItem{Versioned: list.NewVersioned(), Session: s, t: t, sessionsMode: mode}
+		item := newSessionItem(t, s, mode)
 		if mode == sessionsModeUpdating {
 			item.updateTitleInput = textinput.New()
 			item.updateTitleInput.SetVirtualCursor(false)
