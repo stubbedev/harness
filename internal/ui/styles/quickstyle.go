@@ -720,9 +720,12 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Editor.QuestionCheckOn = lipgloss.NewStyle().Foreground(o.secondary).SetString(RadioOn)
 	s.Editor.QuestionCheckOff = lipgloss.NewStyle().Foreground(o.fgSubtle).SetString(RadioOff)
 
-	s.Radio.On = lipgloss.NewStyle().Foreground(o.fgSubtle).SetString(RadioOn)
+	// The selected radio carries the accent color and its label is
+	// emphasized, so selection reads without relying on the glyph alone.
+	s.Radio.On = lipgloss.NewStyle().Foreground(o.secondary).Bold(true).SetString(RadioOn)
 	s.Radio.Off = lipgloss.NewStyle().Foreground(o.fgSubtle).SetString(RadioOff)
-	s.Radio.Label = lipgloss.NewStyle().Foreground(o.fgSubtle)
+	s.Radio.Label = lipgloss.NewStyle().Foreground(o.fgBase)
+	s.Radio.LabelSelected = lipgloss.NewStyle().Foreground(o.secondary).Bold(true)
 
 	// Logo
 	s.Logo.TitleColorA = o.secondary
@@ -868,9 +871,6 @@ func quickStyle(o quickStyleOpts) Styles {
 
 	// Dialog styles
 	s.Dialog.Title = base.Padding(0, 1).Foreground(o.primary)
-	s.Dialog.TitleText = base.Foreground(o.primary)
-	s.Dialog.TitleError = base.Foreground(o.destructive)
-	s.Dialog.TitleAccent = base.Foreground(o.success).Bold(true)
 	s.Dialog.TitleGradFromColor = o.primary
 	s.Dialog.TitleGradToColor = o.secondary
 
@@ -892,9 +892,7 @@ func quickStyle(o quickStyleOpts) Styles {
 		Border(lipgloss.Border{Top: "─"}, true, false, false, false).
 		BorderForeground(o.primary).
 		Padding(0, 1)
-	s.Dialog.PrimaryText = base.Padding(0, 1).Foreground(o.primary)
 	s.Dialog.SecondaryText = base.Padding(0, 1).Foreground(o.fgMostSubtle)
-	s.Dialog.HelpView = base.Padding(0, 1).AlignHorizontal(lipgloss.Left)
 	s.Dialog.NormalItem = base.Padding(0, 1).Foreground(o.fgBase)
 	s.Dialog.SelectedItem = base.Padding(0, 1).Background(o.primary).Foreground(o.onPrimary)
 	s.Dialog.InputPrompt = base.Margin(1, 1)
@@ -908,15 +906,17 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Dialog.Rule = base.Foreground(o.fgMostSubtle)
 
 	s.Dialog.List = base.Margin(0, 0, 1, 0)
+	// One dialog spinner: the APIKey and OAuth tokens alias it so their
+	// call sites render the same style until they read Dialog.Spinner.
 	s.Dialog.Spinner = base.Foreground(o.secondary)
 	s.Dialog.ScrollbarThumb = base.Foreground(o.secondary).Render(ScrollbarThumb)
 	s.Dialog.ScrollbarTrack = base.Foreground(o.separator).Render(ScrollbarTrack)
 
 	// API key input dialog
-	s.Dialog.APIKey.Spinner = base.Foreground(o.success)
+	s.Dialog.APIKey.Spinner = s.Dialog.Spinner
 
 	// OAuth dialog
-	s.Dialog.OAuth.Spinner = base.Foreground(o.successMoreSubtle)
+	s.Dialog.OAuth.Spinner = s.Dialog.Spinner
 	s.Dialog.OAuth.Instructions = lipgloss.NewStyle().Foreground(o.fgBase)
 	s.Dialog.OAuth.UserCode = lipgloss.NewStyle().Bold(true).Foreground(o.fgBase)
 	s.Dialog.OAuth.Success = lipgloss.NewStyle().Foreground(o.successMoreSubtle)

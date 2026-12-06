@@ -13,6 +13,21 @@ import (
 	"charm.land/bubbles/v2/key"
 )
 
+// Esc meanings. A surface that reads esc does one of three things with
+// it, and each is worded once here so the same action never reads two
+// ways across the help rows ("close" here, "exit" there). A binding
+// outside these three (clearing a transcript selection, leaving editor
+// history, stopping a run) has its own wording because it is its own
+// action.
+const (
+	// escClose dismisses the surface the key is pressed in.
+	escClose = "close"
+	// escBack returns to the surface that opened the current one.
+	escBack = "back"
+	// escCancel abandons the pending operation, keeping the surface.
+	escCancel = "cancel"
+)
+
 type KeyMap struct {
 	Editor struct {
 		SendMessage key.Binding
@@ -409,7 +424,7 @@ func DefaultKeyMap() KeyMap {
 		key.WithHelp("d", "half page down"),
 	)
 	km.Chat.PageDown = key.NewBinding(
-		key.WithKeys("pgdown", " ", "f"),
+		key.WithKeys("pgdown", "f"),
 		key.WithHelp("f/pgdn", "page down"),
 	)
 	km.Chat.PageUp = key.NewBinding(
@@ -483,7 +498,7 @@ func DefaultKeyMap() KeyMap {
 	)
 	km.Dialog.Close = key.NewBinding(
 		key.WithKeys("esc"),
-		key.WithHelp("esc", "exit"),
+		key.WithHelp("esc", escClose),
 	)
 
 	km.Dialog.Models.ToggleType = key.NewBinding(
@@ -526,7 +541,7 @@ func DefaultKeyMap() KeyMap {
 	)
 	km.Dialog.Sessions.CancelRename = key.NewBinding(
 		key.WithKeys("esc"),
-		key.WithHelp("esc", "cancel"),
+		key.WithHelp("esc", escCancel),
 	)
 	km.Dialog.Sessions.KeepTitle = key.NewBinding(
 		key.WithKeys("ctrl+k"),
@@ -538,7 +553,7 @@ func DefaultKeyMap() KeyMap {
 	)
 	km.Dialog.Sessions.CancelDelete = key.NewBinding(
 		key.WithKeys("n", "esc"),
-		key.WithHelp("n", "cancel"),
+		key.WithHelp("n", escCancel),
 	)
 
 	km.Dialog.Providers.Remove = key.NewBinding(
@@ -551,7 +566,7 @@ func DefaultKeyMap() KeyMap {
 	)
 	km.Dialog.Providers.CancelRemove = key.NewBinding(
 		key.WithKeys("n", "esc"),
-		key.WithHelp("n", "cancel"),
+		key.WithHelp("n", escCancel),
 	)
 	km.Dialog.Providers.Test = key.NewBinding(
 		key.WithKeys("ctrl+t"),
@@ -568,7 +583,7 @@ func DefaultKeyMap() KeyMap {
 	)
 	km.Dialog.Rewind.Back = key.NewBinding(
 		key.WithKeys("esc", "backspace"),
-		key.WithHelp("esc", "back"),
+		key.WithHelp("esc", escBack),
 	)
 
 	km.Dialog.MCPServers.Select = key.NewBinding(
@@ -577,7 +592,7 @@ func DefaultKeyMap() KeyMap {
 	)
 	km.Dialog.MCPServers.Back = key.NewBinding(
 		key.WithKeys("esc", "backspace"),
-		key.WithHelp("esc", "back"),
+		key.WithHelp("esc", escBack),
 	)
 
 	km.Dialog.LSPServers.Select = key.NewBinding(
@@ -586,7 +601,7 @@ func DefaultKeyMap() KeyMap {
 	)
 	km.Dialog.LSPServers.Back = key.NewBinding(
 		key.WithKeys("esc", "backspace"),
-		key.WithHelp("esc", "back"),
+		key.WithHelp("esc", escBack),
 	)
 
 	km.Dialog.Arguments.Confirm = key.NewBinding(
@@ -683,7 +698,7 @@ func DefaultKeyMap() KeyMap {
 	)
 	km.Completions.Cancel = key.NewBinding(
 		key.WithKeys("esc"),
-		key.WithHelp("esc", "cancel"),
+		key.WithHelp("esc", escCancel),
 	)
 	km.Completions.DownInsert = key.NewBinding(
 		key.WithKeys("ctrl+n"),
@@ -963,4 +978,69 @@ func ActionTable() [][2]string {
 		rows = append(rows, [2]string{name, strings.Join(actions[name].Keys(), ", ")})
 	}
 	return rows
+}
+
+// HelpGroup is one titled group of the help: the actions a surface shows
+// together under one heading. Groups name actions rather than bindings so
+// a rebind never changes which group shows a hint.
+//
+// The grouping is declared once here, in the package that owns the
+// bindings, so a key that is routed but has no group — one that can be
+// pressed yet never appears in any help row — fails the keys test that
+// every action has a place.
+func (km *KeyMap) HelpGroups() []HelpGroup {
+	return []HelpGroup{
+		{Title: "General", Actions: []string{
+			"quit", "help", "commands", "models", "suspend", "sessions",
+			"tab", "shift_tab", "parent_session", "export_conversation", "themes",
+		}},
+		{Title: "Editor", Actions: []string{
+			"editor.send_message", "editor.open_editor", "editor.newline",
+			"editor.mention_file", "editor.commands", "editor.complete_command",
+			"editor.shell_mode", "editor.escape", "editor.history_prev",
+			"editor.history_next", "editor.copy_selection", "editor.cut_selection",
+			"editor.select_all", "editor.select_line_up", "editor.select_line_down",
+			"editor.paste", "editor.delete_word_backward", "editor.line_start",
+		}},
+		{Title: "Transcript", Actions: []string{
+			"chat.new_session", "chat.cancel", "chat.details", "chat.down", "chat.up",
+			"chat.up_down", "chat.down_one_item", "chat.up_one_item",
+			"chat.up_down_one_item", "chat.page_down", "chat.page_up",
+			"chat.half_page_down", "chat.half_page_up", "chat.home", "chat.end",
+			"chat.end_follow", "chat.copy", "chat.clear_highlight", "chat.expand",
+			"chat.dig_in", "chat.scroll_left", "chat.scroll_right",
+			"chat.background_tasks", "chat.resume_agent",
+		}},
+		{Title: "Dialog", Actions: []string{
+			"dialog.select", "dialog.next", "dialog.previous", "dialog.up_down", "dialog.close",
+			"dialog.models.toggle_type", "dialog.models.edit", "dialog.models.connect",
+			"dialog.commands.tab", "dialog.commands.shift_tab",
+			"dialog.sessions.select", "dialog.sessions.delete", "dialog.sessions.rename",
+			"dialog.sessions.confirm_rename", "dialog.sessions.cancel_rename",
+			"dialog.sessions.keep_title", "dialog.sessions.confirm_delete",
+			"dialog.sessions.cancel_delete",
+			"dialog.providers.remove", "dialog.providers.confirm_remove",
+			"dialog.providers.cancel_remove", "dialog.providers.test", "dialog.providers.save",
+			"dialog.rewind.select", "dialog.rewind.back",
+			"dialog.arguments.confirm", "dialog.arguments.next", "dialog.arguments.previous",
+			"dialog.oauth.copy", "dialog.oauth.copy_url",
+			"dialog.mcp_auth.copy", "dialog.mcp_auth.skip",
+			"dialog.question.up", "dialog.question.down", "dialog.question.left",
+			"dialog.question.right", "dialog.question.confirm", "dialog.question.yes",
+			"dialog.question.no", "dialog.question.note", "dialog.question.toggle",
+			"dialog.question.newline", "dialog.question.prev_tab", "dialog.question.next_tab",
+			"dialog.mcp_servers.select", "dialog.mcp_servers.back",
+			"dialog.lsp_servers.select", "dialog.lsp_servers.back",
+		}},
+		{Title: "Completions", Actions: []string{
+			"completions.up", "completions.down", "completions.select",
+			"completions.cancel", "completions.insert_next", "completions.insert_previous",
+		}},
+	}
+}
+
+// HelpGroup is a titled group of help actions; see [KeyMap.HelpGroups].
+type HelpGroup struct {
+	Title   string
+	Actions []string
 }

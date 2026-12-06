@@ -92,3 +92,37 @@ func TestScrollbarGlyphsMatchStyledRender(t *testing.T) {
 		})
 	}
 }
+
+// TestRadioSelectionIsEmphasised pins that a selected radio differs from
+// an unselected one in more than its glyph: the selected marker and its
+// label carry emphasis the unselected pair does not. Every builtin theme
+// must satisfy it, so the emphasis is token-driven, not accidental.
+func TestRadioSelectionIsEmphasised(t *testing.T) {
+	t.Parallel()
+
+	for _, name := range BuiltinThemeNames() {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := ThemeFromConfig(name)
+			require.NotEqual(t, s.Radio.Off.Render(RadioOff), s.Radio.On.Render(RadioOn))
+			require.NotEqual(t, s.Radio.Label.Render("label"), s.Radio.LabelSelected.Render("label"))
+		})
+	}
+}
+
+// TestDialogSpinnerIsOneToken pins that every dialog spinner renders the
+// shared Dialog.Spinner style, so the dialog surfaces cannot drift into
+// different spinner colors.
+func TestDialogSpinnerIsOneToken(t *testing.T) {
+	t.Parallel()
+
+	for _, name := range BuiltinThemeNames() {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := ThemeFromConfig(name)
+			want := s.Dialog.Spinner.Render("\u22ef")
+			require.Equal(t, want, s.Dialog.APIKey.Spinner.Render("\u22ef"))
+			require.Equal(t, want, s.Dialog.OAuth.Spinner.Render("\u22ef"))
+		})
+	}
+}

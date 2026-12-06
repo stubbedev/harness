@@ -178,9 +178,10 @@ type Styles struct {
 
 	// Radio
 	Radio struct {
-		On    lipgloss.Style
-		Off   lipgloss.Style
-		Label lipgloss.Style // Text next to a radio button
+		On            lipgloss.Style // Selected marker (filled glyph).
+		Off           lipgloss.Style // Unselected marker (hollow glyph).
+		Label         lipgloss.Style // Text next to an unselected radio button.
+		LabelSelected lipgloss.Style // Text next to the selected radio button.
 	}
 
 	// Background
@@ -400,9 +401,6 @@ type Styles struct {
 	// Dialog styles
 	Dialog struct {
 		Title              lipgloss.Style
-		TitleText          lipgloss.Style
-		TitleError         lipgloss.Style
-		TitleAccent        lipgloss.Style
 		TitleGradFromColor color.Color // Default dialog title ╱╱╱ gradient start
 		TitleGradToColor   color.Color // Default dialog title ╱╱╱ gradient end
 		// View is the main content area style.
@@ -411,10 +409,7 @@ type Styles struct {
 		// only, no side or bottom borders, so a full-width panel's last
 		// content row sits on the bottommost screen line.
 		ViewBottom    lipgloss.Style
-		PrimaryText   lipgloss.Style
 		SecondaryText lipgloss.Style
-		// HelpView is the line that contains the help.
-		HelpView lipgloss.Style
 		// Rule is the horizontal separator drawn between the input row
 		// and the dialog content.
 		Rule lipgloss.Style
@@ -429,6 +424,9 @@ type Styles struct {
 
 		List lipgloss.Style
 
+		// Spinner is the loading spinner every dialog shows. The APIKey
+		// and OAuth fields below alias it until their call sites move
+		// here; style them from it, never independently.
 		Spinner lipgloss.Style
 
 		// Pre-rendered scrollbar glyphs for scrollable content.
@@ -453,11 +451,15 @@ type Styles struct {
 		}
 
 		APIKey struct {
-			Spinner lipgloss.Style // Loading spinner while validating the key
+			// Spinner aliases Dialog.Spinner; kept for its call site
+			// until it reads the shared token.
+			Spinner lipgloss.Style
 		}
 
 		OAuth struct {
-			Spinner      lipgloss.Style // Loading spinner
+			// Spinner aliases Dialog.Spinner; kept for its call sites
+			// until they read the shared token.
+			Spinner      lipgloss.Style
 			Instructions lipgloss.Style // Emphasized instruction text
 			UserCode     lipgloss.Style // Prominent user code display
 			Success      lipgloss.Style // Positive status text (e.g. "Authentication successful!")

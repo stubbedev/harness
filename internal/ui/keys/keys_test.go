@@ -23,6 +23,92 @@ func TestDefaultKeyMap_BackgroundTasksBinding(t *testing.T) {
 	require.Contains(t, km.Chat.BackgroundTasks.Keys(), "ctrl+b")
 }
 
+// TestPageDownDoesNotClaimSpace pins the split meaning of space: it
+// expands the focused transcript item, so page-down must not advertise a
+// key it can never receive.
+func TestPageDownDoesNotClaimSpace(t *testing.T) {
+	t.Parallel()
+
+	km := DefaultKeyMap()
+	require.NotContains(t, km.Chat.PageDown.Keys(), " ")
+	require.Contains(t, km.Chat.Expand.Keys(), "space")
+}
+
+// TestEscWordingIsCanonical pins the esc wording to one word per meaning:
+// a surface either closes, goes back or cancels, and no binding invents a
+// fourth spelling ("exit") for one of those. The three shared words come
+// from the keys package's own constants, so dialog help can render them
+// rather than repeating the string.
+func TestEscWordingIsCanonical(t *testing.T) {
+	t.Parallel()
+
+	km := DefaultKeyMap()
+	canonical := map[string]bool{
+		escClose:  true,
+		escBack:   true,
+		escCancel: true,
+		// Distinct actions that also read esc, worded once each.
+		"clear selection":     true,
+		"leave history":       true,
+		"press twice to stop": true,
+	}
+	for _, b := range allBindings(km) {
+		if !slices.Contains(b.Keys(), "esc") {
+			continue
+		}
+		require.True(t, canonical[b.Help().Desc],
+			"esc binding described %q has no canonical esc wording", b.Help().Desc)
+	}
+}
+
+// TestHelpGroupsCoverEveryBinding pins the help-group invariant: every
+// rebindable action has a place in exactly one help group, so no key is
+// routed without ever being hinted, and none is listed twice.
+func TestHelpGroupsCoverEveryBinding(t *testing.T) {
+	t.Parallel()
+
+	km := DefaultKeyMap()
+	actions := km.keybindActions()
+
+	seen := make(map[string]string, len(actions))
+	for _, group := range km.HelpGroups() {
+		require.NotEmpty(t, group.Title, "a help group has no title")
+		for _, action := range group.Actions {
+			if other, dup := seen[action]; dup {
+				t.Errorf("action %q is in both %q and %q", action, other, group.Title)
+			}
+			require.Contains(t, actions, action, "help group %q names unknown action %q", group.Title, action)
+			seen[action] = group.Title
+		}
+	}
+
+	for _, action := range slices.Sorted(maps.Keys(actions)) {
+		if _, ok := seen[action]; !ok {
+			t.Errorf("action %q has no help group, so it is bound but never hinted", action)
+		}
+	}
+}
+
+// allBindings returns every binding in the keymap, in field order.
+func allBindings(km KeyMap) []key.Binding {
+	var out []key.Binding
+	var walk func(reflect.Value)
+	walk = func(v reflect.Value) {
+		typ := v.Type()
+		for i := range typ.NumField() {
+			field := v.Field(i)
+			switch {
+			case field.Type() == reflect.TypeFor[key.Binding]():
+				out = append(out, field.Interface().(key.Binding))
+			case field.Kind() == reflect.Struct:
+				walk(field)
+			}
+		}
+	}
+	walk(reflect.ValueOf(km))
+	return out
+}
+
 func TestKeyMapApplyKeybinds(t *testing.T) {
 	t.Parallel()
 
