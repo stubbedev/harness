@@ -25,27 +25,78 @@ func (m *UI) isAtEditorBottomRow() bool {
 }
 
 // selectToEditorEdge extends the editor's keyboard selection to the end
-// of the input when forward is set, otherwise to its start. It steps the
-// textarea's own character selection, so the anchor of a selection in
-// progress is kept and a fresh one anchors at the cursor.
+// of the input when forward is set, otherwise to its start. The anchor of
+// a selection in progress is kept and a fresh one anchors at the cursor.
+//
+// The textarea can only grow its keyboard selection one character per
+// call, so the whole range is handed to it at once instead: the anchor is
+// named in coordinates and the head is moved to the edge. Stepping per
+// rune re-rendered the editor for every rune of the draft, which made the
+// key quadratic on a long prompt.
 func (m *UI) selectToEditorEdge(forward bool) {
-	step := editorSelectBackwardKey
+	x, y := m.editorCell(m.editorSelectionAnchor())
+	m.textarea.BeginSelection(x, y)
 	if forward {
-		step = editorSelectForwardKey
+		// A row past the input resolves to its end.
+		m.textarea.ExtendSelection(editorSelectionEnd, editorSelectionEnd)
+		return
 	}
-	for range len(m.textarea.Value()) {
-		line, info := m.textarea.Line(), m.textarea.LineInfo()
-		m.textarea, _ = m.textarea.Update(step)
-		if m.textarea.Line() == line && m.textarea.LineInfo() == info {
-			return
+	m.textarea.ExtendSelection(0, -1)
+}
+
+// editorSelectionEnd is a row past any input's last one, which the
+// textarea resolves to the input's end. It leaves room below for the box's
+// scroll offset to be added without overflowing.
+const editorSelectionEnd = 1 << 20
+
+// editorSelectionAnchor returns the position the selection is anchored
+// at: the end the cursor is not on, since the head always follows the
+// cursor. A fresh selection anchors at the cursor.
+func (m *UI) editorSelectionAnchor() textarea.Position {
+	cursor := textarea.Position{Row: m.textarea.Line(), Col: m.textarea.Column()}
+	start, end, ok := m.textarea.Selection()
+	if !ok {
+		return cursor
+	}
+	if start == cursor {
+		return end
+	}
+	return start
+}
+
+// editorCell names a position in the coordinates the textarea's selection
+// takes. The textarea maps coordinates to positions but never the other
+// way round, so the position is found by bisection: coordinates map to
+// positions in order, the row first, then the cell within it.
+func (m *UI) editorCell(pos textarea.Position) (x, y int) {
+	// A row holds at least one rune, so the input holds no more rows than
+	// runes plus the empty row behind a trailing newline.
+	lo, hi := 0, len(m.textarea.Value())+1
+	for lo < hi {
+		mid := (lo + hi) / 2
+		start := m.textarea.PositionAt(0, mid)
+		if start.Row > pos.Row || (start.Row == pos.Row && start.Col > pos.Col) {
+			hi = mid
+			continue
 		}
+		lo = mid + 1
 	}
+	y = max(lo-1, 0)
+	lo, hi = 0, 2*max(m.textarea.Width(), 1)
+	for lo < hi {
+		mid := (lo + hi) / 2
+		at := m.textarea.PositionAt(mid, y)
+		if at.Row > pos.Row || (at.Row == pos.Row && at.Col >= pos.Col) {
+			hi = mid
+			continue
+		}
+		lo = mid + 1
+	}
+	return lo, y
 }
 
 // Keyboard selection steps one character at a time on these keys. The
-// editor's character-selection bindings are built from them and
-// selectToEditorEdge steps with them, so the step always matches what
-// the textarea binds.
+// editor's character-selection bindings are built from them.
 var (
 	editorSelectBackwardKey = tea.KeyPressMsg{Code: tea.KeyLeft, Mod: tea.ModShift}
 	editorSelectForwardKey  = tea.KeyPressMsg{Code: tea.KeyRight, Mod: tea.ModShift}

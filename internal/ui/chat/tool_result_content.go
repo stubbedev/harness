@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/stubbedev/harness/internal/config"
 	"github.com/stubbedev/harness/internal/diffdetect"
 	"github.com/stubbedev/harness/internal/stringext"
 	"github.com/stubbedev/harness/internal/ui/styles"
@@ -50,7 +51,10 @@ func looksLikeMarkdown(content string) bool {
 // ordinary logs.
 func toolOutputTerminalContent(sty *styles.Styles, content string, width int, expanded bool) string {
 	if diffdetect.IsUnifiedDiff(content) {
-		return toolOutputDiffContentFromUnified(sty, content, width, expanded)
+		// Command output is not a file change: it keeps the default
+		// layout, so options.tui.diff_mode stays about the transcript's
+		// own file diffs.
+		return toolOutputDiffContentFromUnified(sty, config.DiffModeAuto, content, width, expanded)
 	}
 	return sty.Tool.Body.Render(toolOutputPlainContent(sty, content, width, expanded))
 }
@@ -104,7 +108,9 @@ func renderToolResultTextContent(sty *styles.Styles, content string, widths tool
 		return sty.Tool.Body.Render(toolOutputPlainContent(sty, content, widths.Body, expanded))
 	}
 	if diffdetect.IsUnifiedDiff(content) {
-		return toolOutputDiffContentFromUnified(sty, content, widths.Diff, expanded)
+		// A tool result body that happens to be a diff is not a file
+		// change; see toolOutputTerminalContent.
+		return toolOutputDiffContentFromUnified(sty, config.DiffModeAuto, content, widths.Diff, expanded)
 	}
 	if looksLikeMarkdown(content) {
 		return sty.Tool.Body.Render(toolOutputCodeContent(sty, "result.md", content, 0, widths.Body, expanded))

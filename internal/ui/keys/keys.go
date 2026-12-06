@@ -117,6 +117,8 @@ type KeyMap struct {
 
 	// Global key maps
 	Quit          key.Binding
+	// DismissError drops the sticky error in the status bar.
+	DismissError  key.Binding
 	Help          key.Binding
 	Commands      key.Binding
 	Models        key.Binding
@@ -259,6 +261,10 @@ func DefaultKeyMap() KeyMap {
 		Quit: key.NewBinding(
 			key.WithKeys("ctrl+c"),
 			key.WithHelp("ctrl+c", "quit"),
+		),
+		DismissError: key.NewBinding(
+			key.WithKeys("ctrl+x"),
+			key.WithHelp("ctrl+x", "dismiss"),
 		),
 		Help: key.NewBinding(
 			key.WithKeys("ctrl+g"),
@@ -766,6 +772,7 @@ func Without(b key.Binding, consumed ...key.Binding) key.Binding {
 func (km *KeyMap) keybindActions() map[string]*key.Binding {
 	return map[string]*key.Binding{
 		"quit":                        &km.Quit,
+		"dismiss_error":               &km.DismissError,
 		"help":                        &km.Help,
 		"commands":                    &km.Commands,
 		"models":                      &km.Models,
@@ -985,7 +992,7 @@ func ActionTable() [][2]string {
 func (km *KeyMap) HelpGroups() []HelpGroup {
 	return []HelpGroup{
 		{Title: "General", Actions: []string{
-			"quit", "help", "commands", "models", "suspend", "sessions",
+			"quit", "dismiss_error", "help", "commands", "models", "suspend", "sessions",
 			"tab", "shift_tab", "parent_session", "export_conversation", "themes",
 		}},
 		{Title: "Editor", Actions: []string{

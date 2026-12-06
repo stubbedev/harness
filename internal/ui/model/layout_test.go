@@ -72,7 +72,7 @@ func newTestUI() *UI {
 	u := &UI{
 		com:      com,
 		status:   NewStatus(com, nil),
-		chat:     NewChat(com, config.ScrollbarDefault),
+		chat:     NewChat(com, ChatOptions{Scrollbar: config.ScrollbarDefault}),
 		textarea: ta,
 		state:    uiChat,
 		focus:    uiFocusEditor,

@@ -18,6 +18,7 @@ import (
 	"github.com/stubbedev/harness/internal/ui/chat"
 	"github.com/stubbedev/harness/internal/ui/common"
 	"github.com/stubbedev/harness/internal/ui/list"
+	"github.com/stubbedev/harness/internal/ui/styles"
 )
 
 // Constants for multi-click detection.
@@ -167,6 +168,37 @@ type Chat struct {
 	resizing        bool
 	resizeSettleSeq int
 	warmNext        int
+
+	// opts is the transcript's configuration, resolved once when the chat
+	// is built. The install path applies its compact mode, the frame
+	// clock reads its animation setting and every item draws with its
+	// glyphs, so no consumer looks the options up for itself.
+	opts ChatOptions
+}
+
+// ChatOptions is what the transcript reads from configuration
+// (options.tui), resolved once by [ChatOptionsFor] so the chat, its items
+// and its frame never resolve the same option twice.
+type ChatOptions struct {
+	Scrollbar string
+	Compact   config.CompactMode
+	Diff      config.DiffMode
+	Display   styles.Display
+}
+
+// ChatOptionsFor resolves the transcript options from config; a nil
+// config means every default.
+func ChatOptionsFor(cfg *config.Config) ChatOptions {
+	var tui *config.TUIOptions
+	if cfg != nil && cfg.Options != nil {
+		tui = cfg.Options.TUI
+	}
+	return ChatOptions{
+		Scrollbar: tui.ScrollbarMode(),
+		Compact:   tui.Compact(),
+		Diff:      tui.Diff(),
+		Display:   styles.DisplayFor(tui),
+	}
 }
 
 // scrollbarHideDuration is how long the scrollbar remains visible after scroll activity.
@@ -193,13 +225,14 @@ type chatDrawCache struct {
 
 // NewChat creates a new instance of [Chat] that handles chat interactions and
 // messages.
-func NewChat(com *common.Common, scrollbarMode string) *Chat {
+func NewChat(com *common.Common, opts ChatOptions) *Chat {
 	c := &Chat{
 		com:           com,
 		idInxMap:      make(map[string]int),
-		scrollbarMode: scrollbarMode,
+		scrollbarMode: opts.Scrollbar,
 		animAllowed:   true,
 		itemKeys:      chat.DefaultItemKeymap(),
+		opts:          opts,
 	}
 	l := list.NewList()
 	l.SetGap(1)
@@ -214,6 +247,12 @@ func NewChat(com *common.Common, scrollbarMode string) *Chat {
 // Height returns the height of the chat view port.
 func (m *Chat) Height() int {
 	return m.list.Height()
+}
+
+// isCompact reports whether the transcript renders tool calls as
+// one-line rows (options.tui.compact_mode).
+func (m *Chat) isCompact() bool {
+	return m.opts.Compact == config.CompactOn
 }
 
 // Draw renders the chat UI component to the screen and the given area.
@@ -520,6 +559,9 @@ func (m *Chat) SetMessages(transcriptID string, msgs ...chat.MessageItem) tea.Cm
 	m.ClearHover()
 	m.scrollbarVisible = false // Reset scrollbar visibility on new session load
 
+	// The configured compact mode is applied on the way in, so every
+	// item installed - and every group it folds into - carries it.
+	chat.SetCompact(msgs, m.isCompact())
 	items := m.foldToolGroups(msgs)
 	m.list.SetItems(items...)
 	m.rebuildIndices()
@@ -539,6 +581,10 @@ func (m *Chat) AppendMessages(msgs ...chat.MessageItem) {
 	if len(msgs) == 0 {
 		return
 	}
+	// Same install path as [Chat.SetMessages]: the mode is applied before
+	// the items are folded in, so a call joining the trailing run is
+	// compact from its first frame.
+	chat.SetCompact(msgs, m.isCompact())
 	// Appending leaves every existing item where it was unless the sweep
 	// moves a spinner, so the index only needs the new entries: a full
 	// rebuild walks the whole transcript, on every streamed tool call.
@@ -811,8 +857,11 @@ func (m *Chat) SetAnimationsAllowed(allowed bool) {
 // every message so any change that puts a spinner on screen (new message,
 // tool update, scroll, session load) starts the clock without per-call-site
 // wiring. It is the only place a tick is armed apart from Tick itself.
+//
+// With animations off (options.tui.animations) it never arms the clock:
+// spinners keep the single frame they were built with.
 func (m *Chat) EnsureAnimating() tea.Cmd {
-	if !m.animAllowed {
+	if !m.animAllowed || !m.opts.Display.Animates() {
 		m.animRunning = false
 		return nil
 	}

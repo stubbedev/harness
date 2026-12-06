@@ -3,6 +3,7 @@ package chat
 import (
 	"strings"
 
+	"github.com/stubbedev/harness/internal/config"
 	"github.com/stubbedev/harness/internal/ui/common"
 	"github.com/stubbedev/harness/internal/ui/styles"
 )
@@ -124,17 +125,16 @@ func parseUnifiedDiff(content string) []parsedDiffFile {
 	return result
 }
 
-func toolOutputDiffContentFromUnified(sty *styles.Styles, content string, width int, expanded bool) string {
+func toolOutputDiffContentFromUnified(sty *styles.Styles, mode config.DiffMode, content string, width int, expanded bool) string {
 	files := parseUnifiedDiff(content)
 	if len(files) == 0 {
 		return sty.Tool.Body.Render(toolOutputCodeContent(sty, "result.diff", content, 0, width, expanded))
 	}
 	var blocks []string
 	for i, f := range files {
-		formatter := common.DiffFormatter(sty).
+		formatter := common.DiffFormatter(sty, mode, width).
 			Before(f.path, f.before).
-			After(f.path, f.after).
-			Width(width)
+			After(f.path, f.after)
 		if len(files) > 1 {
 			formatter = formatter.FileName(f.path)
 		}

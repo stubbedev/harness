@@ -5,9 +5,21 @@ import (
 
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/ultraviolet/layout"
+	"github.com/stubbedev/harness/internal/config"
 	"github.com/stubbedev/harness/internal/ui/logo"
+	"github.com/stubbedev/harness/internal/ui/styles"
 	"github.com/stubbedev/harness/internal/workspace"
 )
+
+// logoMarks picks the logo vocabulary for the configured glyph set: a
+// terminal that cannot draw the block-art wordmark gets the plain-text
+// marks instead of half letters.
+func logoMarks(display styles.Display) logo.Marks {
+	if display.Icons == config.IconSetASCII {
+		return logo.ASCIIMarks
+	}
+	return logo.UnicodeMarks
+}
 
 // selectedLargeModel returns the currently selected large language model as
 // memoized by the off-thread busy/agent probe (see workspace_cache.go), or
@@ -49,6 +61,7 @@ func (m *UI) landingView() string {
 			TitleColorA: t.Logo.TitleColorA,
 			TitleColorB: t.Logo.TitleColorB,
 			Width:       width,
+			Marks:       logoMarks(m.chat.opts.Display),
 		})
 		m.landingMarkView = lipgloss.Place(width, max(0, remainingHeightArea.Dy()), lipgloss.Center, lipgloss.Center, mark)
 	}

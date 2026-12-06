@@ -167,6 +167,10 @@ func (c *Catalog) defaultCommands() []*CommandItem {
 		commands = append(commands, NewCommandItem(c.com.Styles, "clear_goal", "Clear Goal", ActionClearGoal{}))
 	}
 
+	// Copying the last answer is the one clipboard action worth reaching
+	// without tabbing to the transcript first.
+	commands = append(commands, NewCommandItem(c.com.Styles, "copy_last_message", "Copy Last Response", ActionCopyLastMessage{}).WithAliases("copy", "last", "answer"))
+
 	// Only show the export command when there is a conversation to export
 	if c.state.hasSession() {
 		commands = append(commands, NewCommandItem(c.com.Styles, "export_conversation", "Export Conversation", ActionExportConversation{SessionID: c.state.SessionID}).WithShortcut(km.ExportConversation).WithAliases("export", "transcript", "copy"))

@@ -15,6 +15,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/stubbedev/harness/internal/agent"
 	"github.com/stubbedev/harness/internal/agent/tools"
+	"github.com/stubbedev/harness/internal/config"
 	"github.com/stubbedev/harness/internal/hooks"
 	"github.com/stubbedev/harness/internal/lsp"
 	"github.com/stubbedev/harness/internal/message"
@@ -66,6 +67,8 @@ type ToolMessageItem interface {
 	// WorkingDir is the workspace root the call's paths are displayed
 	// relative to. Empty means only home-shortening applies.
 	WorkingDir() string
+	// DiffMode is how the call's file diffs render (options.tui.diff_mode).
+	DiffMode() config.DiffMode
 	// DisplayName is the call's label as every view shows it: the full
 	// render's header, a collapsed one-liner and the clipboard heading.
 	DisplayName() string
@@ -76,6 +79,19 @@ type ToolMessageItem interface {
 type Compactable interface {
 	SetCompact(compact bool)
 	IsCompact() bool
+}
+
+// SetCompact applies the transcript's compact mode (options.tui.compact_mode)
+// to every item in msgs that can render one. Groups forward it to their
+// children, so one call installs the mode on a whole run; both install
+// paths (model.Chat.SetMessages and model.Chat.AppendMessages) go through
+// it, so no call site can forget it and leave a row in the other layout.
+func SetCompact(msgs []MessageItem, compact bool) {
+	for _, msg := range msgs {
+		if c, ok := msg.(Compactable); ok {
+			c.SetCompact(compact)
+		}
+	}
 }
 
 // LiveDiagnosticsSetter is implemented by tool items whose view depends on
@@ -101,6 +117,12 @@ type ItemEnv struct {
 	// than the absolute path it was called with. Empty for a transcript
 	// without a workspace, which falls back to home-shortening.
 	WorkingDir string
+	// Display is the glyph, animation and colour vocabulary the item
+	// draws with, resolved once from options.tui (see [styles.DisplayFor]).
+	// The zero value is the default display.
+	Display styles.Display
+	// DiffMode is how file diffs render (options.tui.diff_mode).
+	DiffMode config.DiffMode
 }
 
 // ToolRenderOpts contains the data needed to render a tool call.
@@ -130,6 +152,11 @@ type ToolRenderOpts struct {
 	// WorkingDir is the workspace root [ToolRenderOpts.ShortPath]
 	// resolves paths against. Empty applies home-shortening only.
 	WorkingDir string
+	// DiffMode is how the call's file diffs render (options.tui.diff_mode).
+	DiffMode config.DiffMode
+	// Display is the glyph, animation and colour vocabulary the call draws
+	// with, for renderers that build items of their own (see [ItemEnv]).
+	Display styles.Display
 }
 
 // ShortPath renders a path from the call's input or result for display,
@@ -234,6 +261,11 @@ type baseToolMessageItem struct {
 	// workingDir is the workspace root paths are displayed relative to;
 	// empty applies home-shortening only.
 	workingDir string
+	// diffMode is how the call's file diffs render; empty means auto.
+	diffMode config.DiffMode
+	// display is the glyph, animation and colour vocabulary the item
+	// was built with; the zero value is the default display.
+	display styles.Display
 
 	sty             *styles.Styles
 	anim            *anim.Anim
@@ -287,9 +319,14 @@ func newBaseToolMessageItem(
 		t.finishedAt = t.startedAt
 	}
 
+	// The glyph vocabulary of the item's clock comes from the display
+	// settings, so an ASCII terminal gets an ASCII spinner; the zero
+	// display keeps the Unicode defaults.
 	if env != nil {
 		t.waitingAgents = env.WaitingAgents
 		t.workingDir = env.WorkingDir
+		t.diffMode = env.DiffMode
+		t.display = env.Display
 	}
 	t.anim = anim.New(anim.Settings{
 		ID: toolCall.ID,
@@ -298,7 +335,7 @@ func newBaseToolMessageItem(
 		// reports elapsed time, so the item must keep re-rendering while
 		// it runs. Reads startedAt lazily: it is cleared for restored
 		// items, whose elapsed time stays unknown.
-		PulseGlyphs: anim.DefaultPulseGlyphs,
+		Glyphs: t.display.Glyphs(),
 	})
 
 	return t
@@ -485,6 +522,8 @@ func (t *baseToolMessageItem) cachedBody(bodyWidth int) (string, int) {
 		StartedAt:       t.startedAt,
 		Elapsed:         t.Elapsed(),
 		WorkingDir:      t.workingDir,
+		DiffMode:        t.diffMode,
+		Display:         t.display,
 		// Suppress exactly the waiting line the renderer would draw
 		// while running; bodySuffix appends it per tick.
 		OmitWaitingLine: t.showsWaitingLine(),
@@ -648,6 +687,11 @@ func (t *baseToolMessageItem) SetToolCall(tc message.ToolCall) {
 // displayed relative to.
 func (t *baseToolMessageItem) WorkingDir() string {
 	return t.workingDir
+}
+
+// DiffMode returns how this item's file diffs render.
+func (t *baseToolMessageItem) DiffMode() config.DiffMode {
+	return t.diffMode
 }
 
 // Elapsed returns how long the tool call has been (or was) running. Zero
@@ -1451,12 +1495,12 @@ func formatSize(bytes int) string {
 	}
 }
 
-// toolOutputDiffContent renders a diff between old and new content.
-func toolOutputDiffContent(sty *styles.Styles, file, oldContent, newContent string, width int, expanded bool) string {
-	formatter := common.DiffFormatter(sty).
+// toolOutputDiffContent renders a diff between old and new content in the
+// configured layout.
+func toolOutputDiffContent(sty *styles.Styles, mode config.DiffMode, file, oldContent, newContent string, width int, expanded bool) string {
+	formatter := common.DiffFormatter(sty, mode, width).
 		Before(file, oldContent).
-		After(file, newContent).
-		Width(width)
+		After(file, newContent)
 
 	formatted := formatter.String()
 	lines := strings.Split(formatted, "\n")
@@ -1489,15 +1533,14 @@ func formatTimeout(timeout int) string {
 // toolOutputEditDiffContent renders a diff with optional failed edits note.
 // New results carry the unified diff in the metadata; results persisted
 // before it existed are re-computed from the whole-file contents.
-func toolOutputEditDiffContent(sty *styles.Styles, file string, meta tools.EditResponseMetadata, totalEdits, width int, expanded bool) string {
+func toolOutputEditDiffContent(sty *styles.Styles, mode config.DiffMode, file string, meta tools.EditResponseMetadata, totalEdits, width int, expanded bool) string {
 	var formatted string
 	if meta.Diff != "" {
-		formatted = toolOutputDiffContentFromUnified(sty, meta.Diff, width, expanded)
+		formatted = toolOutputDiffContentFromUnified(sty, mode, meta.Diff, width, expanded)
 	} else {
-		formatter := common.DiffFormatter(sty).
+		formatter := common.DiffFormatter(sty, mode, width).
 			Before(file, meta.OldContent).
-			After(file, meta.NewContent).
-			Width(width)
+			After(file, meta.NewContent)
 
 		formatted = formatter.String()
 	}

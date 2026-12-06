@@ -145,7 +145,7 @@ func (w *WriteToolRenderContext) RenderTool(sty *styles.Styles, width int, opts 
 	if opts.Result.IsError {
 		if err := json.Unmarshal([]byte(opts.Result.Metadata), &meta); err == nil && meta.Diff != "" {
 			errLine := toolErrorContent(sty, opts.Result, width)
-			diff := toolOutputDiffContentFromUnified(sty, meta.Diff, width, opts.ExpandedContent)
+			diff := toolOutputDiffContentFromUnified(sty, opts.DiffMode, meta.Diff, width, opts.ExpandedContent)
 			return strings.Join([]string{header, "", errLine, "", diff}, "\n")
 		}
 		return joinToolParts(header, toolErrorContent(sty, opts.Result, width))
@@ -154,7 +154,7 @@ func (w *WriteToolRenderContext) RenderTool(sty *styles.Styles, width int, opts 
 	// Expanding shows the change, not the whole file: the written
 	// content is what the diff already says, in full and at a glance.
 	if hasMeta && meta.Diff != "" {
-		return joinToolParts(header, toolOutputDiffContentFromUnified(sty, meta.Diff, width, opts.ExpandedContent))
+		return joinToolParts(header, toolOutputDiffContentFromUnified(sty, opts.DiffMode, meta.Diff, width, opts.ExpandedContent))
 	}
 	if params.Content != "" {
 		body := toolOutputCodeContent(sty, params.FilePath, params.Content, 0, width, opts.ExpandedContent)
@@ -186,13 +186,13 @@ func toolChangeDiff(sty *styles.Styles, t ToolMessageItem, width int) string {
 		if meta.Diff == "" && meta.OldContent == "" && meta.NewContent == "" {
 			return ""
 		}
-		return toolOutputEditDiffContent(sty, common.ShortPath(t.WorkingDir(), params.FilePath), meta, len(params.Edits), width, false)
+		return toolOutputEditDiffContent(sty, t.DiffMode(), common.ShortPath(t.WorkingDir(), params.FilePath), meta, len(params.Edits), width, false)
 	case tools.WriteToolName:
 		var meta tools.WriteResponseMetadata
 		if err := json.Unmarshal([]byte(result.Metadata), &meta); err != nil || meta.Diff == "" {
 			return ""
 		}
-		return toolOutputDiffContentFromUnified(sty, meta.Diff, width, false)
+		return toolOutputDiffContentFromUnified(sty, t.DiffMode(), meta.Diff, width, false)
 	default:
 		return ""
 	}
@@ -246,7 +246,7 @@ func (m *EditToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *
 	}
 
 	// Render diff with optional failed edits note.
-	diff := toolOutputEditDiffContent(sty, file, meta, len(params.Edits), width, opts.ExpandedContent)
+	diff := toolOutputEditDiffContent(sty, opts.DiffMode, file, meta, len(params.Edits), width, opts.ExpandedContent)
 
 	// On error (e.g. denied permission), show error above the diff.
 	if opts.Result.IsError {

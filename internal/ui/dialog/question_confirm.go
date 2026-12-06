@@ -188,7 +188,7 @@ func (c *ConfirmComponent) body(width int) ([]questionRow, *tea.Cursor) {
 	answerColumn := questionTextColumn + labelWidth + 2
 
 	for i, label := range c.QuestionLabels {
-		label = truncateCell(label, labelWidth)
+		label = ansi.Truncate(label, labelWidth, "…")
 		answer, answered := c.answerSummary(i)
 		answerStyle := c.Styles.Editor.QuestionUnselected
 		if !answered {
@@ -197,7 +197,7 @@ func (c *ConfirmComponent) body(width int) ([]questionRow, *tea.Cursor) {
 		gutter := strings.Repeat(" ", questionTextColumn)
 		pad := strings.Repeat(" ", labelWidth-lipgloss.Width(label))
 		l.add(gutter+c.Styles.Editor.QuestionBody.Render(label)+pad+"  "+
-			answerStyle.Render(truncateCell(answer, max(l.width-answerColumn, 1))), -1)
+			answerStyle.Render(ansi.Truncate(answer, max(l.width-answerColumn, 1), "…")), -1)
 	}
 	l.blank()
 
@@ -316,9 +316,4 @@ func firstLine(text string) string {
 		}
 	}
 	return ""
-}
-
-// truncateCell fits text to width cells, marking what it cut.
-func truncateCell(text string, width int) string {
-	return ansi.Truncate(text, width, "…")
 }

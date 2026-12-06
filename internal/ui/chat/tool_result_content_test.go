@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"testing"
 
+	"github.com/stubbedev/harness/internal/config"
 	"github.com/stubbedev/harness/internal/ui/styles"
 )
 
@@ -97,7 +98,7 @@ func TestRenderToolResultTextContent(t *testing.T) {
 -# Old
 +# New
 `
-		expected := toolOutputDiffContentFromUnified(styPtr, content, widths.Diff, false)
+		expected := toolOutputDiffContentFromUnified(styPtr, config.DiffModeAuto, content, widths.Diff, false)
 		got := renderToolResultTextContent(styPtr, content, widths, false)
 		if got != expected {
 			t.Fatal("renderToolResultTextContent() did not choose diff rendering")

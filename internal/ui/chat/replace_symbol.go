@@ -44,9 +44,9 @@ func (r *ReplaceSymbolToolRenderContext) RenderTool(sty *styles.Styles, width in
 	if err := json.Unmarshal([]byte(opts.Result.Metadata), &meta); err == nil && (meta.Diff != "" || meta.OldContent != "" || meta.NewContent != "") {
 		var diff string
 		if meta.Diff != "" {
-			diff = toolOutputDiffContentFromUnified(sty, meta.Diff, width, opts.ExpandedContent)
+			diff = toolOutputDiffContentFromUnified(sty, opts.DiffMode, meta.Diff, width, opts.ExpandedContent)
 		} else {
-			diff = toolOutputDiffContent(sty, file, meta.OldContent, meta.NewContent, width, opts.ExpandedContent)
+			diff = toolOutputDiffContent(sty, opts.DiffMode, file, meta.OldContent, meta.NewContent, width, opts.ExpandedContent)
 		}
 
 		// On error, show error above the diff.

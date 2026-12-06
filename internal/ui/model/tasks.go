@@ -604,9 +604,14 @@ func (m *UI) buildTranscriptItems(msgs []*message.Message, toolResultMap map[str
 }
 
 // itemEnv carries the live bindings message items render from: the
-// still-running subagent count behind an agent-wait call's header.
+// still-running subagent count behind an agent-wait call's header, and
+// the display and diff settings resolved once when the chat was built.
 func (m *UI) itemEnv() *chat.ItemEnv {
-	env := &chat.ItemEnv{WaitingAgents: m.runningAgentCount}
+	env := &chat.ItemEnv{
+		WaitingAgents: m.runningAgentCount,
+		Display:       m.chat.opts.Display,
+		DiffMode:      m.chat.opts.Diff,
+	}
 	if m.com != nil && m.com.Workspace != nil {
 		env.WorkingDir = m.com.Workspace.WorkingDir()
 	}

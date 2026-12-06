@@ -2276,6 +2276,8 @@ func (m *UI) handleAction(action dialog.Action) tea.Cmd {
 		cmds = append(cmds, m.saveSummaryToFile(msg.SessionID))
 	case dialog.ActionExportConversation:
 		cmds = append(cmds, m.exportConversationToFile(msg.SessionID))
+	case dialog.ActionCopyLastMessage:
+		cmds = append(cmds, m.copyLastMessage())
 	case dialog.ActionRewindConfirmed:
 		m.dialog.CloseDialog(dialog.RewindID)
 		cmds = append(cmds, m.rewindSession(msg.SessionID, msg.MessageID, msg.Prompt, msg.Mode))
@@ -5279,6 +5281,21 @@ func handleMCPResourcesEvent(ws workspace.Workspace, name string) tea.Cmd {
 	return func() tea.Msg {
 		return util.ErrorMsgOrNil(ws.MCPRefreshResources(context.Background(), name))
 	}
+}
+
+// copyLastMessage copies the newest assistant answer without switching
+// focus to the transcript first.
+func (m *UI) copyLastMessage() tea.Cmd {
+	for i := m.chat.Len() - 1; i >= 0; i-- {
+		copyable, ok := m.chat.list.ItemAt(i).(interface{ CopyText() (string, bool) })
+		if !ok {
+			continue
+		}
+		if text, ok := copyable.CopyText(); ok {
+			return common.CopyToClipboard(text, "Response copied to clipboard")
+		}
+	}
+	return util.CmdHandler(util.InfoMsg{Type: util.InfoTypeWarn, Msg: "No response to copy yet"})
 }
 
 func (m *UI) copyChatHighlight() tea.Cmd {

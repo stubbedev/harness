@@ -127,6 +127,7 @@ var (
 	_ ToolGroupContainer  = (*ToolGroupMessageItem)(nil)
 	_ list.SubSelectable  = (*ToolGroupMessageItem)(nil)
 	_ list.SelectionAware = (*ToolGroupMessageItem)(nil)
+	_ Compactable         = (*ToolGroupMessageItem)(nil)
 )
 
 // ToolGroupContainer is implemented by tool group items so the chat can
@@ -269,6 +270,28 @@ func (g *ToolGroupMessageItem) AddTool(tool ToolMessageItem) {
 	g.childGen = append(g.childGen, 0)
 	g.childSeen = append(g.childSeen, tool.Version())
 	g.invalidate()
+}
+
+// SetCompact implements [Compactable]: the mode belongs to the calls, so
+// the group forwards it to every child. A run folded together after the
+// install path set the mode keeps it, because the group it joined
+// carries no mode of its own to fall out of step with.
+func (g *ToolGroupMessageItem) SetCompact(compact bool) {
+	for _, t := range g.tools {
+		if c, ok := t.(Compactable); ok {
+			c.SetCompact(compact)
+		}
+	}
+}
+
+// IsCompact reports whether every call in the group renders compact.
+func (g *ToolGroupMessageItem) IsCompact() bool {
+	for _, t := range g.tools {
+		if c, ok := t.(Compactable); !ok || !c.IsCompact() {
+			return false
+		}
+	}
+	return len(g.tools) > 0
 }
 
 // ChildTool returns the child tool call with the given ID, or nil.

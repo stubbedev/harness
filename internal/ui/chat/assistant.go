@@ -1070,6 +1070,13 @@ func (a *AssistantMessageItem) HandleMouseClick(btn ansi.MouseButton, x, y int) 
 	return a.thinkingBoxHeight > 0 && y < a.thinkingBoxHeight
 }
 
+// CopyText returns the assistant answer as the transcript's copy key
+// writes it, for callers that copy without focusing the transcript.
+func (a *AssistantMessageItem) CopyText() (string, bool) {
+	text := copyMessageText(a.message)
+	return text, text != ""
+}
+
 // HandleKeyEvent implements KeyEventHandler.
 func (a *AssistantMessageItem) HandleKeyEvent(msg tea.KeyMsg, keys ItemKeymap) (bool, tea.Cmd) {
 	if keys.MatchesCopy(msg) {

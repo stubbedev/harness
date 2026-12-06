@@ -196,7 +196,7 @@ func newBusyUI(ws *countingWorkspace) *UI {
 	return &UI{
 		com:      com,
 		status:   NewStatus(com, nil),
-		chat:     NewChat(com, config.ScrollbarDefault),
+		chat:     NewChat(com, ChatOptions{Scrollbar: config.ScrollbarDefault}),
 		textarea: textarea.New(),
 		state:    uiChat,
 		focus:    uiFocusEditor,

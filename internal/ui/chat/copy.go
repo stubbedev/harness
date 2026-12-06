@@ -31,6 +31,8 @@ import (
 
 	"github.com/stubbedev/harness/internal/stringext"
 
+	"github.com/stubbedev/harness/internal/ui/common"
+
 	"github.com/charmbracelet/x/ansi"
 	"github.com/stubbedev/harness/internal/agent"
 	"github.com/stubbedev/harness/internal/agent/tools"
@@ -103,7 +105,7 @@ func copyTruncate(s string) string {
 	if len(s) <= copyContentLimit {
 		return s
 	}
-	cut := stringext.RuneBoundaryBefore(s, copyContentLimit)
+	cut := len(stringext.TruncateBytes(s, copyContentLimit))
 	if nl := strings.LastIndexByte(s[:cut], '\n'); nl > 0 {
 		cut = nl
 	}
@@ -184,6 +186,25 @@ func copyMessageText(msg *message.Message) string {
 		}
 	}
 	return strings.Join(parts, "\n\n")
+}
+
+// LastAssistantCopyText returns the text the transcript's copy key puts
+// on the clipboard for the newest assistant turn in messages, and whether
+// one exists. It is the whole-message copy for callers outside the
+// transcript's focus - a palette action, the editor's own copy key - and
+// goes through [copyMessageText], so every route copies the same text
+// whether or not the transcript is focused.
+func LastAssistantCopyText(messages []*message.Message) (string, bool) {
+	for i := len(messages) - 1; i >= 0; i-- {
+		msg := messages[i]
+		if msg == nil || msg.Role != message.Assistant {
+			continue
+		}
+		if text := copyMessageText(msg); text != "" {
+			return text, true
+		}
+	}
+	return "", false
 }
 
 // copyAttachments lists a message's attachments by name and type.
@@ -475,7 +496,7 @@ func (t *baseToolMessageItem) formatEditResultForCopy() string {
 
 	if meta.Diff != "" {
 		return copyJoin(
-			fmt.Sprintf("Changes: +%d -%d", meta.Additions, meta.Removals),
+			copyChanges(meta.Additions, meta.Removals),
 			copyFence("diff", meta.Diff),
 		)
 	}
@@ -485,9 +506,20 @@ func (t *baseToolMessageItem) formatEditResultForCopy() string {
 
 	diffContent, additions, removals := diff.GenerateDiff(meta.OldContent, meta.NewContent, fileName)
 	return copyJoin(
-		fmt.Sprintf("Changes: +%d -%d", additions, removals),
+		copyChanges(additions, removals),
 		copyFence("diff", diffContent),
 	)
+}
+
+// copyChanges names the size of an edit's change in the copy document's
+// terms. A result that reports no counts contributes no line rather than
+// an empty heading, which reads as a lost result.
+func copyChanges(added, removed int) string {
+	stat := common.FormatDiffStat(added, removed)
+	if stat == "" {
+		return ""
+	}
+	return "Changes: " + stat
 }
 
 // formatWriteResultForCopy reproduces the file that was written. The

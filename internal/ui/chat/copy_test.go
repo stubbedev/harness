@@ -338,6 +338,44 @@ func TestMessageCopy(t *testing.T) {
 	})
 }
 
+// TestMessageCopyLastAssistant pins the whole-message copy callers
+// outside the transcript focus use: the newest assistant turn that has
+// text, copied exactly as the transcript's own copy key copies it.
+func TestMessageCopyLastAssistant(t *testing.T) {
+	t.Parallel()
+
+	assistant := func(text string) *message.Message {
+		return &message.Message{Role: message.Assistant, Parts: []message.ContentPart{
+			message.TextContent{Text: text},
+		}}
+	}
+	user := &message.Message{Role: message.User, Parts: []message.ContentPart{
+		message.TextContent{Text: "do the thing"},
+	}}
+
+	t.Run("the newest assistant turn wins", func(t *testing.T) {
+		t.Parallel()
+		text, ok := LastAssistantCopyText([]*message.Message{user, assistant("older"), assistant("newest")})
+		require.True(t, ok)
+		assert.Equal(t, "newest", text)
+	})
+
+	t.Run("a turn with nothing to say is stepped over", func(t *testing.T) {
+		t.Parallel()
+		text, ok := LastAssistantCopyText([]*message.Message{assistant("spoken"), assistant(""), user})
+		require.True(t, ok)
+		assert.Equal(t, "spoken", text)
+	})
+
+	t.Run("a transcript with no assistant turn copies nothing", func(t *testing.T) {
+		t.Parallel()
+		_, ok := LastAssistantCopyText([]*message.Message{user, nil})
+		assert.False(t, ok)
+		_, ok = LastAssistantCopyText(nil)
+		assert.False(t, ok)
+	})
+}
+
 func TestShellItemCopy(t *testing.T) {
 	t.Parallel()
 

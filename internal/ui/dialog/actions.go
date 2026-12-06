@@ -80,7 +80,7 @@ type (
 	ActionSaveSummary struct {
 		SessionID string
 	}
-	// ActionExportConversation is a message to export the whole session
+// ActionExportConversation is a message to export the whole session
 	// transcript to a markdown file in the data directory.
 	ActionExportConversation struct {
 		SessionID string
@@ -137,6 +137,12 @@ type (
 		Args   commands.Args
 	}
 )
+// ActionCopyLastMessage copies the newest assistant answer to the
+// clipboard without leaving the editor.
+type ActionCopyLastMessage struct{}
+
+// isAction marks ActionCopyLastMessage as an [Action].
+func (ActionCopyLastMessage) isAction() {}
 
 // ArgAction is an action that takes arguments. Its ArgSpec is the one
 // description of them: the palette hint, the editor binding and the

@@ -9,6 +9,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/require"
 	"github.com/stubbedev/harness/internal/agent/tools"
+	"github.com/stubbedev/harness/internal/config"
 	"github.com/stubbedev/harness/internal/hooks"
 	"github.com/stubbedev/harness/internal/message"
 )
@@ -145,7 +146,7 @@ func TestFoldedEditDiffEndsWithHiddenLinesHint(t *testing.T) {
 		fmt.Fprintf(&diff, "@@ -%d,1 +%d,1 @@\n-old line %d\n+new line %d\n", i+1, i+1, i, i)
 	}
 
-	out := ansi.Strip(toolOutputEditDiffContent(sty, "file.go", tools.EditResponseMetadata{
+	out := ansi.Strip(toolOutputEditDiffContent(sty, config.DiffModeAuto, "file.go", tools.EditResponseMetadata{
 		Diff: diff.String(),
 	}, 1, 80, false))
 	lines := strings.Split(out, "\n")

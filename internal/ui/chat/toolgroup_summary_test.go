@@ -10,6 +10,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/stubbedev/harness/internal/config"
 	"github.com/stubbedev/harness/internal/home"
 	"github.com/stubbedev/harness/internal/message"
 	"github.com/stubbedev/harness/internal/ui/styles"
@@ -230,7 +231,7 @@ func TestTerminalOutputHighlightsDiffs(t *testing.T) {
 	diff := "diff --git a/x.go b/x.go\n--- a/x.go\n+++ b/x.go\n@@ -1 +1 @@\n-package main\n+package chat\n"
 
 	assert.Equal(t,
-		toolOutputDiffContentFromUnified(sty, diff, 80, false),
+		toolOutputDiffContentFromUnified(sty, config.DiffModeAuto, diff, 80, false),
 		toolOutputTerminalContent(sty, diff, 80, false),
 	)
 	assert.Equal(t,
@@ -261,7 +262,7 @@ func TestShellCallHighlightsDiffOutput(t *testing.T) {
 
 	body := item.BodyRender(ToolBodyWidth(80, 0))
 	assert.Contains(t, ansi.Strip(body), "package chat")
-	assert.True(t, strings.HasSuffix(body, toolOutputDiffContentFromUnified(sty, diff, ToolBodyWidth(80, 0), false)),
+	assert.True(t, strings.HasSuffix(body, toolOutputDiffContentFromUnified(sty, config.DiffModeAuto, diff, ToolBodyWidth(80, 0), false)),
 		"the shell body must carry the highlighted diff, not the plain output")
 }
 

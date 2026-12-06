@@ -594,6 +594,7 @@ rewind picker. `editor.escape` only leaves prompt-history browsing.
 | `dialog.sessions.keep_title` | `ctrl+k` |
 | `dialog.sessions.rename` | `ctrl+r` |
 | `dialog.sessions.select` | `enter`, `tab`, `ctrl+y` |
+| `dismiss_error` | `ctrl+x` |
 | `editor.commands` | `/`, `:` |
 | `editor.complete_command` | `tab` |
 | `editor.copy_selection` | `ctrl+shift+c` |

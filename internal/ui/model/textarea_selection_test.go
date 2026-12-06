@@ -1,7 +1,9 @@
 package model
 
 import (
+	"strings"
 	"testing"
+	"time"
 
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
@@ -180,10 +182,85 @@ func TestTextareaMouseClickOutsideDoesNotSelect(t *testing.T) {
 	require.False(t, u.textarea.HasSelection())
 }
 
-// TestEditorSelectionStepMatchesBinding pins that the steps
-// selectToEditorEdge feeds the textarea are the keys its character
-// selection is bound to, so the edge extension cannot silently stop
-// selecting if either side changes.
+// TestSelectToEditorEdgeCostsConstantWork pins that growing a selection
+// to an edge does not step the textarea once per rune. The per-rune loop
+// re-rendered the whole editor for every step, so a draft this size took
+// minutes to select to its start.
+func TestSelectToEditorEdgeCostsConstantWork(t *testing.T) {
+	t.Parallel()
+
+	u := newSelectionTestUI()
+	const lines = 2_000
+	draft := strings.Repeat("a line of prompt text\n", lines)
+	u.textarea.InsertString(draft)
+
+	// A selection of the whole draft anchored at its end, with the cursor
+	// left at the start: shift+up from there grows it to the start.
+	u.textarea.BeginSelection(editorSelectionEnd, editorSelectionEnd)
+	u.textarea.ExtendSelection(0, -1)
+	require.True(t, u.textarea.HasSelection())
+
+	started := time.Now()
+	u.selectToEditorEdge(false)
+	elapsed := time.Since(started)
+
+	require.Equal(t, draft, u.textarea.SelectedText(),
+		"selecting to the start must select the whole draft")
+	require.Less(t, elapsed, 2*time.Second,
+		"extending the selection must not cost a textarea update per rune")
+}
+
+// TestSelectToEditorEdgeFromCursor pins that the edge keys select from
+// the cursor rather than from the input: the anchor stays where the
+// cursor was and only the head moves to the edge.
+func TestSelectToEditorEdgeFromCursor(t *testing.T) {
+	t.Parallel()
+
+	u := newSelectionTestUI()
+	u.keyMap = DefaultKeyMap()
+	u.textarea.InsertString("one two\nthree four")
+
+	// Backward from a cursor part way along the top row.
+	u.textarea.MoveToBegin()
+	u.textarea.SetCursorColumn(7)
+	_, _ = u.Update(shiftUp())
+	require.Equal(t, "one two", u.textarea.SelectedText())
+
+	// Forward from a cursor part way along the bottom row.
+	u.textarea.ClearSelection()
+	u.textarea.MoveToEnd()
+	u.textarea.SetCursorColumn(6)
+	_, _ = u.Update(shiftDown())
+	require.Equal(t, "four", u.textarea.SelectedText())
+}
+
+// TestSelectToEditorEdgeKeepsAnchor pins that an edge key grows a
+// selection from where it started rather than from the cursor: an anchor
+// part way into the draft is reached and kept.
+func TestSelectToEditorEdgeKeepsAnchor(t *testing.T) {
+	t.Parallel()
+
+	u := newSelectionTestUI()
+	u.keyMap = DefaultKeyMap()
+	u.textarea.InsertString("one two\nthree four\nfive six")
+
+	// Anchor inside the last line and carry the head up to the top row.
+	u.textarea.MoveToEnd()
+	u.textarea.SetCursorColumn(3)
+	for range 2 {
+		_, _ = u.Update(shiftUp())
+	}
+	require.Equal(t, " two\nthree four\nfiv", u.textarea.SelectedText())
+
+	// The key on the top row grows the selection from its anchor rather
+	// than from the cursor, so the first line comes back into it.
+	_, _ = u.Update(shiftUp())
+	require.Equal(t, "one two\nthree four\nfiv", u.textarea.SelectedText())
+}
+
+// TestEditorSelectionStepMatchesBinding pins that the editor's character
+// selection is bound to the step keys, so the keys the model names and
+// the keys the textarea binds cannot drift apart.
 func TestEditorSelectionStepMatchesBinding(t *testing.T) {
 	t.Parallel()
 
