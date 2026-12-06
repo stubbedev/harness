@@ -51,17 +51,20 @@ type streamingMarkdown struct {
 	// alongside the prefix keeps that O(trail) rather than a fresh
 	// O(document) scan on every flush.
 	stablePrefixLines int
+
+	// gen counts the changes to the cached prefix render. Callers that
+	// cache something derived from the stable prefix (the prefixed body
+	// side) key on it: a flush that only moves the trailing partial
+	// leaves it alone, so the derived render survives, while a rewrite
+	// - or a reseed that happens to keep a length - still bumps it.
+	gen uint64
 }
 
 // Reset drops every cached field. After Reset the next Render call
-// is guaranteed to be a full render.
+// is guaranteed to be a full render. The generation only ever grows, so
+// a cache keyed on it never matches a pre-reset prefix.
 func (s *streamingMarkdown) Reset() {
-	s.width = 0
-	s.stablePrefix = ""
-	s.stablePrefixRender = strings.Builder{}
-	s.baseFenceCount = 0
-	s.baseHasListMarker = false
-	s.stablePrefixLines = 0
+	*s = streamingMarkdown{gen: s.gen + 1}
 }
 
 type streamedRender struct {
@@ -206,6 +209,7 @@ func (s *streamingMarkdown) Render(content string, width int, renderer *glamour.
 }
 
 func (s *streamingMarkdown) appendStable(chunk string) {
+	s.gen++
 	s.stablePrefixLines = s.withTrail(chunk).lines
 	if s.stablePrefixRender.Len() > 0 && chunk != "" {
 		s.stablePrefixRender.WriteString(glueSeparator)

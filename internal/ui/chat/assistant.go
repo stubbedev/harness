@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"encoding/binary"
 	"fmt"
-	"hash/fnv"
 	"strings"
 	"time"
 
@@ -108,11 +107,25 @@ func (s *assistantSection[T]) reset() {
 	*s = assistantSection[T]{}
 }
 
-// fnv64 hashes a single string with FNV-64.
+// FNV-64a parameters, shared by the key and hash helpers below.
+const (
+	fnvOffset64 = 14695981039346656037
+	fnvPrime64  = 1099511628211
+)
+
+// fnvStep folds one byte into an FNV-64a hash.
+func fnvStep(h uint64, b byte) uint64 {
+	return (h ^ uint64(b)) * fnvPrime64
+}
+
+// fnv64 hashes a single string with FNV-64a. Unlike hash/fnv it allocates
+// nothing, which is what lets a render key its caches without garbage.
 func fnv64(s string) uint64 {
-	h := fnv.New64a()
-	_, _ = h.Write([]byte(s))
-	return h.Sum64()
+	h := uint64(fnvOffset64)
+	for i := range len(s) {
+		h = fnvStep(h, s[i])
+	}
+	return h
 }
 
 // incrementalHash keeps the FNV-64a hash of a string that grows by
@@ -138,14 +151,11 @@ const hashSampleLen = 64
 // when s extends the text hashed last time, and re-hashes in full when
 // s shrank or diverged from it.
 func (h *incrementalHash) sum(s string) uint64 {
-	const fnvPrime64 = 1099511628211
-
 	sampleLen := min(len(s), hashSampleLen)
 	if h.length > 0 && len(s) >= h.length && s[:sampleLen] == h.sample {
 		sum := h.hash
 		for i := h.length; i < len(s); i++ {
-			sum ^= uint64(s[i])
-			sum *= fnvPrime64
+			sum = fnvStep(sum, s[i])
 		}
 		h.hash = sum
 		h.length = len(s)
@@ -208,14 +218,18 @@ func lastNewlines(s string, n int) (cut, seen int) {
 // boundary between two fields). Each field is preceded by its
 // length encoded as 8 bytes little-endian.
 func fnvFields(fields ...[]byte) uint64 {
-	h := fnv.New64a()
+	h := uint64(fnvOffset64)
 	var lenBuf [8]byte
 	for _, f := range fields {
 		binary.LittleEndian.PutUint64(lenBuf[:], uint64(len(f)))
-		_, _ = h.Write(lenBuf[:])
-		_, _ = h.Write(f)
+		for _, b := range lenBuf {
+			h = fnvStep(h, b)
+		}
+		for _, b := range f {
+			h = fnvStep(h, b)
+		}
 	}
-	return h.Sum64()
+	return h
 }
 
 // AssistantMessageItem represents an assistant message in the chat UI.
@@ -247,6 +261,24 @@ type AssistantMessageItem struct {
 	thinkingSec assistantSection[string]
 	contentSec  assistantSection[streamedRender]
 	errorSec    assistantSection[string]
+
+	// prefixedStable caches the body's stable side with the per-line
+	// focus prefix already applied, keyed by (width, stableKey, focus).
+	// A streaming flush therefore re-prefixes only its unstable tail
+	// instead of every line of the answer (#209).
+	prefixedStable assistantSection[string]
+
+	// clock is the time the item measures its render-time derived
+	// values at: it is sampled when the item is updated (construction,
+	// SetMessage) and on every animation frame, so a render is a
+	// function of (width, version) and never of the wall clock (#204).
+	clock time.Time
+	// elapsed is the spinner's elapsed suffix, sampled with clock. The
+	// animation frame keeps it ticking.
+	elapsed string
+	// summaryStartedAt anchors the elapsed suffix of a summary message,
+	// which streams outside a turn and so has no turn timer to read.
+	summaryStartedAt time.Time
 
 	// streamingContent caches a "stable prefix" glamour render of
 	// the assistant content body so each streaming flush only
@@ -289,10 +321,11 @@ func NewAssistantMessageItem(sty *styles.Styles, message *message.Message) Messa
 	// Summary messages are generated outside a regular turn, so the turn
 	// timer is not active while they stream; give them their own elapsed
 	// timer anchored at item creation instead.
-	suffix := func() string { return common.Elapsed() }
+	a.refreshClock()
+	suffix := func() string { return a.elapsed }
 	if message.IsSummaryMessage {
-		startedAt := time.Now()
-		suffix = func() string { return common.FormatDuration(time.Since(startedAt)) }
+		a.summaryStartedAt = a.clock
+		suffix = func() string { return common.FormatDuration(a.clock.Sub(a.summaryStartedAt)) }
 	}
 
 	a.anim = anim.New(anim.Settings{
@@ -317,6 +350,9 @@ func (a *AssistantMessageItem) Advance() bool {
 	if !a.isSpinning() || !a.anim.Advance() {
 		return false
 	}
+	// The elapsed suffix and a still-streaming thinking duration tick
+	// here, on the animation path, rather than in the render (#204).
+	a.refreshClock()
 	// Bump the F6 list-cache version so the next draw re-renders
 	// this item: a spinner frame mutates anim's internal counter,
 	// which changes the rendered output but is invisible to the
@@ -330,6 +366,16 @@ func (a *AssistantMessageItem) Advance() bool {
 // ID implements MessageItem.
 func (a *AssistantMessageItem) ID() string {
 	return a.message.ID
+}
+
+// refreshClock samples the item's clock and the elapsed suffix it
+// renders. Update sites call it; Render must not read the wall clock.
+func (a *AssistantMessageItem) refreshClock() {
+	a.clock = time.Now()
+	if a.message.IsSummaryMessage {
+		return
+	}
+	a.elapsed = common.Elapsed()
 }
 
 // RawRender implements [MessageItem].
@@ -348,12 +394,11 @@ func (a *AssistantMessageItem) RawRender(width int) string {
 
 // rawContent renders the message body without the spinner suffix. The
 // suffix is frame-dependent (the spinner animates), so keeping it out
-// of here is what lets Render cache the prefixed body across spinner
-// ticks.
+// of here is what lets Render reuse the body across spinner ticks.
 func (a *AssistantMessageItem) rawContent(width int) string {
 	contentWidth := messageContentWidth(width)
-	content, height := a.renderMessageContent(contentWidth)
-	return a.renderHighlighted(content, contentWidth, height)
+	body := a.composeBody(contentWidth)
+	return a.renderHighlighted(body.String(), contentWidth, body.lines())
 }
 
 // Render implements MessageItem.
@@ -361,47 +406,80 @@ func (a *AssistantMessageItem) Render(width int) string {
 	// XXX: Here, we're manually applying the focused/blurred styles because
 	// using lipgloss.Render can degrade performance for long messages due to
 	// it's wrapping logic.
+	//
 	// We already know that the content is wrapped to the correct width in
 	// RawRender, so we can just apply the styles directly to each line.
-	//
-	// The split + per-line prefix loop is O(L); cache the result keyed
-	// by (width, focused, sectionsFingerprint) so steady-state Render
-	// becomes a pointer return. The sectionsFingerprint folds in the
-	// per-section srcHash/extra so that any sub-cache change
-	// invalidates this prefix cache without requiring an explicit
-	// drop. The cache holds the body WITHOUT the spinner suffix: the
-	// spinner animates every tick, so folding it in would bypass the
-	// cache exactly when the message is largest. A hit therefore needs
-	// only the O(spinner) suffix re-attached per tick instead of a
-	// re-split and re-prefix of the whole body. The suffix is kept
-	// byte-identical to the unsplit path: body lines and spinner lines
-	// are prefixed with the same focus style, joined in the same order
-	// with the same "\n\n" separator.
-	useCache := !a.isHighlighted()
-	contentWidth := messageContentWidth(width)
-	key := a.prefixCacheKey(contentWidth)
-	if useCache {
-		if cached, ok := a.getCachedPrefixedRender(width, key); ok {
-			return cached + a.spinnerSuffix(true)
-		}
-	}
-	prefixed := a.prefixedRender(width)
-	if useCache {
-		a.setCachedPrefixedRender(prefixed, width, key)
-	}
-	return prefixed + a.spinnerSuffix(prefixed != "")
+	body := a.prefixedBody(width)
+	return body + a.spinnerSuffix(body != "")
 }
 
-// prefixedRender applies the per-line focus prefix to the body without
-// the spinner suffix. Empty bodies produce an empty string.
-func (a *AssistantMessageItem) prefixedRender(width int) string {
-	rendered := a.rawContent(width)
-	if rendered == "" {
+// prefixedBody applies the per-line focus prefix to the body. The stable
+// side of the body - everything a streaming flush cannot change - is
+// prefixed once and cached, so a flush only prefixes the tail it just
+// changed instead of the whole answer (#209). The suffix is kept out:
+// the spinner animates every tick, and folding it in would bypass the
+// cache exactly when the message is largest.
+func (a *AssistantMessageItem) prefixedBody(width int) string {
+	contentWidth := messageContentWidth(width)
+	body := a.composeBody(contentWidth)
+	if body.n == 0 {
 		return ""
 	}
-	return prefixLines(rendered, a.focusStyle())
+	if a.isHighlighted() {
+		// A selection overlays the whole body, so it cannot be split:
+		// highlight the joined body and prefix it in one pass.
+		full := a.renderHighlighted(body.String(), contentWidth, body.lines())
+		return prefixLines(full, a.focusStyle())
+	}
+
+	stable := ""
+	if body.split > 0 {
+		key, state := a.stableKey(contentWidth), a.focusState()
+		if a.prefixedStable.hit(width, key, state) {
+			stable = a.prefixedStable.out
+		} else {
+			stable = prefixLines(joinPieces(body.stable()), a.focusStyle())
+			a.prefixedStable.store(width, key, state, stable, 0)
+		}
+	}
+	if body.split == body.n {
+		return stable
+	}
+
+	focus := a.focusStyle()
+	tail := prefixLines(joinPieces(body.trail()), focus)
+	if stable == "" {
+		return tail
+	}
+	return stable + prefixGlue(body.sep(), focus) + tail
 }
 
+// prefixGlue renders the glue between the cached stable side and the
+// freshly prefixed tail. Every line break it introduces but the last
+// starts a line of its own, so it carries the per-line prefix too; the
+// last hands over to the tail's own prefix.
+func prefixGlue(sep, prefix string) string {
+	if sep == "" || prefix == "" {
+		return sep
+	}
+	head := strings.TrimSuffix(sep, "\n")
+	return strings.ReplaceAll(head, "\n", "\n"+prefix) + "\n"
+}
+
+// focusState packs the state the per-line prefix depends on for cache
+// keys. The prefix itself is derived from focusStyle.
+func (a *AssistantMessageItem) focusState() uint64 {
+	switch {
+	case a.focused:
+		return 1
+	case a.hovered:
+		return 2
+	}
+	return 0
+}
+
+// focusStyle returns the per-line prefix style for the item's current
+// focus and hover state.
 func (a *AssistantMessageItem) focusStyle() string {
 	switch {
 	case a.focused:
@@ -429,116 +507,183 @@ func (a *AssistantMessageItem) spinnerSuffix(hasBody bool) string {
 	return prefixLines(spinner, a.focusStyle())
 }
 
-// prefixCacheKey builds the F3 prefixed-render cache key. We pack the
-// focus bit into bit 0 and a fingerprint of the section caches into
-// the upper bits, so any change to a sub-section's source text or
-// extras forces the prefix cache to miss without needing an explicit
-// drop. contentWidth is included so a cached prefix never survives a
-// section-cache miss caused by a width change. The finish reason is
-// folded in too because it controls the composition of
-// renderMessageContent (e.g. appending the constant "Canceled"
-// string) — that decision lives outside any section's own hash.
-func (a *AssistantMessageItem) prefixCacheKey(contentWidth int) uint64 {
+// stableKey fingerprints the body's stable side: the thinking render,
+// the content's own stable prefix and the settled banner that may
+// follow them. The content's source hash is deliberately absent: while
+// a reply streams it changes on every flush, while the stable prefix it
+// derives from usually does not. That omission is what lets a flush
+// reuse the cached stable side instead of recomposing the whole answer
+// (#209).
+func (a *AssistantMessageItem) stableKey(contentWidth int) uint64 {
 	thinkSrc, thinkExtra := a.thinkingKey()
-	contentSrc, contentExtra := a.contentKey()
 	errSrc, errExtra := a.errorKey()
-	h := fnv.New64a()
-	var buf [8]byte
-	writeU64 := func(v uint64) {
-		for i := range 8 {
-			buf[i] = byte(v >> (8 * i))
+	var flags byte
+	if HideThinking {
+		flags |= 1
+	}
+	if a.message.IsFinished() && a.message.IsErrorLike() {
+		flags |= 2
+	}
+	return mixKeys(
+		uint64(contentWidth),
+		a.streamingContent.gen,
+		uint64(flags),
+		thinkSrc,
+		thinkExtra,
+		errSrc,
+		errExtra,
+	)
+}
+
+// mixKeys folds key components into one FNV-64a key without allocating,
+// so a steady-state render stays free of garbage.
+func mixKeys(values ...uint64) uint64 {
+	h := uint64(fnvOffset64)
+	for _, v := range values {
+		for range 8 {
+			h = fnvStep(h, byte(v))
+			v >>= 8
 		}
-		_, _ = h.Write(buf[:])
 	}
-	writeU64(uint64(contentWidth))
-	writeU64(thinkSrc)
-	writeU64(thinkExtra)
-	writeU64(contentSrc)
-	writeU64(contentExtra)
-	writeU64(errSrc)
-	writeU64(errExtra)
-	writeU64(a.compositionKey())
-	fingerprint := h.Sum64()
-	var stateBit uint64
-	switch {
-	case a.focused:
-		stateBit = 1
-	case a.hovered:
-		stateBit = 2
-	}
-	return (fingerprint &^ 3) | stateBit
+	return h
 }
 
-// compositionKey hashes the inputs to renderMessageContent's structural
-// decisions (which sections to include, whether to append the
-// constant "Canceled" footer) so that flipping IsFinished or the
-// finish reason invalidates the prefix cache even when no section's
-// own source text changed.
-func (a *AssistantMessageItem) compositionKey() uint64 {
-	var finishedFlag byte
-	var reason string
-	if a.message.IsFinished() {
-		finishedFlag = 1
-		reason = string(a.message.FinishReason())
-	}
-	// Length-prefixed framing keeps the finished flag and the reason
-	// string from blending into one another.
-	return fnvFields([]byte{finishedFlag}, []byte(reason))
+// bodyPiece is one rendered section of the assistant body and the glue
+// that precedes it.
+type bodyPiece struct {
+	text string
+	sep  string
 }
 
-// renderMessageContent renders the message content including thinking, main
-// content, and finish reason. Each section is served from its own cache;
-// only the section whose source text or extras changed since the last
-// render is recomputed.
-func (a *AssistantMessageItem) renderMessageContent(width int) (string, int) {
-	var parts []streamedRender
+// assistantBody is the assistant body as the pieces a render glues
+// together, split at its streaming boundary: pieces before split are
+// stable across a flush, pieces from split on are the unstable tail.
+// Rendering only the tail keeps a flush proportional to what arrived
+// rather than to the whole answer (#209).
+type assistantBody struct {
+	// Four pieces is the most composeBody produces: a thinking render,
+	// the content's stable prefix, its unstable tail and a settled
+	// banner.
+	pieces [4]bodyPiece
+	n      int
+	split  int
+	tail   bool
+}
+
+// add appends a piece. stable pieces extend the stable run; the first
+// unstable piece ends it, so everything after it is re-rendered per
+// flush even when it is itself settled.
+func (b *assistantBody) add(text, sep string, stable bool) {
+	if text == "" || b.n == len(b.pieces) {
+		return
+	}
+	b.pieces[b.n] = bodyPiece{text: text, sep: sep}
+	b.n++
+	if !stable {
+		b.tail = true
+	}
+	if !b.tail {
+		b.split = b.n
+	}
+}
+
+// stable returns the stable side's pieces.
+func (b *assistantBody) stable() []bodyPiece { return b.pieces[:b.split] }
+
+// trail returns the unstable tail's pieces.
+func (b *assistantBody) trail() []bodyPiece { return b.pieces[b.split:b.n] }
+
+// sep is the glue between the stable side and the tail. Empty when one
+// of the two sides is.
+func (b *assistantBody) sep() string {
+	if b.split == 0 || b.split == b.n {
+		return ""
+	}
+	return b.pieces[b.split].sep
+}
+
+func (b *assistantBody) String() string { return joinPieces(b.pieces[:b.n]) }
+
+// lines counts the body's rendered lines, for the highlight area.
+func (b *assistantBody) lines() int { return countLines(b.String()) }
+
+// joinPieces glues pieces with the separator each carries. The first
+// piece's separator glues it to whatever precedes it and is skipped.
+func joinPieces(pieces []bodyPiece) string {
+	if len(pieces) == 0 {
+		return ""
+	}
+	if len(pieces) == 1 {
+		return pieces[0].text
+	}
+	size := 0
+	for i, p := range pieces {
+		size += len(p.text)
+		if i > 0 {
+			size += len(p.sep)
+		}
+	}
+	var sb strings.Builder
+	sb.Grow(size)
+	for i, p := range pieces {
+		if i > 0 {
+			sb.WriteString(p.sep)
+		}
+		sb.WriteString(p.text)
+	}
+	return sb.String()
+}
+
+// composeBody renders the message content including thinking, main
+// content, and finish reason, split at the streaming boundary. Each
+// section is served from its own cache; only the section whose source
+// text or extras changed since the last render is recomputed.
+func (a *AssistantMessageItem) composeBody(width int) assistantBody {
+	var body assistantBody
 	thinking := strings.TrimSpace(a.message.ReasoningContent().Thinking)
 	if HideThinking {
 		thinking = ""
 	}
 	content := strings.TrimSpace(a.message.Content().Text)
 
+	// Each section follows the previous one on the next line.
 	if thinking != "" {
-		parts = append(parts, streamedRender{trail: a.cachedThinking(width)})
+		body.add(a.cachedThinking(width), "\n", true)
 	}
 
 	if content != "" {
+		// A reasoning trace is set off from the answer by a blank
+		// line.
+		sep := "\n"
 		if thinking != "" {
-			parts = append(parts, streamedRender{})
+			sep = "\n\n"
 		}
-		parts = append(parts, a.cachedContent(width))
+		section := a.cachedContent(width)
+		body.add(section.prefix, sep, true)
+		if section.prefix != "" {
+			sep = glueSeparator
+		}
+		body.add(section.trail, sep, false)
 	}
 
 	if a.message.IsFinished() {
+		banner := ""
 		switch {
 		case a.message.FinishReason() == message.FinishReasonCanceled:
-			parts = append(parts, streamedRender{trail: a.sty.Messages.AssistantCanceled.Render("Canceled")})
+			banner = a.sty.Messages.AssistantCanceled.Render("Canceled")
 		case a.message.IsErrorLike():
-			parts = append(parts, streamedRender{trail: a.cachedError(width)})
+			banner = a.cachedError(width)
 		}
+		body.add(banner, "\n", true)
 	}
-
-	size := max(len(parts)-1, 0)
-	for _, p := range parts {
-		size += p.Len()
-	}
-	var b strings.Builder
-	b.Grow(size)
-	for i, p := range parts {
-		if i > 0 {
-			b.WriteByte('\n')
-		}
-		p.appendTo(&b)
-	}
-	out := b.String()
-	return out, countLines(out)
+	return body
 }
 
 // thinkingKey returns the (srcHash, extra) cache key components for the
 // thinking section. extra folds in everything other than the raw
 // thinking text that affects the rendered output: the view mode
 // (collapsed / tail-window / full) and the footer state (which
-// depends on IsThinking, ToolCalls, and ThinkingDuration).
+// depends on IsThinking, tool calls, and the thinking duration).
 //
 // The source hash is computed incrementally: during streaming the
 // thinking text only grows by appending, so we continue the FNV-64a
@@ -548,10 +693,10 @@ func (a *AssistantMessageItem) thinkingKey() (uint64, uint64) {
 	thinking := a.message.ReasoningContent().Thinking
 	srcHash := a.thinkingHash.sum(thinking)
 
-	showFooter := !a.message.IsThinking() || len(a.message.ToolCalls()) > 0
+	showFooter := !a.message.IsThinking() || message.HasPart[message.ToolCall](a.message)
 	var durationStr string
 	if showFooter {
-		duration := a.message.ThinkingDuration()
+		duration := a.thinkingDuration()
 		if duration.String() != "0s" {
 			durationStr = duration.String()
 		}
@@ -629,6 +774,17 @@ func (a *AssistantMessageItem) cachedError(width int) string {
 	return out
 }
 
+// thinkingDuration is the thinking phase's duration measured against
+// the item's own clock. message.ThinkingDuration reads the wall clock
+// while the reasoning still streams, which would make a render depend
+// on when it ran rather than on (width, version) (#204).
+func (a *AssistantMessageItem) thinkingDuration() time.Duration {
+	if reasoning := a.message.ReasoningContent(); reasoning.StartedAt != 0 && reasoning.FinishedAt == 0 {
+		return time.Duration(a.clock.Unix()-reasoning.StartedAt) * time.Second
+	}
+	return a.message.ThinkingDuration()
+}
+
 // renderThinking renders the thinking/reasoning content with footer.
 //
 // Slicing happens AFTER glamour rendering so fenced code blocks, list
@@ -659,8 +815,8 @@ func (a *AssistantMessageItem) renderThinking(thinking string, width int) string
 
 	var footer string
 	// if thinking is done add the thought for footer
-	if !a.message.IsThinking() || len(a.message.ToolCalls()) > 0 {
-		duration := a.message.ThinkingDuration()
+	if !a.message.IsThinking() || message.HasPart[message.ToolCall](a.message) {
+		duration := a.thinkingDuration()
 		if duration.String() != "0s" {
 			footer = a.sty.Messages.ThinkingFooterTitle.Render("Thought for ") +
 				a.sty.Messages.ThinkingFooterDuration.Render(duration.String())
@@ -740,7 +896,7 @@ func (a *AssistantMessageItem) renderError(width int) string {
 // is the only thing such a message can show, so it is also the only
 // reason to keep the message's transcript item alive.
 func assistantSpinnerActive(msg *message.Message) bool {
-	if strings.TrimSpace(msg.Content().Text) != "" || len(msg.ToolCalls()) > 0 {
+	if strings.TrimSpace(msg.Content().Text) != "" || message.HasPart[message.ToolCall](msg) {
 		return false
 	}
 	return msg.IsThinking() || !msg.IsFinished()
@@ -781,6 +937,9 @@ func (a *AssistantMessageItem) IsLiveThinking() bool {
 // RawRender.
 func (a *AssistantMessageItem) SetMessage(msg *message.Message) {
 	a.message = msg
+	// The thinking duration and the elapsed suffix are measured at the
+	// moment the item is updated, never while rendering it (#204).
+	a.refreshClock()
 	// Bump the F6 version even if the underlying *message.Message
 	// pointer is identical: callers may have mutated the message in
 	// place (delta append) and we cannot tell from here. The
@@ -817,6 +976,7 @@ func (a *AssistantMessageItem) clearCache() {
 	a.thinkingSec.reset()
 	a.contentSec.reset()
 	a.errorSec.reset()
+	a.prefixedStable.reset()
 	a.streamingContent.Reset()
 	a.streamingThinking.Reset()
 	a.thinkingHash.reset()

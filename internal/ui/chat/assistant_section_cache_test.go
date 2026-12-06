@@ -377,12 +377,11 @@ func TestAssistantSectionCache_ByteIdenticalToFreshRender(t *testing.T) {
 }
 
 // TestAssistantSectionCache_PrefixCacheInvalidatesOnCompositionOnlyChange
-// guards the F3 prefix cache against composition-only changes:
+// guards the prefixed-render cache against composition-only changes:
 // flipping the finish reason from EndTurn to Canceled appends a
-// constant "Canceled" line via renderMessageContent, but no
-// section's own source text changes. The prefix cache must observe
-// the difference (compositionKey is folded into prefixCacheKey) and
-// the resulting bytes must differ. As a second guarantee, a fresh
+// constant "Canceled" line via composeBody, but no
+// section's own source text changes. The stable-side key must observe
+// the difference and the resulting bytes must differ. As a second guarantee, a fresh
 // item built with the same final state must produce byte-equal
 // output to the cached item — caching must never produce stale or
 // divergent renders.
@@ -405,8 +404,8 @@ func TestAssistantSectionCache_PrefixCacheInvalidatesOnCompositionOnlyChange(t *
 	endTurnOut := item.Render(width)
 
 	// Flip only the finish reason. Thinking is empty and content
-	// text is unchanged, so no section's source hash moves; only
-	// compositionKey shifts. The prefix cache must miss.
+	// text is unchanged, so no section's source hash moves; only the
+	// body's composition shifts. The cached render must miss.
 	item.SetMessage(build(message.FinishReasonCanceled))
 	canceledOut := item.Render(width)
 	require.NotEqual(t, endTurnOut, canceledOut,
