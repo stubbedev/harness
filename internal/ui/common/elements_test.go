@@ -34,6 +34,36 @@ func TestFormatTokensAndCostOmitsEstimatedPrefix(t *testing.T) {
 	require.NotContains(t, actual, "~12%")
 }
 
+func TestDialogTitleAppliesItsGradient(t *testing.T) {
+	t.Parallel()
+
+	sty := styles.CharmtonePantera()
+	from, to := sty.Dialog.TitleGradFromColor, sty.Dialog.TitleGradToColor
+	base := sty.Dialog.Title.Padding(0)
+
+	got := DialogTitle(&sty, "ab", 4, from, to)
+
+	require.Equal(t, base.Foreground(from).Render("a")+base.Foreground(to).Render("b")+"  ", got,
+		"each grapheme must take its own colour from the ramp")
+	require.Equal(t, 4, ansi.StringWidth(got))
+	require.Equal(t, "Configure",
+		strings.TrimRight(ansi.Strip(DialogTitle(&sty, "Configure", 20, from, to)), " "))
+	require.NotEqual(t, ansi.Strip(DialogTitle(&sty, "Configure", 20, from, to)),
+		DialogTitle(&sty, "Configure", 20, from, to), "the title must not render unstyled")
+}
+
+func TestDialogTitleTruncatesStyledTitles(t *testing.T) {
+	t.Parallel()
+
+	sty := styles.CharmtonePantera()
+	got := DialogTitle(&sty, sty.Dialog.Title.Render("A very long dialog title"), 10,
+		sty.Dialog.TitleGradFromColor, sty.Dialog.TitleGradToColor)
+
+	require.Equal(t, " A very l…", ansi.Strip(got),
+		"a caller's surrounding padding survives, the styling does not")
+	require.Equal(t, 10, ansi.StringWidth(got))
+}
+
 func TestFormatSubagentTokenCountIsCompact(t *testing.T) {
 	t.Parallel()
 

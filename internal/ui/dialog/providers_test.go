@@ -8,6 +8,7 @@ import (
 
 	"github.com/stubbedev/harness/internal/catalog"
 	"github.com/stubbedev/harness/internal/config"
+	"github.com/stubbedev/harness/internal/csync"
 	"github.com/stubbedev/harness/internal/ui/common"
 	"github.com/stubbedev/harness/internal/ui/styles"
 )
@@ -98,6 +99,33 @@ func TestProvidersDisconnectIgnoresUnconfigured(t *testing.T) {
 	require.Nil(t, p.removing)
 	for _, b := range p.ShortHelp() {
 		require.NotEqual(t, p.remove.Remove.Help(), b.Help(), "the disconnect hint is gated on a configured provider")
+	}
+}
+
+func TestProvidersOrderOfCustomProvidersIsStable(t *testing.T) {
+	t.Parallel()
+
+	// Custom providers may share a display name; the list must then order
+	// them by ID rather than by whatever order the config map yields.
+	ids := []catalog.InferenceProvider{"zeta", "alpha", "mid", "delta"}
+	for range 20 {
+		providers := map[catalog.InferenceProvider]config.ProviderConfig{}
+		for _, id := range ids {
+			providers[id] = config.ProviderConfig{ID: id, Name: "Work", APIKey: "test-key"}
+		}
+		cfg := &config.Config{
+			Options:   &config.Options{},
+			Providers: csync.NewMapFrom(providers),
+		}
+
+		p := newProvidersDialogForTest(t, cfg, providerTestCatalog())
+		require.Len(t, providerRows(t, p), 9, "the add row, the custom providers, then the catalog")
+
+		var order []catalog.InferenceProvider
+		for _, entry := range providerEntries(cfg, providerTestCatalog(), nil)[1:5] {
+			order = append(order, entry.provider.ID)
+		}
+		require.Equal(t, []catalog.InferenceProvider{"alpha", "delta", "mid", "zeta"}, order)
 	}
 }
 

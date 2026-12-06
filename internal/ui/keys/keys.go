@@ -139,7 +139,6 @@ type DialogKeys struct {
 	Select   key.Binding
 	Next     key.Binding
 	Previous key.Binding
-	UpDown   key.Binding
 	Close    key.Binding
 
 	Models    ModelsDialogKeys
@@ -492,10 +491,6 @@ func DefaultKeyMap() KeyMap {
 		key.WithKeys("up", "ctrl+p"),
 		key.WithHelp("↑", "previous item"),
 	)
-	km.Dialog.UpDown = key.NewBinding(
-		key.WithKeys("up", "down"),
-		key.WithHelp("↑/↓", "choose"),
-	)
 	km.Dialog.Close = key.NewBinding(
 		key.WithKeys("esc"),
 		key.WithHelp("esc", escClose),
@@ -827,7 +822,6 @@ func (km *KeyMap) keybindActions() map[string]*key.Binding {
 		"dialog.select":                   &km.Dialog.Select,
 		"dialog.next":                     &km.Dialog.Next,
 		"dialog.previous":                 &km.Dialog.Previous,
-		"dialog.up_down":                  &km.Dialog.UpDown,
 		"dialog.close":                    &km.Dialog.Close,
 		"dialog.models.toggle_type":       &km.Dialog.Models.ToggleType,
 		"dialog.models.edit":              &km.Dialog.Models.Edit,
@@ -1012,7 +1006,7 @@ func (km *KeyMap) HelpGroups() []HelpGroup {
 			"chat.background_tasks", "chat.resume_agent",
 		}},
 		{Title: "Dialog", Actions: []string{
-			"dialog.select", "dialog.next", "dialog.previous", "dialog.up_down", "dialog.close",
+			"dialog.select", "dialog.next", "dialog.previous", "dialog.close",
 			"dialog.models.toggle_type", "dialog.models.edit", "dialog.models.connect",
 			"dialog.commands.tab", "dialog.commands.shift_tab",
 			"dialog.sessions.select", "dialog.sessions.delete", "dialog.sessions.rename",

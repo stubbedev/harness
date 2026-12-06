@@ -103,7 +103,12 @@ func providerEntries(cfg *config.Config, catalogProviders []catalog.Provider, re
 			custom = append(custom, providerEntry{provider: provider, configured: true, rejected: rejected[id]})
 		}
 		slices.SortFunc(custom, func(a, b providerEntry) int {
-			return cmp.Compare(providerEntryName(a), providerEntryName(b))
+			// Two custom providers may share a display name; the ID keeps
+			// the order fixed instead of following map iteration.
+			return cmp.Or(
+				cmp.Compare(providerEntryName(a), providerEntryName(b)),
+				cmp.Compare(string(a.provider.ID), string(b.provider.ID)),
+			)
 		})
 		configured = append(configured, custom...)
 	}

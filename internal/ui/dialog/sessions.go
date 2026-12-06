@@ -8,7 +8,6 @@ import (
 	"charm.land/bubbles/v2/key"
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
-	"charm.land/lipgloss/v2"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/stubbedev/harness/internal/session"
 	"github.com/stubbedev/harness/internal/ui/common"
@@ -336,6 +335,7 @@ func (s *Session) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 
 	var cur *tea.Cursor
 	rc := NewRenderContext(t, width)
+	bodyIndex := -1
 	rc.Title = "Sessions"
 	switch s.sessionsMode {
 	case sessionsModeDeleting:
@@ -355,29 +355,26 @@ func (s *Session) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		if item == nil {
 			return nil
 		}
-		cur = item.Cursor()
-		if cur == nil {
-			break
-		}
-
-		start, end := s.list.VisibleItemIndices()
-		selectedIndex := s.list.Selected()
-
-		// The input sits under the message, and the list body starts
-		// at the first visible item, so walk down to the selected row.
-		rows := lipgloss.Height(message) - 1
-		for ; start <= end && start != selectedIndex && selectedIndex > -1; start++ {
-			rows++
-		}
-		cur = inputCursorIn(cur, t.Dialog.Sessions.RenamingingTitle,
-			t.Dialog.InputPrompt, t.Dialog.Sessions.RenamingView, rows)
 	}
 	bodyView := t.Dialog.List.Height(s.list.Height()).Render(s.list.Render())
 	bodyView = joinScrollbar(t, bodyView, listHeight, listTotalHeight, listHeight, s.list.Offset())
+	bodyIndex = len(rc.Parts)
 	rc.AddPart(bodyView)
 
 	view := rc.Render()
-	if cur == nil && s.sessionsMode != sessionsModeUpdating {
+	if s.sessionsMode == sessionsModeUpdating {
+		// The rename input lives in the selected row of the body, so
+		// its cursor is the item's own, moved to where the body really
+		// drew that row.
+		if item := s.selectedSessionItem(); item != nil {
+			if c := item.Cursor(); c != nil {
+				start, _ := s.list.VisibleItemIndices()
+				row := max(s.list.Selected()-start, 0)
+				inset := t.Dialog.List.GetPaddingLeft() + t.Dialog.List.GetBorderLeftSize()
+				cur = common.OffsetCursor(c, inset, max(rc.PartTop(bodyIndex), 0)+row, 0, 0)
+			}
+		}
+	} else {
 		cur = DialogCursor(t, view, s.input.Cursor())
 	}
 

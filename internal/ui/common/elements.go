@@ -197,17 +197,17 @@ func Section(t *styles.Styles, text string, width int, info ...string) string {
 	return text + strings.Repeat(" ", gap) + " " + infoText
 }
 
-// DialogTitle renders a dialog title, padded with empty space to the
-// full width. When the title alone exceeds the available width it is
-// truncated with an ellipsis so it never wraps.
+// DialogTitle renders a dialog title in the given foreground gradient,
+// padded with empty space to the full width. When the title alone exceeds
+// the available width it is truncated with an ellipsis so it never wraps.
+// The input's own styling is stripped and the title style's frame dropped
+// before the gradient: the ramp is applied one grapheme at a time, so any
+// style around the text would be repeated on every cluster.
 func DialogTitle(t *styles.Styles, title string, width int, fromColor, toColor color.Color) string {
+	base := t.Dialog.Title.Padding(0)
+	title = styles.ApplyForegroundGrad(base, ansi.Strip(title), fromColor, toColor)
 	if width > 0 && lipgloss.Width(title) > width {
 		return ansi.Truncate(title, width, "…")
 	}
-	length := lipgloss.Width(title) + 1
-	remainingWidth := width - length
-	if remainingWidth > 0 {
-		title = title + " " + strings.Repeat(" ", remainingWidth)
-	}
-	return title
+	return PadToWidth(title, width)
 }

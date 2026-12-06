@@ -138,10 +138,21 @@ harness --continue
 		)
 		go ws.Subscribe(program)
 
+		var banner config.ExitBanner
+		theme := ""
+		if cfg := com.Config(); cfg != nil {
+			banner = cfg.Options.TUI.ExitBanner
+			theme = cfg.Options.TUI.Theme
+		}
+
 		reportsBefore := crash.Written()
 		tee := teeStderr()
 		_, err = program.Run()
 		printed := tee.stop(errors.Is(err, tea.ErrProgramPanic))
+		// The banner carries the only command that gets the user back to
+		// this session, so it prints whether the program exited cleanly or
+		// not: the crash paths are exactly when it matters most.
+		printSessionResume(model, banner, theme)
 		if err != nil {
 			slog.Error("TUI run error", "error", err)
 			if errors.Is(err, tea.ErrProgramPanic) {
@@ -149,13 +160,6 @@ harness --continue
 			}
 			return errors.New("Harness crashed. If metrics are enabled, we were notified about it. If you'd like to report it, please copy the stacktrace above and open an issue at https://github.com/stubbedev/harness/issues/new?template=bug.yml") //nolint:staticcheck
 		}
-		var banner config.ExitBanner
-		theme := ""
-		if cfg := com.Config(); cfg != nil {
-			banner = cfg.Options.TUI.ExitBanner
-			theme = cfg.Options.TUI.Theme
-		}
-		printSessionResume(model, banner, theme)
 		return nil
 	},
 }
