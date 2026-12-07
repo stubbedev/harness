@@ -29,7 +29,18 @@ FROM sessions
 WHERE id = ? LIMIT 1;
 
 -- name: GetLastSession :one
-SELECT *
+-- Projects only the columns a session list needs: the summary, todos and
+-- goal blobs are read through GetSessionByID when a caller wants them.
+SELECT
+    id,
+    parent_session_id,
+    title,
+    message_count,
+    prompt_tokens,
+    completion_tokens,
+    cost,
+    updated_at,
+    created_at
 FROM sessions
 WHERE parent_session_id IS NULL
 ORDER BY updated_at DESC, id DESC
@@ -37,8 +48,19 @@ LIMIT 1;
 
 -- name: ListSessions :many
 -- Every top-level session: the session picker lists and filters all of
--- them, and ID-prefix resolution matches against all of them.
-SELECT *
+-- them, and ID-prefix resolution matches against all of them. Projects
+-- only the columns a list needs; the summary, todos and goal blobs are
+-- read through GetSessionByID when a caller wants them.
+SELECT
+    id,
+    parent_session_id,
+    title,
+    message_count,
+    prompt_tokens,
+    completion_tokens,
+    cost,
+    updated_at,
+    created_at
 FROM sessions
 WHERE parent_session_id IS NULL
 ORDER BY updated_at DESC, id DESC;

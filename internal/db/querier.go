@@ -30,11 +30,16 @@ type Querier interface {
 	GetFile(ctx context.Context, id string) (File, error)
 	GetFileByPathAndSession(ctx context.Context, arg GetFileByPathAndSessionParams) (File, error)
 	GetFileRead(ctx context.Context, arg GetFileReadParams) (ReadFile, error)
+	// Reads the bodies of versions a caller picked out of the per-version
+	// metadata, in one round trip rather than one query per version.
+	GetFilesByIDs(ctx context.Context, ids []string) ([]File, error)
 	GetHourDayHeatmap(ctx context.Context) ([]GetHourDayHeatmapRow, error)
 	// Only the provider and model of the last assistant message are read;
 	// skip fetching the parts blob and the rest of the row.
 	GetLastAssistantMessageBySession(ctx context.Context, sessionID string) (GetLastAssistantMessageBySessionRow, error)
-	GetLastSession(ctx context.Context) (Session, error)
+	// Projects only the columns a session list needs: the summary, todos and
+	// goal blobs are read through GetSessionByID when a caller wants them.
+	GetLastSession(ctx context.Context) (GetLastSessionRow, error)
 	GetMessage(ctx context.Context, id string) (Message, error)
 	GetModelCatalog(ctx context.Context) (ModelCatalog, error)
 	GetRecentActivity(ctx context.Context) ([]GetRecentActivityRow, error)
@@ -47,7 +52,10 @@ type Querier interface {
 	GetUsageByModel(ctx context.Context) ([]GetUsageByModelRow, error)
 	ListCheckpointsBySession(ctx context.Context, sessionID string) ([]Checkpoint, error)
 	ListChildSessions(ctx context.Context, parentSessionID sql.NullString) ([]Session, error)
-	ListFilesBySessionWithChildren(ctx context.Context, arg ListFilesBySessionWithChildrenParams) ([]File, error)
+	// Projects the per-version metadata only: the content blob of every
+	// version is fetched by id where it is genuinely needed, so a session
+	// switch does not read back megabytes of file bodies.
+	ListFilesBySessionWithChildren(ctx context.Context, arg ListFilesBySessionWithChildrenParams) ([]ListFilesBySessionWithChildrenRow, error)
 	// created_at has whole-second resolution and a prompt and its reply
 	// often share a second; rowid is insertion order and breaks the tie.
 	ListMessagesBySession(ctx context.Context, sessionID string) ([]Message, error)
@@ -65,8 +73,10 @@ type Querier interface {
 	// ends the walk should a parent link ever form a cycle.
 	ListSessionTree(ctx context.Context, id string) ([]string, error)
 	// Every top-level session: the session picker lists and filters all of
-	// them, and ID-prefix resolution matches against all of them.
-	ListSessions(ctx context.Context) ([]Session, error)
+	// them, and ID-prefix resolution matches against all of them. Projects
+	// only the columns a list needs; the summary, todos and goal blobs are
+	// read through GetSessionByID when a caller wants them.
+	ListSessions(ctx context.Context) ([]ListSessionsRow, error)
 	// Every assistant message that never finished, grouped by session and
 	// oldest first within one. At startup these are the turns a process that
 	// died left behind: the data directory lock keeps any other process from

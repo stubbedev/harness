@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"fmt"
 	"testing"
 
@@ -110,6 +111,34 @@ func TestApp_ListSessionHistory_NoChildren(t *testing.T) {
 	require.ElementsMatch(t, []string{file1.Path, file2.Path}, paths)
 }
 
+// TestApp_ListSessionHistory_ReadsFirstAndLastContent pins the metadata
+// path: a session switch returns the first and last version of each path
+// with their content, which is all the versions diff is drawn from, and
+// does not read the body of the versions in between.
+func TestApp_ListSessionHistory_ReadsFirstAndLastContent(t *testing.T) {
+	app := newTestAppWithHistory(t)
+
+	parent, err := app.Sessions.Create(t.Context(), "parent title")
+	require.NoError(t, err)
+
+	first := "line 1\nline 2\n"
+	last := "line 1\nline 4\n"
+	_, err = app.History.Create(t.Context(), parent.ID, "a.go", first)
+	require.NoError(t, err)
+	_, err = app.History.CreateVersion(t.Context(), parent.ID, "a.go", "line 1\nline 3\n")
+	require.NoError(t, err)
+	_, err = app.History.CreateVersion(t.Context(), parent.ID, "a.go", last)
+	require.NoError(t, err)
+
+	files, err := app.ListSessionHistory(t.Context(), parent.ID)
+	require.NoError(t, err)
+	require.Len(t, files, 2)
+	require.EqualValues(t, 0, files[0].Version)
+	require.Equal(t, first, files[0].Content)
+	require.EqualValues(t, 2, files[1].Version)
+	require.Equal(t, last, files[1].Content)
+}
+
 func TestApp_ListSessionHistory_DoesNotRecurseGrandchildren(t *testing.T) {
 	app := newTestAppWithHistory(t)
 
@@ -137,5 +166,69 @@ func TestApp_ListSessionHistory_DoesNotRecurseGrandchildren(t *testing.T) {
 
 	for _, f := range files {
 		require.NotEqual(t, "grandchild.go", f.Path)
+	}
+}
+
+// countingHistory counts the round trips ListSessionHistory makes. Only the
+// methods it drives are implemented; the embedded interface stands in for
+// the rest so the fake cannot accidentally become a second implementation.
+type countingHistory struct {
+	history.Service
+	metas     []history.FileMetadata
+	versions  map[string]history.File
+	getCalls  int
+	metaCalls int
+}
+
+func (h *countingHistory) ListBySessionWithChildren(_ context.Context, _ string) ([]history.FileMetadata, error) {
+	h.metaCalls++
+	return h.metas, nil
+}
+
+func (h *countingHistory) Get(_ context.Context, id string) (history.File, error) {
+	h.getCalls++
+	return h.versions[id], nil
+}
+
+func (h *countingHistory) GetMany(_ context.Context, ids []string) ([]history.File, error) {
+	out := make([]history.File, 0, len(ids))
+	for _, id := range ids {
+		out = append(out, h.versions[id])
+	}
+	return out, nil
+}
+
+// TestApp_ListSessionHistory_ReadsBodiesInOneQuery pins the round trips: the
+// metadata query plus one batch read of the first and last version of every
+// path, however many paths there are. A regression to one read per version
+// would make a session switch scale with the number of edits.
+func TestApp_ListSessionHistory_ReadsBodiesInOneQuery(t *testing.T) {
+	t.Parallel()
+
+	const paths, versions = 4, 3
+	h := &countingHistory{versions: make(map[string]history.File, paths*versions)}
+	var wantLast []string
+	for p := range paths {
+		path := fmt.Sprintf("file-%d.go", p)
+		for v := range versions {
+			id := fmt.Sprintf("%s-v%d", path, v)
+			h.metas = append(h.metas, history.FileMetadata{ID: id, Path: path, Version: int64(v)})
+			h.versions[id] = history.File{ID: id, Path: path, Version: int64(v), Content: "body"}
+			wantLast = append(wantLast, id)
+		}
+	}
+
+	app := &App{History: h}
+	files, err := app.ListSessionHistory(t.Context(), "s1")
+	require.NoError(t, err)
+
+	require.Equal(t, 1, h.metaCalls, "one metadata query")
+	require.Zero(t, h.getCalls, "no per-version read")
+	require.Len(t, files, paths*2, "the first and last version of every path")
+	for p := range paths {
+		first, last := files[2*p], files[2*p+1]
+		require.Equal(t, fmt.Sprintf("file-%d.go", p), first.Path, "paths keep the order they were first seen in")
+		require.Equal(t, int64(0), first.Version, "the pair starts at the first version")
+		require.Equal(t, int64(versions-1), last.Version, "and ends at the last")
 	}
 }

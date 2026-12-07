@@ -8,6 +8,7 @@ package db
 import (
 	"context"
 	"database/sql"
+	"strings"
 )
 
 const createFile = `-- name: CreateFile :one
@@ -76,7 +77,8 @@ SELECT
     strftime('%s', 'now'),
     strftime('%s', 'now')
 FROM files f
-WHERE f.path = ?3
+WHERE f.session_id = ?2
+  AND f.path = ?3
 RETURNING id, session_id, path, content, version, created_at, updated_at
 `
 
@@ -158,21 +160,26 @@ func (q *Queries) GetFileByPathAndSession(ctx context.Context, arg GetFileByPath
 	return i, err
 }
 
-const listFilesBySessionWithChildren = `-- name: ListFilesBySessionWithChildren :many
+const getFilesByIDs = `-- name: GetFilesByIDs :many
 SELECT id, session_id, path, content, version, created_at, updated_at
 FROM files
-WHERE session_id = ?
-   OR session_id IN (SELECT id FROM sessions WHERE parent_session_id = ?)
-ORDER BY version ASC, created_at ASC
+WHERE id IN (/*SLICE:ids*/?)
 `
 
-type ListFilesBySessionWithChildrenParams struct {
-	SessionID       string         `json:"session_id"`
-	ParentSessionID sql.NullString `json:"parent_session_id"`
-}
-
-func (q *Queries) ListFilesBySessionWithChildren(ctx context.Context, arg ListFilesBySessionWithChildrenParams) ([]File, error) {
-	rows, err := q.db.QueryContext(ctx, listFilesBySessionWithChildren, arg.SessionID, arg.ParentSessionID)
+// Reads the bodies of versions a caller picked out of the per-version
+// metadata, in one round trip rather than one query per version.
+func (q *Queries) GetFilesByIDs(ctx context.Context, ids []string) ([]File, error) {
+	query := getFilesByIDs
+	var queryParams []interface{}
+	if len(ids) > 0 {
+		for _, v := range ids {
+			queryParams = append(queryParams, v)
+		}
+		query = strings.Replace(query, "/*SLICE:ids*/?", strings.Repeat(",?", len(ids))[1:], 1)
+	} else {
+		query = strings.Replace(query, "/*SLICE:ids*/?", "NULL", 1)
+	}
+	rows, err := q.db.QueryContext(ctx, query, queryParams...)
 	if err != nil {
 		return nil, err
 	}
@@ -185,6 +192,67 @@ func (q *Queries) ListFilesBySessionWithChildren(ctx context.Context, arg ListFi
 			&i.SessionID,
 			&i.Path,
 			&i.Content,
+			&i.Version,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listFilesBySessionWithChildren = `-- name: ListFilesBySessionWithChildren :many
+SELECT
+    id,
+    session_id,
+    path,
+    version,
+    created_at,
+    updated_at
+FROM files
+WHERE session_id = ?
+   OR session_id IN (SELECT id FROM sessions WHERE parent_session_id = ?)
+ORDER BY version ASC, created_at ASC
+`
+
+type ListFilesBySessionWithChildrenParams struct {
+	SessionID       string         `json:"session_id"`
+	ParentSessionID sql.NullString `json:"parent_session_id"`
+}
+
+type ListFilesBySessionWithChildrenRow struct {
+	ID        string `json:"id"`
+	SessionID string `json:"session_id"`
+	Path      string `json:"path"`
+	Version   int64  `json:"version"`
+	CreatedAt int64  `json:"created_at"`
+	UpdatedAt int64  `json:"updated_at"`
+}
+
+// Projects the per-version metadata only: the content blob of every
+// version is fetched by id where it is genuinely needed, so a session
+// switch does not read back megabytes of file bodies.
+func (q *Queries) ListFilesBySessionWithChildren(ctx context.Context, arg ListFilesBySessionWithChildrenParams) ([]ListFilesBySessionWithChildrenRow, error) {
+	rows, err := q.db.QueryContext(ctx, listFilesBySessionWithChildren, arg.SessionID, arg.ParentSessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListFilesBySessionWithChildrenRow{}
+	for rows.Next() {
+		var i ListFilesBySessionWithChildrenRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.SessionID,
+			&i.Path,
 			&i.Version,
 			&i.CreatedAt,
 			&i.UpdatedAt,

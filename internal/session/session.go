@@ -266,7 +266,7 @@ func (s *service) GetLast(ctx context.Context) (Session, error) {
 	if err != nil {
 		return Session{}, err
 	}
-	session := s.fromDBItem(dbSession)
+	session := fromListItem(dbSession)
 	s.applyEstimatedUsageState(&session)
 	return session, nil
 }
@@ -400,7 +400,7 @@ func (s *service) List(ctx context.Context) ([]Session, error) {
 	if err != nil {
 		return nil, err
 	}
-	return s.convertList(dbSessions), nil
+	return s.convertListRows(dbSessions), nil
 }
 
 // ListChildSessions returns the direct child sessions of parentSessionID.
@@ -422,6 +422,35 @@ func (s *service) convertList(dbSessions []db.Session) []Session {
 		s.applyEstimatedUsageState(&sessions[i])
 	}
 	return sessions
+}
+
+// convertListRows converts the projected rows of the session-list
+// queries and applies the in-memory estimated-usage state.
+func (s *service) convertListRows[R db.ListSessionsRow | db.GetLastSessionRow](rows []R) []Session {
+	sessions := make([]Session, len(rows))
+	for i, row := range rows {
+		sessions[i] = fromListItem(row)
+		s.applyEstimatedUsageState(&sessions[i])
+	}
+	return sessions
+}
+
+// fromListItem converts one projected session-list row, which carries
+// only the columns a list needs; the compaction summary, todos and goal
+// are left empty and read through Get when a caller wants them.
+func fromListItem[R db.ListSessionsRow | db.GetLastSessionRow](item R) Session {
+	row := db.ListSessionsRow(item)
+	return Session{
+		ID:               row.ID,
+		ParentSessionID:  row.ParentSessionID.String,
+		Title:            row.Title,
+		MessageCount:     row.MessageCount,
+		PromptTokens:     row.PromptTokens,
+		CompletionTokens: row.CompletionTokens,
+		Cost:             row.Cost,
+		CreatedAt:        row.CreatedAt,
+		UpdatedAt:        row.UpdatedAt,
+	}
 }
 
 // publishSessionUpdate re-fetches a session and publishes an UpdatedEvent so

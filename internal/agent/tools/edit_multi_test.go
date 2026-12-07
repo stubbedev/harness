@@ -25,6 +25,10 @@ func (m *mockHistoryService) CreateVersion(ctx context.Context, sessionID, path,
 	return history.File{}, nil
 }
 
+func (m *mockHistoryService) GetMany(ctx context.Context, ids []string) ([]history.File, error) {
+	return nil, nil
+}
+
 func (m *mockHistoryService) GetByPathAndSession(ctx context.Context, path, sessionID string) (history.File, error) {
 	return history.File{Path: path, Content: ""}, nil
 }
@@ -33,7 +37,7 @@ func (m *mockHistoryService) Get(ctx context.Context, id string) (history.File, 
 	return history.File{}, nil
 }
 
-func (m *mockHistoryService) ListBySessionWithChildren(ctx context.Context, sessionID string) ([]history.File, error) {
+func (m *mockHistoryService) ListBySessionWithChildren(ctx context.Context, sessionID string) ([]history.FileMetadata, error) {
 	return nil, nil
 }
 

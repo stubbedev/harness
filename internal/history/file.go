@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 
 	"github.com/google/uuid"
 	"github.com/stubbedev/harness/internal/db"
@@ -24,6 +25,19 @@ type File struct {
 	UpdatedAt int64
 }
 
+// FileMetadata is one version of a path's history without the content
+// blob. A session-file listing compares the first and last version of
+// each path, so it reads the metadata of every version and the content
+// only of those two.
+type FileMetadata struct {
+	ID        string
+	SessionID string
+	Path      string
+	Version   int64
+	CreatedAt int64
+	UpdatedAt int64
+}
+
 // Service manages file versions and history for sessions.
 type Service interface {
 	pubsub.Subscriber[File]
@@ -33,10 +47,15 @@ type Service interface {
 	CreateVersion(ctx context.Context, sessionID, path, content string) (File, error)
 
 	Get(ctx context.Context, id string) (File, error)
+	// GetMany returns the versions with the given ids in one query, so a
+	// caller that picked rows out of the metadata does not read their
+	// bodies one round trip at a time.
+	GetMany(ctx context.Context, ids []string) ([]File, error)
 	GetByPathAndSession(ctx context.Context, path, sessionID string) (File, error)
-	// ListBySessionWithChildren returns the file history for sessionID plus
-	// its direct child (subagent) sessions in a single query.
-	ListBySessionWithChildren(ctx context.Context, sessionID string) ([]File, error)
+	// ListBySessionWithChildren returns the per-version metadata of the
+	// file history for sessionID plus its direct child (subagent)
+	// sessions in a single query.
+	ListBySessionWithChildren(ctx context.Context, sessionID string) ([]FileMetadata, error)
 }
 
 type service struct {
@@ -93,6 +112,21 @@ func (s *service) created(dbFile db.File) File {
 	return file
 }
 
+func (s *service) GetMany(ctx context.Context, ids []string) ([]File, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	dbFiles, err := s.q.GetFilesByIDs(ctx, ids)
+	if err != nil {
+		return nil, fmt.Errorf("reading %d file versions: %w", len(ids), err)
+	}
+	out := make([]File, 0, len(dbFiles))
+	for _, dbFile := range dbFiles {
+		out = append(out, s.fromDBItem(dbFile))
+	}
+	return out, nil
+}
+
 func (s *service) Get(ctx context.Context, id string) (File, error) {
 	dbFile, err := s.q.GetFile(ctx, id)
 	if err != nil {
@@ -112,20 +146,29 @@ func (s *service) GetByPathAndSession(ctx context.Context, path, sessionID strin
 	return s.fromDBItem(dbFile), nil
 }
 
-// ListBySessionWithChildren returns the file history for sessionID plus the
-// file history of its direct child (subagent) sessions, in a single query
-// instead of one round trip per child.
-func (s *service) ListBySessionWithChildren(ctx context.Context, sessionID string) ([]File, error) {
-	dbFiles, err := s.q.ListFilesBySessionWithChildren(ctx, db.ListFilesBySessionWithChildrenParams{
+// ListBySessionWithChildren returns the per-version metadata of the file
+// history for sessionID plus the file history of its direct child
+// (subagent) sessions, in a single query instead of one round trip per
+// child. The content blob is left out; callers that need it read a
+// version back by id.
+func (s *service) ListBySessionWithChildren(ctx context.Context, sessionID string) ([]FileMetadata, error) {
+	rows, err := s.q.ListFilesBySessionWithChildren(ctx, db.ListFilesBySessionWithChildrenParams{
 		SessionID:       sessionID,
 		ParentSessionID: sql.NullString{String: sessionID, Valid: true},
 	})
 	if err != nil {
 		return nil, err
 	}
-	files := make([]File, len(dbFiles))
-	for i, dbFile := range dbFiles {
-		files[i] = s.fromDBItem(dbFile)
+	files := make([]FileMetadata, len(rows))
+	for i, row := range rows {
+		files[i] = FileMetadata{
+			ID:        row.ID,
+			SessionID: row.SessionID,
+			Path:      row.Path,
+			Version:   row.Version,
+			CreatedAt: row.CreatedAt,
+			UpdatedAt: row.UpdatedAt,
+		}
 	}
 	return files, nil
 }

@@ -120,16 +120,39 @@ func (q *Queries) DeleteSessions(ctx context.Context, ids []string) error {
 }
 
 const getLastSession = `-- name: GetLastSession :one
-SELECT id, parent_session_id, title, message_count, prompt_tokens, completion_tokens, cost, updated_at, created_at, summary_message_id, todos, compaction_summary, compaction_boundary_id, compaction_aged_id, goal
+SELECT
+    id,
+    parent_session_id,
+    title,
+    message_count,
+    prompt_tokens,
+    completion_tokens,
+    cost,
+    updated_at,
+    created_at
 FROM sessions
 WHERE parent_session_id IS NULL
 ORDER BY updated_at DESC, id DESC
 LIMIT 1
 `
 
-func (q *Queries) GetLastSession(ctx context.Context) (Session, error) {
+type GetLastSessionRow struct {
+	ID               string         `json:"id"`
+	ParentSessionID  sql.NullString `json:"parent_session_id"`
+	Title            string         `json:"title"`
+	MessageCount     int64          `json:"message_count"`
+	PromptTokens     int64          `json:"prompt_tokens"`
+	CompletionTokens int64          `json:"completion_tokens"`
+	Cost             float64        `json:"cost"`
+	UpdatedAt        int64          `json:"updated_at"`
+	CreatedAt        int64          `json:"created_at"`
+}
+
+// Projects only the columns a session list needs: the summary, todos and
+// goal blobs are read through GetSessionByID when a caller wants them.
+func (q *Queries) GetLastSession(ctx context.Context) (GetLastSessionRow, error) {
 	row := q.db.QueryRowContext(ctx, getLastSession)
-	var i Session
+	var i GetLastSessionRow
 	err := row.Scan(
 		&i.ID,
 		&i.ParentSessionID,
@@ -140,12 +163,6 @@ func (q *Queries) GetLastSession(ctx context.Context) (Session, error) {
 		&i.Cost,
 		&i.UpdatedAt,
 		&i.CreatedAt,
-		&i.SummaryMessageID,
-		&i.Todos,
-		&i.CompactionSummary,
-		&i.CompactionBoundaryID,
-		&i.CompactionAgedID,
-		&i.Goal,
 	)
 	return i, err
 }
@@ -260,23 +277,46 @@ func (q *Queries) ListSessionTree(ctx context.Context, id string) ([]string, err
 }
 
 const listSessions = `-- name: ListSessions :many
-SELECT id, parent_session_id, title, message_count, prompt_tokens, completion_tokens, cost, updated_at, created_at, summary_message_id, todos, compaction_summary, compaction_boundary_id, compaction_aged_id, goal
+SELECT
+    id,
+    parent_session_id,
+    title,
+    message_count,
+    prompt_tokens,
+    completion_tokens,
+    cost,
+    updated_at,
+    created_at
 FROM sessions
 WHERE parent_session_id IS NULL
 ORDER BY updated_at DESC, id DESC
 `
 
+type ListSessionsRow struct {
+	ID               string         `json:"id"`
+	ParentSessionID  sql.NullString `json:"parent_session_id"`
+	Title            string         `json:"title"`
+	MessageCount     int64          `json:"message_count"`
+	PromptTokens     int64          `json:"prompt_tokens"`
+	CompletionTokens int64          `json:"completion_tokens"`
+	Cost             float64        `json:"cost"`
+	UpdatedAt        int64          `json:"updated_at"`
+	CreatedAt        int64          `json:"created_at"`
+}
+
 // Every top-level session: the session picker lists and filters all of
-// them, and ID-prefix resolution matches against all of them.
-func (q *Queries) ListSessions(ctx context.Context) ([]Session, error) {
+// them, and ID-prefix resolution matches against all of them. Projects
+// only the columns a list needs; the summary, todos and goal blobs are
+// read through GetSessionByID when a caller wants them.
+func (q *Queries) ListSessions(ctx context.Context) ([]ListSessionsRow, error) {
 	rows, err := q.db.QueryContext(ctx, listSessions)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []Session{}
+	items := []ListSessionsRow{}
 	for rows.Next() {
-		var i Session
+		var i ListSessionsRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.ParentSessionID,
@@ -287,12 +327,6 @@ func (q *Queries) ListSessions(ctx context.Context) ([]Session, error) {
 			&i.Cost,
 			&i.UpdatedAt,
 			&i.CreatedAt,
-			&i.SummaryMessageID,
-			&i.Todos,
-			&i.CompactionSummary,
-			&i.CompactionBoundaryID,
-			&i.CompactionAgedID,
-			&i.Goal,
 		); err != nil {
 			return nil, err
 		}

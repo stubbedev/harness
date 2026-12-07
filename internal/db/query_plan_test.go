@@ -36,6 +36,68 @@ func requireNoFullScan(t *testing.T, details []string) {
 	}
 }
 
+// queryColumns returns the column names a query projects, without reading
+// any rows back.
+func queryColumns(t *testing.T, conn *sql.DB, query string, args ...any) []string {
+	t.Helper()
+	rows, err := conn.QueryContext(t.Context(), query, args...)
+	require.NoError(t, err)
+	defer rows.Close()
+	cols, err := rows.Columns()
+	require.NoError(t, err)
+	return cols
+}
+
+// TestSessionListQueriesProjectNoBlobs pins that the session-list queries
+// carry only the columns a list needs: the compaction summary, todos and
+// goal blobs are read through GetSessionByID when a caller wants them.
+func TestSessionListQueriesProjectNoBlobs(t *testing.T) {
+	t.Parallel()
+	conn, _, _ := newRoutedQueries(t)
+
+	for name, query := range map[string]string{
+		"ListSessions":   listSessions,
+		"GetLastSession": getLastSession,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			cols := queryColumns(t, conn, query)
+			for _, blob := range []string{"compaction_summary", "todos", "goal"} {
+				require.NotContains(t, cols, blob, "%s fetches %s", name, blob)
+			}
+			for _, want := range []string{"id", "title", "updated_at", "created_at"} {
+				require.Contains(t, cols, want, "%s drops %s", name, want)
+			}
+		})
+	}
+}
+
+// TestFileListQueryOmitsContent pins that the session file listing reads
+// per-version metadata only, never the content blob of every version.
+func TestFileListQueryOmitsContent(t *testing.T) {
+	t.Parallel()
+	conn, _, _ := newRoutedQueries(t)
+
+	cols := queryColumns(t, conn, listFilesBySessionWithChildren, "p", "p")
+	require.NotContains(t, cols, "content")
+	for _, want := range []string{"id", "session_id", "path", "version", "created_at", "updated_at"} {
+		require.Contains(t, cols, want)
+	}
+}
+
+// TestCreateFileNextVersionSeeksTheSession pins that the next-version insert
+// scopes its max lookup to the session, so one session's edits do not
+// advance another's version sequence, and that the lookup seeks an index.
+func TestCreateFileNextVersionSeeksTheSession(t *testing.T) {
+	t.Parallel()
+	conn, _, _ := newRoutedQueries(t)
+
+	details := queryPlan(t, conn, createFileNextVersion, "id", "session", "/a.go", "body")
+	plan := strings.Join(details, "\n")
+	require.NotContains(t, plan, "SCAN f", "the version lookup scans every session:\n%s", plan)
+	require.Contains(t, plan, "session_id=?", "the lookup does not constrain the session:\n%s", plan)
+}
+
 // TestHotQueriesUseTheirIndexes pins the plans of the session-list,
 // session-tree, prompt-history, message-write and checkpoint queries, so
 // a schema or query change that turns one back into a table scan or a
