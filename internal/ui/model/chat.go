@@ -1118,9 +1118,10 @@ type SearchHit struct {
 	Width int
 }
 
-// searchScan is one pass of a search over the transcript. It is captured
-// on the update loop, which only copies item references, so the rendering
-// and matching that make a pass expensive happen in a command instead.
+// searchScan is one pass of a search over the transcript, taken in
+// batches: each step renders the items the budget allows, so a long
+// transcript neither blocks a keystroke nor renders its items anywhere but
+// the update loop that owns them.
 type searchScan struct {
 	// query is what this pass looks for, so a pass for a query the user
 	// has already typed past is recognisable the moment it lands.
@@ -1129,7 +1130,16 @@ type searchScan struct {
 	transcript uint64
 	width      int
 	items      []searchScanItem
+	// next is the first item this pass has not matched yet, and hits are
+	// what it has matched so far, in reading order.
+	next int
+	hits []SearchHit
 }
+
+// searchScanBudget is how long one batch may render for: enough that a
+// search is usable within a frame or two, short enough that typing stays
+// responsive on a long transcript.
+const searchScanBudget = 4 * time.Millisecond
 
 // searchScanItem is one item a pass renders, with the ID its hits carry.
 type searchScanItem struct {
@@ -1154,32 +1164,44 @@ func (m *Chat) newSearchScan() searchScan {
 	return scan
 }
 
-// find returns every place the scan's query occurs in the transcript it
-// captured, in reading order: item by item, line by line, left to right.
-// It matches the rendered lines rather than the message data, so a hit is
-// always something the transcript actually shows, and it runs the shared
-// case-insensitive substring matcher.
-func (s searchScan) find() []SearchHit {
-	if s.query == "" {
-		return nil
+// step matches as much of the remaining transcript as the budget allows
+// and reports whether the pass is complete. The rendering happens on the
+// update loop, which owns the items: a pass that rendered them from a
+// command would race every streaming append and every repaint that shares
+// their caches.
+func (s *searchScan) step(budget time.Duration) bool {
+	deadline := time.Now().Add(budget)
+	for s.next < len(s.items) {
+		item := s.items[s.next]
+		s.next++
+		s.hits = append(s.hits, matchItem(item, s.width, s.query)...)
+		if time.Now().After(deadline) {
+			break
+		}
+	}
+	return s.next >= len(s.items)
+}
+
+// matchItem returns every place the query occurs in one item, line by
+// line, left to right. It matches the rendered lines rather than the
+// message data, so a hit is always something the transcript actually
+// shows, and it runs the shared case-insensitive substring matcher.
+func matchItem(it searchScanItem, width int, query string) []SearchHit {
+	var rendered string
+	if rr, ok := it.item.(list.RawRenderable); ok {
+		rendered = rr.RawRender(width)
+	} else {
+		rendered = it.item.Render(width)
 	}
 	var hits []SearchHit
-	for _, it := range s.items {
-		var rendered string
-		if rr, ok := it.item.(list.RawRenderable); ok {
-			rendered = rr.RawRender(s.width)
-		} else {
-			rendered = it.item.Render(s.width)
-		}
-		for lineNo, line := range strings.Split(rendered, "\n") {
-			plain := ansi.Strip(line)
-			for _, rng := range completions.Ranges(plain, s.query) {
-				start, end := list.BytePosToVisibleCharPos(plain, rng)
-				if end <= start {
-					continue
-				}
-				hits = append(hits, SearchHit{Item: it.id, Line: lineNo, Col: start, Width: end - start})
+	for lineNo, line := range strings.Split(rendered, "\n") {
+		plain := ansi.Strip(line)
+		for _, rng := range completions.Ranges(plain, query) {
+			start, end := list.BytePosToVisibleCharPos(plain, rng)
+			if end <= start {
+				continue
 			}
+			hits = append(hits, SearchHit{Item: it.id, Line: lineNo, Col: start, Width: end - start})
 		}
 	}
 	return hits
@@ -1220,13 +1242,12 @@ type transcriptSearch struct {
 	current int
 }
 
-// searchScanMsg carries a finished scan back to the update loop. It names
-// its scan by identity rather than by a number: the search holds the one
-// scan it waits for, so a result from any other scan is not that value and
-// cannot be installed in its place.
+// searchScanMsg asks the update loop for the next batch of a pass. It
+// names its scan by identity rather than by a number: the search holds the
+// one scan it waits for, so a message for any other scan is not that value
+// and cannot advance it.
 type searchScanMsg struct {
 	scan *searchScan
-	hits []SearchHit
 }
 
 // active reports whether a search is open or submitted, and so whether
@@ -1289,16 +1310,16 @@ func (m *UI) requestSearchScan() tea.Cmd {
 	return m.runSearchScan(&scan)
 }
 
-// runSearchScan is the command that performs a captured scan off the update
-// loop.
+// runSearchScan is the command that asks for the next batch of a pass. It
+// carries no work: the rendering belongs to the update loop.
 func (m *UI) runSearchScan(scan *searchScan) tea.Cmd {
-	return func() tea.Msg {
-		return searchScanMsg{scan: scan, hits: scan.find()}
-	}
+	return func() tea.Msg { return searchScanMsg{scan: scan} }
 }
 
-// installSearchScan takes a scan's hits as the search's, unless the search
-// has moved on since it asked for them.
+// installSearchScan takes the next batch of a scan, unless the search has
+// moved on since it asked for it. The hits found so far are installed as
+// they arrive, so a long transcript fills its results in progressively
+// rather than showing nothing until the whole pass is done.
 func (m *UI) installSearchScan(msg searchScanMsg) tea.Cmd {
 	s := &m.transcriptSearch
 	if s.scan != msg.scan {
@@ -1306,23 +1327,35 @@ func (m *UI) installSearchScan(msg searchScanMsg) tea.Cmd {
 		// there is no state left for its hits to describe.
 		return nil
 	}
-	s.scan = nil
 	if msg.scan.transcript != m.chat.transcriptGen || msg.scan.query != s.displayQuery() {
 		// The transcript was replaced or the query typed on while the
 		// scan ran: its hits describe neither what is on screen now nor
 		// what the search is looking for, so scan again for the current
 		// pair.
+		s.scan = nil
 		return m.requestSearchScan()
 	}
-	s.hits = msg.hits
+
+	done := msg.scan.step(searchScanBudget)
+	first := s.hitsIn != msg.scan.transcript || len(s.hits) == 0
+	s.hits = msg.scan.hits
 	s.hitsIn = msg.scan.transcript
-	s.current = 0
+	if !done {
+		m.updateSearchStatus()
+		if first && len(s.hits) > 0 {
+			return tea.Batch(m.runSearchScan(msg.scan), m.chat.ShowSearchHit(s.hits[0]))
+		}
+		return m.runSearchScan(msg.scan)
+	}
+
+	s.scan = nil
+	s.current = min(s.current, max(len(s.hits)-1, 0))
 	m.updateSearchStatus()
 	if len(s.hits) == 0 {
 		m.chat.ClearSearchHighlight()
 		return nil
 	}
-	return m.chat.ShowSearchHit(s.hits[0])
+	return m.chat.ShowSearchHit(s.hits[s.current])
 }
 
 // searchHits returns the hits that still name rows of the transcript on

@@ -1,10 +1,14 @@
 package model
 
 import (
+	"fmt"
+	"strings"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/stretchr/testify/require"
+	"github.com/stubbedev/harness/internal/ui/chat"
 )
 
 // drainSearch runs a command tree the way the Bubble Tea runtime would and
@@ -52,11 +56,45 @@ func searchTestUI(t *testing.T) *UI {
 	return u
 }
 
-// scanHits runs one scan over the transcript as it stands.
+// scanHits runs one scan over the transcript as it stands, batch by
+// batch, the way the update loop does.
 func scanHits(u *UI, query string) []SearchHit {
 	scan := u.chat.newSearchScan()
 	scan.query = query
-	return scan.find()
+	for !scan.step(searchScanBudget) {
+	}
+	return scan.hits
+}
+
+// TestSearchScanTakesBatches pins that a pass is taken in batches on the
+// update loop: a step renders for a bounded time and leaves the rest of
+// the transcript for the next message, so a keystroke never waits for a
+// whole transcript to be rendered. Rendering items anywhere but the update
+// loop would race every streaming append.
+func TestSearchScanTakesBatches(t *testing.T) {
+	t.Parallel()
+
+	u := newFrameTestUI(t)
+	items := make([]chat.MessageItem, 0, 200)
+	for i := range 200 {
+		items = append(items, testMessageItem{id: fmt.Sprintf("%d", i), text: "alpha " + strings.Repeat("text ", 40)})
+	}
+	u.chat.SetMessages("", items...)
+	u.updateLayoutAndSize()
+
+	scan := u.chat.newSearchScan()
+	scan.query = "alpha"
+
+	done := scan.step(time.Microsecond)
+	require.False(t, done, "one microsecond cannot render 200 items")
+	require.Positive(t, scan.next, "the step rendered what it could")
+	require.Less(t, scan.next, len(scan.items), "and left the rest for the next one")
+	require.Len(t, scan.hits, scan.next, "the hits found so far are a prefix of the pass")
+
+	for !done {
+		done = scan.step(searchScanBudget)
+	}
+	require.Len(t, scan.hits, 200, "every item is matched once the pass completes")
 }
 
 // TestTranscriptSearchFindsEveryMatch pins match finding: every
@@ -217,7 +255,7 @@ func TestTranscriptSearchSupersededScanIsDiscarded(t *testing.T) {
 
 	// The stale result lands after the search is gone: it installs nothing
 	// and paints nothing.
-	u.Update(searchScanMsg{scan: stale, hits: stale.find()})
+	u.Update(searchScanMsg{scan: stale})
 	require.Empty(t, u.transcriptSearch.hits)
 	require.False(t, u.transcriptSearch.active())
 	require.False(t, u.chat.HasHighlight())
@@ -238,7 +276,7 @@ func TestTranscriptSearchSupersededScanIsDiscarded(t *testing.T) {
 	before := u.searchHits()
 	require.NotEmpty(t, before)
 
-	u.Update(searchScanMsg{scan: first, hits: first.find()})
+	u.Update(searchScanMsg{scan: first})
 	require.Equal(t, before, u.searchHits(), "the superseded pass did not replace the hits")
 	require.Equal(t, "a", u.transcriptSearch.displayQuery())
 }
