@@ -196,9 +196,14 @@ type shellDescriptionData struct {
 	DefaultRows     int
 	DefaultCols     int
 	Shell           string
+	// WorkingDir is where every session starts. The model is told this
+	// because a harness that does not say where it runs invites a `cd`
+	// onto the front of every command, which is tokens spent restating
+	// what the tool already guarantees.
+	WorkingDir string
 }
 
-func shellDescription(shell string) string {
+func shellDescription(shell, workingDir string) string {
 	descRows, descCols := term.DefaultSize()
 	var out bytes.Buffer
 	if err := shellDescriptionTpl.Execute(&out, shellDescriptionData{
@@ -210,6 +215,9 @@ func shellDescription(shell string) string {
 		// PowerShell, but not which one it has. The tool is only built
 		// when one was identified, so there is always an answer here.
 		Shell: filepath.Base(shell),
+		// A path the model can reason about: the same spelling the
+		// prompt's <env> block uses.
+		WorkingDir: filepath.ToSlash(workingDir),
 	}); err != nil {
 		// this should never happen.
 		panic("failed to execute shell description template: " + err.Error())
@@ -332,7 +340,7 @@ func NewShellTool(workingDir, owner string, questions question.Service, tracker 
 	// type into, reset or pollute another's.
 	return fantasy.NewParallelAgentTool(
 		ShellToolName,
-		shellDescription(shellPath),
+		shellDescription(shellPath, workingDir),
 		func(ctx context.Context, params ShellParams, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
 			// Determine working directory
 			// A relative working_dir is relative to the workspace, not to
