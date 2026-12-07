@@ -197,8 +197,13 @@ anchor, follow) around every replacement (`model/chat_view_state.go`).
 Expansion lives only behind `Expandable.SetExpansionLevel`, which both
 the toggles and the restore go through. In an agent's session
 the editor steers the agent via `Workspace.SteerAgent`; a pinned `Main
-Agent` row and escape switch back. Rows are removed when the run
-finishes. A background shell job (`run_in_background`) gets a row of
+Agent` row and escape switch back. A run that completes leaves the
+strip; one that ends without completing (failed, cancelled, interrupted)
+keeps its row so it cannot vanish unannounced and can still be resumed,
+and every such row is dismissable: escape drops the row under the cursor
+and `x` drops them all. The rule is one predicate, `RunStatus.IsLive`;
+a row that is not live is a row the user can get rid of. A background
+shell job gets a row of
 its own after the dispatch rows, in the same columns — job icon, the
 type `job`, the command and the elapsed time — fed by `Workspace.RunningJobs` and reaped when the feed
 reports a terminal state; it is not a session, so activating it does

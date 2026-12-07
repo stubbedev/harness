@@ -111,6 +111,8 @@ type KeyMap struct {
 		ScrollRight     key.Binding
 		BackgroundTasks key.Binding
 		ResumeAgent     key.Binding
+		// DismissFinished clears every settled subagent row at once.
+		DismissFinished key.Binding
 
 		// Search starts a search over the transcript's rendered text;
 		// SearchNext and SearchPrev walk its matches once the query is
@@ -501,6 +503,10 @@ func DefaultKeyMap() KeyMap {
 		key.WithKeys("r"),
 		key.WithHelp("r", "resume agent"),
 	)
+	km.Chat.DismissFinished = key.NewBinding(
+		key.WithKeys("x"),
+		key.WithHelp("x", "dismiss finished"),
+	)
 	km.Chat.Search = key.NewBinding(
 		key.WithKeys("/"),
 		key.WithHelp("/", "search transcript"),
@@ -857,6 +863,7 @@ func (km *KeyMap) keybindActions() map[string]*key.Binding {
 		"chat.scroll_right":           &km.Chat.ScrollRight,
 		"chat.background_tasks":       &km.Chat.BackgroundTasks,
 		"chat.resume_agent":           &km.Chat.ResumeAgent,
+		"chat.dismiss_finished":       &km.Chat.DismissFinished,
 		"chat.search":                 &km.Chat.Search,
 		"chat.search_next":            &km.Chat.SearchNext,
 		"chat.search_prev":            &km.Chat.SearchPrev,
@@ -1046,7 +1053,7 @@ func (km *KeyMap) HelpGroups() []HelpGroup {
 			"chat.half_page_down", "chat.half_page_up", "chat.home", "chat.end",
 			"chat.end_follow", "chat.copy", "chat.clear_highlight", "chat.expand",
 			"chat.dig_in", "chat.scroll_left", "chat.scroll_right",
-			"chat.background_tasks", "chat.resume_agent", "chat.search",
+			"chat.background_tasks", "chat.resume_agent", "chat.dismiss_finished", "chat.search",
 			"chat.search_next", "chat.search_prev",
 		}},
 		{Title: "Dialog", Actions: []string{

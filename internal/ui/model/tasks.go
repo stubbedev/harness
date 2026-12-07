@@ -185,6 +185,26 @@ func (m *UI) resolveAgentTaskResult(tr message.ToolResult) bool {
 	return true
 }
 
+// dismissFinishedTasks drops every settled row. A run that ended without
+// completing keeps its row until it is acknowledged, and acknowledging
+// several of them should not mean walking the strip.
+func (m *UI) dismissFinishedTasks() tea.Cmd {
+	settled := make([]string, 0, len(m.agentTasks))
+	for _, task := range m.agentTasks {
+		if !task.status.IsLive() {
+			settled = append(settled, task.toolCallID)
+		}
+	}
+	if len(settled) == 0 {
+		return util.ReportInfo("Nothing finished to dismiss")
+	}
+	for _, toolCallID := range settled {
+		m.reapAgentTask(toolCallID)
+	}
+	m.updateLayoutAndSize()
+	return m.leaveVanishedTasks()
+}
+
 // reapAgentTask removes a finished task from the strip and marks the
 // dispatch as settled so late assistant-message updates for the same
 // tool call cannot re-register it. Focus on a strip the reap empties
@@ -1022,10 +1042,12 @@ func (m *UI) handleTaskKey(msg tea.KeyPressMsg) (bool, tea.Cmd) {
 		return true, m.activateTaskAtCursor()
 	case key.Matches(msg, m.keyMap.Chat.ResumeAgent):
 		return true, m.resumeTaskAtCursor()
+	case key.Matches(msg, m.keyMap.Chat.DismissFinished):
+		return true, m.dismissFinishedTasks()
 	case key.Matches(msg, m.keyMap.Chat.ClearHighlight):
-		// A failed row is kept so it cannot vanish unannounced; escape
-		// is how the user dismisses it.
-		if row := m.taskRowAt(m.taskCursor); row.task != nil && row.task.status == subagents.StatusFailed {
+		// A settled row is kept so the run cannot vanish unannounced
+		// and can still be resumed; escape is how it is acknowledged.
+		if row := m.taskRowAt(m.taskCursor); row.task != nil && !row.task.status.IsLive() {
 			m.reapAgentTask(row.task.toolCallID)
 			m.updateLayoutAndSize()
 			return true, m.leaveVanishedTasks()
@@ -1173,19 +1195,9 @@ func (m *UI) renderTasks(width int, now time.Time) string {
 // by the agents when there are any and by the jobs when they are all
 // the strip holds.
 func tasksHeader(t *styles.Styles, tasks []*agentTask, jobs, indent int) string {
-	running, retrying, interrupted, failed := 0, 0, 0, 0
+	counts := make(map[subagents.RunStatus]int, len(subagents.RunStatuses()))
 	for _, task := range tasks {
-		switch task.status {
-		case subagents.StatusRunning:
-			running++
-		case subagents.StatusRetrying:
-			retrying++
-		case subagents.StatusInterrupted:
-			interrupted++
-		case subagents.StatusFailed:
-			failed++
-		default:
-		}
+		counts[task.status]++
 	}
 	dim := t.Resource.AdditionalText
 	header := strings.Repeat(" ", indent)
@@ -1194,17 +1206,10 @@ func tasksHeader(t *styles.Styles, tasks []*agentTask, jobs, indent int) string 
 		return header + t.Resource.Heading.Render("Jobs") + dim.Render(fmt.Sprintf("%s%d running", separator, jobs))
 	}
 	header += t.Resource.Heading.Render("Agents")
-	if running > 0 {
-		header += dim.Render(fmt.Sprintf("%s%d running", separator, running))
-	}
-	if retrying > 0 {
-		header += dim.Render(fmt.Sprintf("%s%d retrying", separator, retrying))
-	}
-	if interrupted > 0 {
-		header += dim.Render(fmt.Sprintf("%s%d interrupted", separator, interrupted))
-	}
-	if failed > 0 {
-		header += dim.Render(fmt.Sprintf("%s%d failed", separator, failed))
+	for _, status := range subagents.RunStatuses() {
+		if n := counts[status]; n > 0 {
+			header += dim.Render(fmt.Sprintf("%s%d %s", separator, n, status))
+		}
 	}
 	switch {
 	case jobs == 1:
@@ -1273,14 +1278,8 @@ func (m *UI) visibleTaskCells(start, end int, now time.Time) []taskCells {
 			}
 			c.tokens = common.FormatSubagentTokenCount(info.PromptTokens, info.CompletionTokens)
 		}
-		if task.status == subagents.StatusRetrying {
-			c.activity = "retrying"
-		}
-		if task.status == subagents.StatusInterrupted {
-			c.activity = "interrupted"
-		}
-		if task.status == subagents.StatusFailed {
-			c.activity = "failed"
+		if label := task.status.Label(); label != "" {
+			c.activity = label
 		}
 		// A settled row measures to when it ended, so its elapsed time
 		// does not keep growing after the run is over.

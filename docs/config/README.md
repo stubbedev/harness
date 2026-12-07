@@ -522,6 +522,7 @@ rewind picker. `editor.escape` only leaves prompt-history browsing.
 | `chat.copy` | `c`, `y`, `C`, `Y` |
 | `chat.details` | `ctrl+d` |
 | `chat.dig_in` | `enter` |
+| `chat.dismiss_finished` | `x` |
 | `chat.down` | `down`, `ctrl+j`, `j` |
 | `chat.down_one_item` | `shift+down`, `J` |
 | `chat.end` | `G`, `end` |

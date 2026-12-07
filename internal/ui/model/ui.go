@@ -3289,6 +3289,7 @@ func (m *UI) ShortHelp() []key.Binding {
 				k.Chat.UpDown,
 				k.Chat.Expand,
 				k.Chat.ResumeAgent,
+				k.Chat.DismissFinished,
 				k.Chat.ClearHighlight,
 			)
 		default:
@@ -3429,6 +3430,7 @@ func (m *UI) FullHelp() [][]key.Binding {
 					k.Chat.UpDown,
 					k.Chat.Expand,
 					k.Chat.ResumeAgent,
+					k.Chat.DismissFinished,
 				},
 				[]key.Binding{
 					k.Chat.ClearHighlight,
