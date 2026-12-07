@@ -278,6 +278,11 @@ type UI struct {
 	// resize recomputes its position. See landing.go.
 	landingMarkSize image.Point
 	landingMarkView string
+
+	// landingViewMemo caches the assembled landing block against the
+	// inputs it is built from, so a repaint that changes nothing visible
+	// reuses it instead of re-measuring every line through lipgloss.
+	landingViewMemo landingViewMemo
 	landingRecent   landingRecentSessions
 
 	// mouseEnabled controls whether Bubble Tea mouse reporting is active.

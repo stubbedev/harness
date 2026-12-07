@@ -32,6 +32,27 @@ type landingRecentSessions struct {
 	selected int
 }
 
+// landingViewKey is exactly the set of inputs landingView assembles the
+// block from. Two frames with equal keys produce byte-identical output,
+// so the memo can hand back the previous render.
+type landingViewKey struct {
+	width  int
+	height int
+	info   string
+	recent string
+	mark   string
+}
+
+// landingViewMemo is the last assembled landing block and the key it was
+// built from. Invalidation is a key comparison, not a counter bumped at
+// the call sites: the block is recomputed if and only if an input that
+// feeds it changed.
+type landingViewMemo struct {
+	key   landingViewKey
+	view  string
+	valid bool
+}
+
 // Set replaces the list with the workspace's sessions. A reload keeps the
 // cursor on the same session when it is still there and otherwise falls
 // back to the head, so a refresh never moves the selection under the
@@ -117,6 +138,11 @@ func (m *UI) selectedLargeModel() *workspace.AgentModel {
 // The mark's placement is cached against the terminal size: typing
 // grows the editor and shrinks the main area, and the mark must not
 // re-center on every keystroke - only a resize recomputes it.
+//
+// The assembled block is memoized too, keyed by the inputs it is built
+// from (see landingViewKey), so a repaint that changes nothing visible
+// on the landing screen reuses the previous render rather than paying
+// lipgloss's per-line re-measurement again.
 func (m *UI) landingView() string {
 	t := m.com.Styles
 	width := m.layout.main.Dx()
@@ -147,18 +173,34 @@ func (m *UI) landingView() string {
 		})
 		m.landingMarkView = lipgloss.Place(width, max(0, remainingHeightArea.Dy()), lipgloss.Center, lipgloss.Center, mark)
 	}
-	content := m.landingMarkView
+	memo := &m.landingViewMemo
+	key := landingViewKey{
+		width:  width,
+		height: m.layout.main.Dy() - 1,
+		info:   infoSection,
+		recent: recent,
+		mark:   m.landingMarkView,
+	}
+	if memo.valid && memo.key == key {
+		return memo.view
+	}
+
 	sections := []string{infoSection}
 	if recent != "" {
 		sections = append(sections, recent)
 	}
-	sections = append(sections, content)
+	sections = append(sections, m.landingMarkView)
 
-	return lipgloss.NewStyle().
+	view := lipgloss.NewStyle().
 		Width(width).
 		Height(m.layout.main.Dy() - 1).
 		PaddingTop(1).
 		Render(
 			lipgloss.JoinVertical(lipgloss.Left, sections...),
 		)
+
+	memo.key = key
+	memo.view = view
+	memo.valid = true
+	return view
 }

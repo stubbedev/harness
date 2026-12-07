@@ -97,9 +97,36 @@ func TestLandingMarkHoldsPositionAcrossEditorGrowth(t *testing.T) {
 	require.Equal(t, image.Pt(u.width, u.height), u.landingMarkSize, "a resize recomputes the cached placement")
 }
 
-// TestLandingMarkCentered pins the landing page: the block-letter mark is
-// horizontally centered in the main area, replacing the old LSP/MCP/skills
-// columns.
+// TestLandingViewMemoized pins the landing block cache: a repaint that
+// changes nothing visible is served from the memo, while a resize
+// rebuilds the block. Rebuilding re-measures every line through lipgloss,
+// which is the whole cost of a landing frame, so the repeat is pinned by
+// what it allocates.
+func TestLandingViewMemoized(t *testing.T) {
+	// Not parallel: AllocsPerRun measures the whole process.
+	u := newTestUI()
+	u.keyMap = DefaultKeyMap()
+	u.state = uiLanding
+	u.com.Workspace = &testWorkspace{cfg: &config.Config{}}
+	u.updateLayoutAndSize()
+
+	first := u.landingView()
+	repeat := testing.AllocsPerRun(5, func() { _ = u.landingView() })
+	require.Less(t, repeat, 120.0,
+		"a repaint with unchanged inputs costs %.0f allocations; assembling the block from scratch costs about twice that", repeat)
+
+	// A wider terminal is a real input change: it must rebuild and differ.
+	u.width += 20
+	u.updateLayoutAndSize()
+	require.NotEqual(t, first, u.landingView(), "a resize renders a different block")
+
+	// And the memo is keyed, not order-dependent: the original size
+	// renders the original block again.
+	u.width -= 20
+	u.updateLayoutAndSize()
+	require.Equal(t, first, u.landingView())
+}
+
 func TestLandingMarkCentered(t *testing.T) {
 	t.Parallel()
 
