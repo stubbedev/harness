@@ -64,13 +64,20 @@ type Status struct {
 	// message can be recognised as stale (see ExpireInfoMsg).
 	gen uint64
 
-	// helpLine memoizes the keymap's rendered help line. Draw runs on
-	// every frame, and help.View plus its styling ran on each one;
-	// the line is rebuilt only when an input to it changed, and every
-	// input lives in helpKey.
-	helpLine string
-	helpKey  statusHelpKey
-	helpSet  bool
+	// helpRendered memoizes the keymap's help block: the help line with
+	// the wrapper style applied. Draw runs on every frame, and help.View
+	// plus that styling ran on each one; the block is rebuilt only when
+	// an input to it changed, and every input lives in helpKey.
+	helpRendered string
+	helpRows     int
+	helpKey      statusHelpKey
+	helpSet      bool
+
+	// The decoded form of each block, so a frame that changed nothing
+	// blits cells instead of re-parsing ANSI. See drawBlock.
+	helpDraw  drawCache
+	errorDraw drawCache
+	toastDraw drawCache
 
 	// toastLine and errorLine memoize each lane's rendered rows on the
 	// message, the width and the lane's styles, so a steady frame does
@@ -238,19 +245,53 @@ func (s *Status) ToggleHelp() {
 // and an error cannot push a note away.
 func (s *Status) Draw(scr uv.Screen, area uv.Rectangle) {
 	width := area.Dx()
-	helpView := s.com.Styles.Status.Help.Render(s.helpView(width))
-	helpRows := lipgloss.Height(helpView)
-	uv.NewStyledString(helpView).Draw(scr, bottomRect(area, helpRows))
+	helpBlock, helpRows := s.helpBlock(width)
+	s.drawBlock(scr, bottomRect(area, helpRows), helpBlock, &s.helpDraw)
 
 	// A block taller than its rect is clipped by the draw itself, so a
 	// terminal too short for the reserved rows loses the error's tail
 	// rather than the hints.
 	if errLine := s.laneLine(laneError, s.err, width); errLine.rows > 0 {
-		uv.NewStyledString(errLine.text).Draw(scr, bottomRect(area, helpRows+errLine.rows))
+		s.drawBlock(scr, bottomRect(area, helpRows+errLine.rows), errLine.text, &s.errorDraw)
 	}
 	if toast := s.laneLine(laneToast, s.msg, width); toast.rows > 0 {
-		uv.NewStyledString(toast.text).Draw(scr, bottomRect(area, 1))
+		s.drawBlock(scr, bottomRect(area, 1), toast.text, &s.toastDraw)
 	}
+}
+
+// drawBlock draws a block whose text is unchanged on most frames. Decoding
+// its ANSI is the expensive half of drawing it, so the decoded form is kept
+// per block and blitted until the text changes; a screen that reports no
+// width method takes the plain path.
+func (s *Status) drawBlock(scr uv.Screen, area uv.Rectangle, text string, cache *drawCache) {
+	method, ok := scr.WidthMethod().(ansi.Method)
+	if !ok {
+		uv.NewStyledString(text).Draw(scr, area)
+		return
+	}
+	cache.decode(text, method)
+	drawCachedBuffer(scr, area, cache.buf)
+}
+
+// helpBlock returns the hint block and its height, rendered once per change
+// of width, bindings or theme: the wrapper style re-measures every line it
+// is handed, so rendering it on every frame was the bulk of drawing the
+// status bar.
+func (s *Status) helpBlock(width int) (string, int) {
+	key := statusHelpKey{
+		width:     width,
+		helpWidth: s.help.Width(),
+		showAll:   s.help.ShowAll,
+		binds:     s.bindsToken(),
+		styles:    s.stylesToken(),
+	}
+	if !s.helpSet || s.helpKey != key {
+		s.helpRendered = s.com.Styles.Status.Help.Render(s.help.View(s.helpKm))
+		s.helpRows = lipgloss.Height(s.helpRendered)
+		s.helpKey = key
+		s.helpSet = true
+	}
+	return s.helpRendered, s.helpRows
 }
 
 // laneLine returns a lane's rendered rows for the given message, memoized
@@ -354,24 +395,6 @@ func (s *Status) laneStyleToken(lane statusLane, t util.InfoType) uint64 {
 		msgStyle.GetForeground(), msgStyle.GetBackground(),
 		msgStyle.GetPaddingLeft(), msgStyle.GetPaddingRight())
 	return h.Sum64()
-}
-
-// helpView returns the keymap's help line for a draw area of the given
-// width, memoized across frames (see statusHelpKey).
-func (s *Status) helpView(width int) string {
-	key := statusHelpKey{
-		width:     width,
-		helpWidth: s.help.Width(),
-		showAll:   s.help.ShowAll,
-		binds:     s.bindsToken(),
-		styles:    s.stylesToken(),
-	}
-	if !s.helpSet || s.helpKey != key {
-		s.helpLine = s.help.View(s.helpKm)
-		s.helpKey = key
-		s.helpSet = true
-	}
-	return s.helpLine
 }
 
 // bindsToken folds the live keymap's hint state into one number: every

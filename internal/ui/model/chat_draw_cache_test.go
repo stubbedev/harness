@@ -27,7 +27,7 @@ func renderToBuffer(t *testing.T, c *Chat, w, h int) string {
 }
 
 // TestChatDrawCache_HitOnIdenticalRender asserts that two consecutive Draws
-// against the same list output reuse the same chatDrawCache rather than
+// against the same list output reuse the same drawCache rather than
 // allocating a fresh one. Both the wrapper pointer and the embedded
 // RenderBuffer pointer must be stable across the second Draw — that's what
 // proves no re-decoding happened.
@@ -138,7 +138,7 @@ func TestChatDrawCache_BoundedSize(t *testing.T) {
 	w, h := 80, 20
 
 	// Cycle through several distinct list outputs and confirm that
-	// drawCache is still a single *chatDrawCache pointing at the most
+	// drawCache is still a single *drawCache pointing at the most
 	// recent rendered string each time.
 	for i := range 5 {
 		u.chat.SetMessages("",
@@ -154,7 +154,7 @@ func TestChatDrawCache_BoundedSize(t *testing.T) {
 	// Sanity: the type of drawCache is a single pointer, not a slice/map.
 	// This is enforced at compile time but checking it explicitly here
 	// keeps the bounded-size invariant visible to future readers.
-	require.IsType(t, (*chatDrawCache)(nil), u.chat.drawCache)
+	require.IsType(t, (*drawCache)(nil), u.chat.drawCache)
 }
 
 // freshStyledRender renders the same string through uv.NewStyledString into

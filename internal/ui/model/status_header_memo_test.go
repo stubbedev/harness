@@ -15,6 +15,12 @@ import (
 	"github.com/stubbedev/harness/internal/ui/common"
 )
 
+// helpText is the rendered help block whose memo the tests below pin.
+func helpText(s *Status, width int) string {
+	text, _ := s.helpBlock(width)
+	return text
+}
+
 // flipKM is a help.KeyMap whose hint description changes at runtime,
 // the way the real UI's hints follow mode and focus. help.View output
 // therefore changes without the keymap identity changing, which is
@@ -44,20 +50,20 @@ func TestStatusHelpViewMemoInvalidation(t *testing.T) {
 	s := NewStatus(com, km)
 	s.SetWidth(120)
 
-	first := s.helpView(120)
+	first := helpText(s, 120)
 	require.Contains(t, ansi.Strip(first), "focus editor")
-	require.Equal(t, first, s.helpView(120), "an unchanged state must be served from the memo")
+	require.Equal(t, first, helpText(s, 120), "an unchanged state must be served from the memo")
 
 	// The keymap's hint text changed; the keymap itself did not.
 	km.desc = "focus chat"
-	changed := s.helpView(120)
+	changed := helpText(s, 120)
 	require.Contains(t, ansi.Strip(changed), "focus chat")
 	require.NotContains(t, ansi.Strip(changed), "focus editor")
 
 	// ShowAll flips to the full help view, which shows the extra
 	// column the short view hides.
 	s.ToggleHelp()
-	full := s.helpView(120)
+	full := helpText(s, 120)
 	require.NotEqual(t, changed, full)
 	require.Contains(t, ansi.Strip(full), "?")
 
@@ -65,18 +71,18 @@ func TestStatusHelpViewMemoInvalidation(t *testing.T) {
 	// theme pads the help view by one column on each side).
 	s.ToggleHelp()
 	s.SetWidth(12)
-	truncated := s.helpView(12)
+	truncated := helpText(s, 12)
 	require.NotEqual(t, changed, truncated, "the width is part of the memo key")
 	require.Contains(t, ansi.Strip(truncated), "…", "the line truncates to the draw width")
 
 	// A theme change moves the styles token, so the line is re-rendered
 	// through the new styles even though its text is identical.
 	s.SetWidth(120)
-	styled := s.helpView(120)
+	styled := helpText(s, 120)
 	com.Styles.Status.Help = com.Styles.Status.Help.Foreground(lipgloss.Color("#123456"))
 	s.help.Styles.ShortKey = s.help.Styles.ShortKey.Foreground(lipgloss.Color("#654321"))
-	require.NotEqual(t, styled, s.helpView(120), "a style change must re-render the line")
-	require.Equal(t, s.helpView(120), s.helpView(120))
+	require.NotEqual(t, styled, helpText(s, 120), "a style change must re-render the line")
+	require.Equal(t, helpText(s, 120), helpText(s, 120))
 }
 
 // TestHeaderMemoInvalidation pins that the memoized header line is

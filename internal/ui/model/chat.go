@@ -165,7 +165,7 @@ type Chat struct {
 	// reparse that uv.StyledString.Draw performs every call. See F9
 	// (docs/notes/2026-05-12-chat-rendering-perf.md §4.8). Bounded to one
 	// entry; invalidated implicitly by string inequality on the next Draw.
-	drawCache *chatDrawCache
+	drawCache *drawCache
 
 	// Scrollbar visibility state
 	scrollbarVisible bool
@@ -215,7 +215,8 @@ func ChatOptionsFor(cfg *config.Config) ChatOptions {
 // scrollbarHideDuration is how long the scrollbar remains visible after scroll activity.
 const scrollbarHideDuration = 2 * time.Second
 
-// chatDrawCache holds the pre-decoded form of the last list.Render output.
+// drawCache holds the pre-decoded form of one rendered block: the
+// transcript's list output and each of the status bar's blocks keep one.
 // The cache is keyed by the rendered string and the screen's width method
 // (graphemes vs wcwidth pick different decoders inside ultraviolet's
 // printString, so a cached buffer is only valid for the method it was
@@ -228,7 +229,7 @@ const scrollbarHideDuration = 2 * time.Second
 // dimensions is the cheapest correct shape: StyledString.Draw runs once on
 // miss to populate it, and Buffer.Draw is an O(cells) cell copy with no
 // ANSI re-parse on hit.
-type chatDrawCache struct {
+type drawCache struct {
 	rendered string
 	method   ansi.Method
 	buf      uv.ScreenBuffer
@@ -268,7 +269,7 @@ func (m *Chat) isCompact() bool {
 
 // Draw renders the chat UI component to the screen and the given area.
 //
-// The list's rendered output is cached in decoded form (see chatDrawCache) so
+// The list's rendered output is cached in decoded form (see drawCache) so
 // that frames with byte-identical content skip the ANSI reparse that
 // uv.StyledString.Draw performs on every call. The cache is keyed by the
 // rendered string and the screen's width method; area / scroll changes do not
@@ -333,7 +334,7 @@ func (m *Chat) Draw(scr uv.Screen, area uv.Rectangle) {
 		uv.NewStyledString(rendered).Draw(scr, listArea)
 	} else {
 		if m.drawCache == nil {
-			m.drawCache = &chatDrawCache{}
+			m.drawCache = &drawCache{}
 		}
 		m.drawCache.decode(rendered, method)
 		drawCachedBuffer(scr, listArea, m.drawCache.buf)
@@ -371,7 +372,7 @@ func (m *Chat) Draw(scr uv.Screen, area uv.Rectangle) {
 // with `method.StringWidth` per line matches what printString tallies
 // cell-by-cell, since both decode ANSI sequences and use the same width
 // method.
-func (c *chatDrawCache) decode(rendered string, method ansi.Method) {
+func (c *drawCache) decode(rendered string, method ansi.Method) {
 	if c.buf.RenderBuffer != nil && c.rendered == rendered && c.method == method {
 		return
 	}

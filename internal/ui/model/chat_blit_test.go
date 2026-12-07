@@ -14,7 +14,7 @@ import (
 // so the blit tests exercise the same ScreenBuffer Chat.Draw blits from.
 func decodeInto(tb testing.TB, rendered string) uv.ScreenBuffer {
 	tb.Helper()
-	c := &chatDrawCache{}
+	c := &drawCache{}
 	c.decode(rendered, ansi.WcWidth)
 	require.Equal(tb, rendered, c.rendered)
 	return c.buf
