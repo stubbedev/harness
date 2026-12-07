@@ -309,23 +309,22 @@ func (m *Chat) Draw(scr uv.Screen, area uv.Rectangle) {
 		listArea.Max.X -= scrollbarWidth
 	}
 
-	rendered := m.list.Render()
-	// While following, re-anchor to the bottom whenever the current
-	// offset is not the bottom anchor. AtBottom() alone is not enough:
-	// when content shrinks (a streaming item rewraps shorter, a
-	// placeholder item is removed) the stale offset can still report
-	// "at bottom" while the newest content floats above a blank region —
-	// or, worse, offsetLine points past the end of a shrunk item and the
-	// render comes out empty. Nothing corrects that until the next
-	// append; re-anchoring every followed frame closes the window.
+	// While following, anchor to the bottom before rendering rather than
+	// after: the render is the expensive half of a streaming frame and
+	// the anchor decides which window it covers, so anchoring first is
+	// one render where anchoring afterwards needed two.
+	//
+	// AtBottom() alone is not enough: when content shrinks (a streaming
+	// item rewraps shorter, a placeholder item is removed) the stale
+	// offset can still report "at bottom" while the newest content floats
+	// above a blank region — or, worse, offsetLine points past the end of
+	// a shrunk item and the render comes out empty. Nothing corrects that
+	// until the next append; re-anchoring every followed frame closes the
+	// window.
 	if m.follow {
-		beforeIdx, beforeLine := m.list.ScrollPosition()
 		m.list.ScrollToBottom()
-		afterIdx, afterLine := m.list.ScrollPosition()
-		if afterIdx != beforeIdx || afterLine != beforeLine {
-			rendered = m.list.Render()
-		}
 	}
+	rendered := m.list.Render()
 	method, ok := scr.WidthMethod().(ansi.Method)
 	if !ok {
 		// Width method isn't an ansi.Method (unlikely in practice — both

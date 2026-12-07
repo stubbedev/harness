@@ -410,7 +410,8 @@ func (a *AssistantMessageItem) RawRender(width int) string {
 func (a *AssistantMessageItem) rawContent(width int) string {
 	contentWidth := messageContentWidth(width)
 	body := a.composeBody(contentWidth)
-	return a.renderHighlighted(body.String(), contentWidth, body.lines())
+	content := body.String()
+	return a.renderHighlighted(content, contentWidth, countLines(content))
 }
 
 // Render implements MessageItem.
@@ -440,7 +441,8 @@ func (a *AssistantMessageItem) prefixedBody(width int) string {
 	if a.isHighlighted() {
 		// A selection overlays the whole body, so it cannot be split:
 		// highlight the joined body and prefix it in one pass.
-		full := a.renderHighlighted(body.String(), contentWidth, body.lines())
+		content := body.String()
+		full := a.renderHighlighted(content, contentWidth, countLines(content))
 		return prefixLines(full, a.focusStyle())
 	}
 
@@ -615,9 +617,6 @@ func (b *assistantBody) sep() string {
 }
 
 func (b *assistantBody) String() string { return joinPieces(b.pieces[:b.n]) }
-
-// lines counts the body's rendered lines, for the highlight area.
-func (b *assistantBody) lines() int { return countLines(b.String()) }
 
 // joinPieces glues pieces with the separator each carries. The first
 // piece's separator glues it to whatever precedes it and is skipped.
