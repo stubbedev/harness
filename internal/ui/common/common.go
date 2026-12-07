@@ -2,12 +2,10 @@ package common
 
 import (
 	"errors"
-	"image"
 	"slices"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
-	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/stubbedev/harness/internal/catalog"
 	"github.com/stubbedev/harness/internal/clipboard"
 	"github.com/stubbedev/harness/internal/config"
@@ -111,18 +109,6 @@ func ThemeStylesForConfig(cfg *config.Config, providerID catalog.InferenceProvid
 		return styles.ThemeFromConfig(name)
 	}
 	return styles.ThemeForProvider(providerID)
-}
-
-// CenterRect returns a new [Rectangle] centered within the given area with the
-// specified width and height.
-func CenterRect(area uv.Rectangle, width, height int) uv.Rectangle {
-	centerX := area.Min.X + area.Dx()/2
-	centerY := area.Min.Y + area.Dy()/2
-	minX := centerX - width/2
-	minY := centerY - height/2
-	maxX := minX + width
-	maxY := minY + height
-	return image.Rect(minX, minY, maxX, maxY)
 }
 
 // CopyToClipboard copies the given text to the clipboard using both OSC 52

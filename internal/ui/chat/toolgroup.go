@@ -521,21 +521,6 @@ func ShowsFullView(t ToolMessageItem) bool {
 	return t.ExpansionLevel() != 0
 }
 
-// NestedToolLines renders one nested tool call's lines under indent:
-// its full view when it shows one, its one-liner otherwise, both at
-// the body width the nesting level gives. Shared by the transcript's
-// expanded groups and the background task strip's detail block.
-func NestedToolLines(sty *styles.Styles, t ToolMessageItem, bodyWidth int, indent string, selected bool) []string {
-	if !ShowsFullView(t) {
-		return []string{indent + ToolOneLiner(sty, t, bodyWidth, selected)}
-	}
-	var lines []string
-	for ln := range strings.SplitSeq(t.BodyRender(bodyWidth), "\n") {
-		lines = append(lines, indent+ln)
-	}
-	return lines
-}
-
 // childAtLine reports the child whose rendered lines cover line y, or
 // -1 when the line belongs to the group header or to no child at all.
 func (g *ToolGroupMessageItem) childAtLine(y int) int {
