@@ -45,6 +45,7 @@ func queryColumns(t *testing.T, conn *sql.DB, query string, args ...any) []strin
 	defer rows.Close()
 	cols, err := rows.Columns()
 	require.NoError(t, err)
+	require.NoError(t, rows.Err())
 	return cols
 }
 

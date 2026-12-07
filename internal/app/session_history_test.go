@@ -207,14 +207,12 @@ func TestApp_ListSessionHistory_ReadsBodiesInOneQuery(t *testing.T) {
 
 	const paths, versions = 4, 3
 	h := &countingHistory{versions: make(map[string]history.File, paths*versions)}
-	var wantLast []string
 	for p := range paths {
 		path := fmt.Sprintf("file-%d.go", p)
 		for v := range versions {
 			id := fmt.Sprintf("%s-v%d", path, v)
 			h.metas = append(h.metas, history.FileMetadata{ID: id, Path: path, Version: int64(v)})
 			h.versions[id] = history.File{ID: id, Path: path, Version: int64(v), Content: "body"}
-			wantLast = append(wantLast, id)
 		}
 	}
 
