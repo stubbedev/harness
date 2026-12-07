@@ -18,6 +18,8 @@ import (
 	"fmt"
 	"log/slog"
 	"os/exec"
+	"sync"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stubbedev/harness/internal/db"
@@ -72,6 +74,38 @@ type Checkpoint struct {
 	CreatedAt int64  `json:"created_at"`
 }
 
+// SnapshotTimeout bounds how long a concurrent snapshot may run. A cold
+// snapshot of a large tree takes a fraction of a second; the bound exists
+// only so a wedged git can never hold a turn open forever.
+const SnapshotTimeout = 2 * time.Minute
+
+// SnapshotJob is a snapshot running off the prompt path. Wait blocks
+// until it finishes and reports its error; a snapshot that failed is
+// reported there rather than dropped.
+type SnapshotJob struct {
+	done chan struct{}
+	err  error
+}
+
+// Wait blocks until the snapshot finishes and returns its error. A nil
+// job waits on nothing and reports no error.
+func (j *SnapshotJob) Wait() error {
+	if j == nil {
+		return nil
+	}
+	<-j.done
+	return j.err
+}
+
+// Option configures a Service.
+type Option func(*Service)
+
+// WithGitRunner replaces the git command runner. It exists for tests
+// that need to observe or delay a snapshot; production never sets it.
+func WithGitRunner(run GitRunner) Option {
+	return func(s *Service) { s.runGit = run }
+}
+
 // Service snapshots and restores the working tree, records the
 // snapshot refs in the database, and rewinds sessions. A nil Service
 // (or one constructed where git is unavailable) disables checkpoints:
@@ -83,13 +117,21 @@ type Service struct {
 	messages   message.Service
 	sessions   session.Service
 	enabled    bool
+	runGit     GitRunner
+
+	// mu guards pending, the newest snapshot in flight per session. A
+	// snapshot chains onto the one before it, so two snapshots of the
+	// same shadow repository never run git at once, and waiting on the
+	// newest transitively waits on every older one.
+	mu      sync.Mutex
+	pending map[string]*SnapshotJob
 }
 
 // NewService builds a checkpoints service. The messages and sessions
 // services are used to truncate the transcript on rewind. When git
 // is not executable the service disables itself: snapshots become
 // no-ops and rewinds stay available in conversation-only form.
-func NewService(q db.Querier, workingDir, dataDir string, messages message.Service, sessions session.Service) *Service {
+func NewService(q db.Querier, workingDir, dataDir string, messages message.Service, sessions session.Service, opts ...Option) *Service {
 	s := &Service{
 		q:          q,
 		workingDir: workingDir,
@@ -97,6 +139,11 @@ func NewService(q db.Querier, workingDir, dataDir string, messages message.Servi
 		messages:   messages,
 		sessions:   sessions,
 		enabled:    true,
+		runGit:     runGitCommand,
+		pending:    make(map[string]*SnapshotJob),
+	}
+	for _, opt := range opts {
+		opt(s)
 	}
 	if _, err := exec.LookPath("git"); err != nil {
 		slog.Info("Git not found; file checkpoints are disabled")
@@ -110,11 +157,70 @@ func (s *Service) Enabled() bool {
 	return s != nil && s.enabled
 }
 
+// BeginSnapshot starts a snapshot of the working tree for sessionID
+// under messageID and returns at once, so the prompt path never waits on
+// git. The returned job belongs to the turn that created it: wait on it
+// (WaitSnapshot) before the turn ends, which is before the session can be
+// rewound, so the rewind point exists by the time anyone can use it and
+// the snapshot never outlives its turn or writes after the session moved
+// on. A failed snapshot surfaces through Wait, not by being dropped.
+//
+// The snapshot runs on a context detached from ctx with SnapshotTimeout,
+// so canceling the turn still records the state the prompt was submitted
+// into. Snapshots for the same session run one at a time, in submission
+// order, chained through the newest pending job.
+func (s *Service) BeginSnapshot(ctx context.Context, sessionID, messageID string) *SnapshotJob {
+	job := &SnapshotJob{done: make(chan struct{})}
+	if s == nil || !s.enabled {
+		close(job.done)
+		return job
+	}
+
+	s.mu.Lock()
+	prev := s.pending[sessionID]
+	s.pending[sessionID] = job
+	s.mu.Unlock()
+
+	snapCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), SnapshotTimeout)
+	go func() {
+		defer cancel()
+		defer close(job.done)
+		// Git commands against one shadow repository must not overlap:
+		// wait for the snapshot submitted before this one.
+		if prev != nil {
+			_ = prev.Wait()
+		}
+		job.err = s.Snapshot(snapCtx, sessionID, messageID)
+	}()
+	return job
+}
+
+// WaitSnapshot blocks until every snapshot started for sessionID has
+// finished and returns the first failure among them. It is the turn-end
+// join: call it before the session goes idle. A nil Service or a session
+// with no snapshot returns nil at once.
+func (s *Service) WaitSnapshot(sessionID string) error {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	job := s.pending[sessionID]
+	s.mu.Unlock()
+	err := job.Wait()
+	s.mu.Lock()
+	if s.pending[sessionID] == job {
+		delete(s.pending, sessionID)
+	}
+	s.mu.Unlock()
+	return err
+}
+
 // Snapshot records the working tree for sessionID under messageID. It
-// is called as a user turn starts, before any tool has run, so the
-// snapshot is the state the prompt was submitted into. Errors are
-// returned to the caller, which treats a failed snapshot as
-// non-fatal: the turn proceeds, only without a rewind point.
+// is the synchronous body of a checkpoint; the prompt path calls
+// BeginSnapshot instead. The snapshot is the state the prompt was
+// submitted into, taken before any tool has run. Errors are returned to
+// the caller, which treats a failed snapshot as non-fatal: the turn
+// proceeds, only without a rewind point.
 func (s *Service) Snapshot(ctx context.Context, sessionID, messageID string) error {
 	if s == nil || !s.enabled {
 		return nil
@@ -246,6 +352,9 @@ func (s *Service) DeleteSession(sessionID string) {
 	if s == nil {
 		return
 	}
+	// Join any snapshot still in flight before the repository goes away,
+	// so it cannot write its checkpoint after the session was deleted.
+	_ = s.WaitSnapshot(sessionID)
 	if err := removeShadow(s.dataDir, sessionID); err != nil {
 		slog.Warn("Failed to remove checkpoint objects for session", "sessionID", sessionID, "error", err)
 	}

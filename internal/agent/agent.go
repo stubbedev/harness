@@ -1036,6 +1036,11 @@ func (a *sessionAgent) runTurn(ctx context.Context, call SessionAgentCall) (resu
 			a.publishRunComplete(ctx, call, complete)
 			return nil, nil, err
 		}
+		// This path returns before the streaming defer that joins the
+		// snapshot is installed, so join it here as well.
+		if err := a.checkpoints.WaitSnapshot(call.SessionID); err != nil {
+			slog.Warn("Failed to snapshot working tree for rewind", "error", err)
+		}
 		a.publishRunComplete(ctx, call, complete)
 		return nil, nil, nil
 	}
@@ -1071,6 +1076,17 @@ func (a *sessionAgent) runTurn(ctx context.Context, call SessionAgentCall) (resu
 		call.Accepted.Close()
 	}
 	sessMu.Unlock()
+
+	// Backstop join for this turn's working-tree snapshot: the main join
+	// runs from the streaming defer (before it publishes RunComplete), so
+	// a turn that returns before that defer is installed still cannot
+	// leave the snapshot goroutine running past its turn. A failure is
+	// reported here instead of being dropped.
+	defer func() {
+		if err := a.checkpoints.WaitSnapshot(call.SessionID); err != nil {
+			slog.Warn("Failed to snapshot working tree for rewind", "error", err)
+		}
+	}()
 
 	defer cancel()
 	// Conditional cleanup: only remove our entry if it hasn't been replaced
@@ -1285,6 +1301,13 @@ func (a *sessionAgent) runTurn(ctx context.Context, call SessionAgentCall) (resu
 	// (the pubsub broker fan-in does not serialize publishes from
 	// different upstream brokers).
 	defer func() {
+		// Join this turn's working-tree snapshot before anything below
+		// reports the turn complete: a rewind may follow RunComplete, so
+		// the rewind point has to exist by then. A failure is surfaced
+		// here rather than dropped.
+		if err := a.checkpoints.WaitSnapshot(call.SessionID); err != nil {
+			slog.Warn("Failed to snapshot working tree for rewind", "error", err)
+		}
 		// Use a context detached from the run context: workspace
 		// shutdown cancels ctx before this goroutine returns, but the
 		// buffered streaming deltas must still land before the DB is
@@ -2511,12 +2534,14 @@ func (a *sessionAgent) createUserMessage(ctx context.Context, call SessionAgentC
 
 	// Snapshot the working tree as the turn starts, before any tool
 	// runs, so a rewind to this message restores the state the prompt
-	// was submitted into. A failed snapshot never blocks the turn; it
-	// only leaves this turn without a files rewind point.
+	// was submitted into. It runs off the prompt path: the turn paints
+	// its first tokens while git walks the tree, and Run joins the
+	// snapshot when the turn ends so the rewind point exists before the
+	// session can be rewound. A failed snapshot never blocks the turn; it
+	// is reported when the turn joins it, only leaving this turn without
+	// a files rewind point.
 	if a.checkpoints.Enabled() && !a.isSubAgent {
-		if err := a.checkpoints.Snapshot(ctx, call.SessionID, msg.ID); err != nil {
-			slog.Warn("Failed to snapshot working tree for rewind", "error", err)
-		}
+		a.checkpoints.BeginSnapshot(ctx, call.SessionID, msg.ID)
 	}
 	return msg, nil
 }

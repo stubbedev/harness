@@ -2,11 +2,15 @@ package checkpoints
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -18,7 +22,7 @@ import (
 // newTestService wires a checkpoints service against a real SQLite
 // database in a temporary data directory, with a separate temporary
 // directory playing the user's working tree.
-func newTestService(t *testing.T) (*Service, *session.Session, string, string) {
+func newTestService(t *testing.T, opts ...Option) (*Service, *session.Session, string, string) {
 	t.Helper()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not available")
@@ -33,7 +37,7 @@ func newTestService(t *testing.T) (*Service, *session.Session, string, string) {
 	q := db.New(conn)
 	sessions := session.NewService(q, conn)
 	messages := message.NewService(q)
-	svc := NewService(q, workingDir, dataDir, messages, sessions)
+	svc := NewService(q, workingDir, dataDir, messages, sessions, opts...)
 	require.True(t, svc.Enabled())
 
 	sess, err := sessions.Create(t.Context(), "test")
@@ -342,4 +346,172 @@ func TestRewindPastCompactionBoundaryIsAtomic(t *testing.T) {
 	updated, err := sessions.Get(t.Context(), sess.ID)
 	require.NoError(t, err)
 	require.Equal(t, session.Compaction{}, session.CompactionOf(updated))
+}
+
+// holdGitAtAdd builds a runner that holds the first staging command until
+// release is closed, then delegates to the real git. It lets a test prove
+// a snapshot is off the prompt path while still letting it land.
+func holdGitAtAdd(started chan<- struct{}, release <-chan struct{}) GitRunner {
+	var once sync.Once
+	return func(ctx context.Context, dir string, env []string, args ...string) ([]byte, error) {
+		if slices.Contains(args, "add") {
+			once.Do(func() { close(started) })
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		return runGitCommand(ctx, dir, env, args...)
+	}
+}
+
+// TestSnapshotRunsOffTheSubmissionPath pins the fix for the synchronous
+// tree walk: BeginSnapshot returns while git is still staging, and the
+// checkpoint lands, bound to the submitted message, once git finishes.
+func TestSnapshotRunsOffTheSubmissionPath(t *testing.T) {
+	t.Parallel()
+	started := make(chan struct{})
+	release := make(chan struct{})
+	svc, sess, workDir, _ := newTestService(t, WithGitRunner(holdGitAtAdd(started, release)))
+
+	writeFile(t, filepath.Join(workDir, "a.txt"), "one")
+	msg, err := svc.messages.Create(t.Context(), sess.ID, message.CreateMessageParams{
+		Role:  message.User,
+		Parts: []message.ContentPart{message.TextContent{Text: "prompt"}},
+	})
+	require.NoError(t, err)
+
+	job := svc.BeginSnapshot(t.Context(), sess.ID, msg.ID)
+	select {
+	case <-started:
+	case <-time.After(10 * time.Second):
+		t.Fatal("snapshot never reached git")
+	}
+
+	// BeginSnapshot has returned while git is still walking the tree.
+	select {
+	case <-job.done:
+		t.Fatal("snapshot finished before git was released")
+	default:
+	}
+	// No checkpoint exists yet, so a rewind cannot see a half-done one.
+	_, err = svc.Get(t.Context(), msg.ID)
+	require.ErrorIs(t, err, sql.ErrNoRows)
+
+	close(release)
+	require.NoError(t, job.Wait())
+
+	cp, err := svc.Get(t.Context(), msg.ID)
+	require.NoError(t, err)
+	require.Equal(t, msg.ID, cp.MessageID)
+	require.NotEmpty(t, cp.CommitSHA)
+}
+
+// TestFailedSnapshotIsSurfacedNotSwallowed pins that a snapshot that
+// fails is reported through the join, never dropped into a silent no-op,
+// and leaves no rewind point behind.
+func TestFailedSnapshotIsSurfacedNotSwallowed(t *testing.T) {
+	t.Parallel()
+	svc, sess, workDir, _ := newTestService(t, WithGitRunner(
+		func(ctx context.Context, dir string, env []string, args ...string) ([]byte, error) {
+			if slices.Contains(args, "add") {
+				return nil, errors.New("staging exploded")
+			}
+			return runGitCommand(ctx, dir, env, args...)
+		},
+	))
+
+	writeFile(t, filepath.Join(workDir, "a.txt"), "one")
+	msg, err := svc.messages.Create(t.Context(), sess.ID, message.CreateMessageParams{
+		Role:  message.User,
+		Parts: []message.ContentPart{message.TextContent{Text: "prompt"}},
+	})
+	require.NoError(t, err)
+
+	svc.BeginSnapshot(t.Context(), sess.ID, msg.ID)
+	err = svc.WaitSnapshot(sess.ID)
+	require.ErrorContains(t, err, "staging exploded")
+
+	_, err = svc.Get(t.Context(), msg.ID)
+	require.ErrorIs(t, err, sql.ErrNoRows)
+}
+
+// TestConcurrentSnapshotsBindToTheirOwnMessage starts two snapshots for
+// one session back to back and checks each checkpoint resolves to its own
+// message, so a rewind can never land on a neighbouring turn's snapshot.
+func TestConcurrentSnapshotsBindToTheirOwnMessage(t *testing.T) {
+	t.Parallel()
+	svc, sess, workDir, _ := newTestService(t)
+
+	writeFile(t, filepath.Join(workDir, "a.txt"), "one")
+	first := createUserMessage(t, svc, sess.ID, "first")
+
+	writeFile(t, filepath.Join(workDir, "a.txt"), "two")
+	second, err := svc.messages.Create(t.Context(), sess.ID, message.CreateMessageParams{
+		Role:  message.User,
+		Parts: []message.ContentPart{message.TextContent{Text: "second"}},
+	})
+	require.NoError(t, err)
+	job := svc.BeginSnapshot(t.Context(), sess.ID, second.ID)
+	require.NoError(t, job.Wait())
+
+	cpFirst, err := svc.Get(t.Context(), first.ID)
+	require.NoError(t, err)
+	require.Equal(t, first.ID, cpFirst.MessageID)
+	cpSecond, err := svc.Get(t.Context(), second.ID)
+	require.NoError(t, err)
+	require.Equal(t, second.ID, cpSecond.MessageID)
+}
+
+// TestWaitSnapshotLeavesNoGoroutineBehind pins the join: WaitSnapshot does
+// not return until the snapshot goroutine has finished and its pending
+// entry is gone, so it cannot outlive its turn. The checkpoints package has
+// no goleak harness of its own, so a completion-and-state assertion stands
+// in for it.
+func TestWaitSnapshotLeavesNoGoroutineBehind(t *testing.T) {
+	t.Parallel()
+	started := make(chan struct{})
+	release := make(chan struct{})
+	addDone := make(chan struct{})
+	var once sync.Once
+	svc, sess, workDir, _ := newTestService(t, WithGitRunner(
+		func(ctx context.Context, dir string, env []string, args ...string) ([]byte, error) {
+			if slices.Contains(args, "add") {
+				once.Do(func() { close(started) })
+				select {
+				case <-release:
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+				close(addDone)
+			}
+			return runGitCommand(ctx, dir, env, args...)
+		},
+	))
+
+	writeFile(t, filepath.Join(workDir, "a.txt"), "one")
+	msg, err := svc.messages.Create(t.Context(), sess.ID, message.CreateMessageParams{
+		Role:  message.User,
+		Parts: []message.ContentPart{message.TextContent{Text: "prompt"}},
+	})
+	require.NoError(t, err)
+
+	svc.BeginSnapshot(t.Context(), sess.ID, msg.ID)
+	select {
+	case <-started:
+	case <-time.After(10 * time.Second):
+		t.Fatal("snapshot never reached git")
+	}
+	close(release)
+	require.NoError(t, svc.WaitSnapshot(sess.ID))
+
+	select {
+	case <-addDone:
+	default:
+		t.Fatal("WaitSnapshot returned before the snapshot goroutine finished git")
+	}
+	svc.mu.Lock()
+	defer svc.mu.Unlock()
+	require.Empty(t, svc.pending, "WaitSnapshot must clear the pending job")
 }

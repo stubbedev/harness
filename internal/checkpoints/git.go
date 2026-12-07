@@ -26,6 +26,22 @@ const shadowRepoName = "shadow.git"
 // on.
 var idPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
 
+// GitRunner runs one git command and returns its stdout. dir is the
+// command's working directory, env its environment, and args the
+// complete argument list (including --git-dir and --work-tree). The
+// default runs the installed git; tests replace it to observe and hold
+// a snapshot, but never in production code.
+type GitRunner func(ctx context.Context, dir string, env []string, args ...string) ([]byte, error)
+
+// runGitCommand is the default GitRunner: the installed git, with the
+// environment the caller built.
+func runGitCommand(ctx context.Context, dir string, env []string, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd.Dir = dir
+	cmd.Env = env
+	return cmd.Output()
+}
+
 // commitPattern is the shape of a git object name. Commits come back
 // from git itself, and go back to it in the next command; validating
 // the round trip keeps a stored value that is not one out of an
@@ -174,10 +190,11 @@ func (s *Service) git(ctx context.Context, sessionID string, args ...string) (st
 		"--git-dir", s.shadowDir(sessionID),
 		"--work-tree", s.workingDir,
 	}, args...)
-	cmd := exec.CommandContext(ctx, "git", full...)
-	cmd.Dir = s.workingDir
-	cmd.Env = gitEnv()
-	out, err := cmd.Output()
+	run := s.runGit
+	if run == nil {
+		run = runGitCommand
+	}
+	out, err := run(ctx, s.workingDir, gitEnv(), full...)
 	if err != nil {
 		if ee, ok := errors.AsType[*exec.ExitError](err); ok {
 			return "", fmt.Errorf("git %s: %w: %s",
