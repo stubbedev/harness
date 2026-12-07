@@ -79,7 +79,6 @@ func newTestUI() *UI {
 		width:    140,
 		height:   45,
 	}
-
 	return u
 }
 

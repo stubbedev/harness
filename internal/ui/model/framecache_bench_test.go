@@ -90,6 +90,8 @@ func benchKeyPress(b *testing.B, u *UI, dialog bool) {
 	}
 	b.ReportMetric(float64(u.frames.hits), "hits")
 	b.ReportMetric(float64(u.frames.misses), "misses")
+	b.ReportMetric(float64(u.base.hits), "base-hits")
+	b.ReportMetric(float64(u.base.misses), "base-misses")
 }
 
 // benchDialogKeyPress sends one key to the open dialog and renders the
@@ -147,6 +149,8 @@ func benchFrameContentKeyPress(b *testing.B, u *UI) {
 	}
 	b.ReportMetric(float64(u.frames.hits), "hits")
 	b.ReportMetric(float64(u.frames.misses), "misses")
+	b.ReportMetric(float64(u.base.hits), "base-hits")
+	b.ReportMetric(float64(u.base.misses), "base-misses")
 }
 
 // BenchmarkView_DialogKeyPress is the dialog keystroke as it costs today:
@@ -159,6 +163,53 @@ func BenchmarkView_DialogKeyPress(b *testing.B) {
 // frameContent, which rebuilds the frame from the memoized regions.
 func BenchmarkFrameContent_DialogKeyPress(b *testing.B) {
 	benchDialogKeyPress(b, newKeystrokeUI(b, 12), true)
+}
+
+// streamingItem is a chat item whose single line of text changes every frame
+// at a constant height, standing in for a streamed token: it bumps its version
+// so both the list and the frame cache re-render it. Streaming cannot reuse a
+// memoized transcript - the content changed - so this measures that a frame
+// which must rebuild does not pay the keystroke path's overhead.
+type streamingItem struct {
+	id      string
+	text    string
+	version uint64
+}
+
+func (m *streamingItem) ID() string           { return m.id }
+func (m *streamingItem) Render(int) string    { return m.text }
+func (m *streamingItem) RawRender(int) string { return m.text }
+func (m *streamingItem) Version() uint64      { return m.version }
+func (m *streamingItem) Finished() bool       { return false }
+
+func (m *streamingItem) token(i int) {
+	m.text = strings.Repeat("a", 60) + string(rune('0'+i%10))
+	m.version++
+}
+
+// BenchmarkView_Streaming measures a frame that appends a token to the last
+// transcript item: the content changed, so neither cache can serve it and the
+// transcript is re-rendered and re-flattened, unlike a keystroke frame.
+func BenchmarkView_Streaming(b *testing.B) {
+	u := newKeystrokeUI(b, 12)
+	stream := &streamingItem{id: "stream"}
+	msgs := append(benchTranscript(u, 12), stream)
+	u.chat.SetMessages("", msgs...)
+	u.updateLayoutAndSize()
+	u.chat.ScrollToBottom()
+	u.View()
+	b.ResetTimer()
+	for i := 0; b.Loop(); i++ {
+		u.beginFrameUpdate()
+		stream.token(i)
+		u.chat.ScrollToBottom()
+		u.endFrameUpdate()
+		u.View()
+	}
+	b.ReportMetric(float64(u.frames.hits), "hits")
+	b.ReportMetric(float64(u.frames.misses), "misses")
+	b.ReportMetric(float64(u.base.hits), "base-hits")
+	b.ReportMetric(float64(u.base.misses), "base-misses")
 }
 
 // clamped overscroll at the bottom: the case the PR targets.

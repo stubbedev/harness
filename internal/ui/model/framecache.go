@@ -6,6 +6,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/charmbracelet/ultraviolet/screen"
 	"github.com/stubbedev/harness/internal/ui/dialog"
 )
 
@@ -42,18 +43,30 @@ type frameGCMsg struct{}
 type frameKey struct {
 	width, height int
 	dialog        bool
-	chat          RenderState
+	// layout is the geometry the frame was composed at. It moves with the
+	// editor's height and the tasks strip's rows, not only with the terminal
+	// size, so a frame whose transcript area changed is never served for the
+	// geometry it was not drawn at.
+	layout uiLayout
+	// theme and resizing are read by Chat.Draw but not carried by RenderState:
+	// a theme switch re-renders every item at the same versions, and the
+	// scrollbar is suppressed mid-resize, so both change the transcript at an
+	// unchanged RenderState.
+	theme    string
+	resizing bool
+	chat     RenderState
 }
 
 type frameEntry struct {
 	content string
 	cursor  *tea.Cursor
-	// base and baseLines hold a frame rendered with the dialog stack out
-	// of the way: its cells and its flattened lines, one per screen row.
-	// A hit blits the cells back, draws the stack over them, and re-renders
-	// only the rows the stack and the status bar touched, so the rows the
-	// transcript occupies are never re-rendered. Both are nil for frames
-	// without a dialog.
+	// base and baseLines hold a dialog frame's regions drawn with the stack
+	// out of the way: its cells and its flattened lines, one per screen row. A
+	// hit blits the cells back, draws the stack over them and re-flattens only
+	// the rows the stack touched, so a dialog keystroke never re-renders the
+	// transcript and a stack that covers part of a row cannot drop the cells
+	// beside it. Both are nil for frames without a dialog, which are served
+	// whole.
 	base      *uv.ScreenBuffer
 	baseLines []string
 	// at is the render time and drives TTL expiry; lastUsed is the last hit
@@ -138,9 +151,9 @@ func (c *frameCache) put(key frameKey, content string, cursor *tea.Cursor) {
 	c.store(key, content, cursor, nil, nil)
 }
 
-// putBase memoizes a frame whose content was composited over a dialog
-// stack, keeping the cells and lines drawn under the stack so every later
-// hit can redraw the stack on top of them.
+// putBase memoizes a dialog frame whose regions under the stack were drawn
+// separately, keeping both the cells and the lines so every later hit can
+// redraw the stack over them instead of re-rendering the transcript.
 func (c *frameCache) putBase(key frameKey, content string, cursor *tea.Cursor, base *uv.ScreenBuffer, lines []string) {
 	c.store(key, content, cursor, base, lines)
 }
@@ -275,10 +288,13 @@ func (m *UI) frameKeyFor(allowDialog bool) (frameKey, bool) {
 		return frameKey{}, false
 	}
 	return frameKey{
-		width:  m.width,
-		height: m.height,
-		dialog: dialogOpen,
-		chat:   m.chat.RenderState(),
+		width:    m.width,
+		height:   m.height,
+		dialog:   dialogOpen,
+		layout:   m.generateLayout(m.width, m.height),
+		theme:    m.themeKey,
+		resizing: m.chat.resizing,
+		chat:     m.chat.RenderState(),
 	}, true
 }
 
@@ -307,8 +323,8 @@ func (m *UI) storeFrame(key frameKey, content string, cursor *tea.Cursor) {
 	m.storeRendered(key, content, cursor, nil, nil)
 }
 
-// storeComposite memoizes a frame whose regions under the dialog stack were
-// drawn from base and whose content was composited over the live stack.
+// storeComposite memoizes a dialog frame built under the stack, keeping the
+// cells and lines so a later hit can rebuild the frame from them.
 func (m *UI) storeComposite(key frameKey, content string, cursor *tea.Cursor, base *uv.ScreenBuffer, lines []string) {
 	m.storeRendered(key, content, cursor, base, lines)
 }
@@ -344,13 +360,14 @@ func (m *UI) storeRendered(key frameKey, content string, cursor *tea.Cursor, bas
 // whole of View's frame work: the memoized lookup, the draw, the flatten and
 // the store.
 //
-// A frame with a dialog stack is cached too. The regions under the stack
-// (header, chat, tasks, editor, status) are drawn with the stack out of the
-// way and memoized, then the stack is drawn over them: a dialog keystroke
-// changes only the stack, so the transcript under it is never re-rendered.
+// A frame with a dialog stack is cached too: its stable region (the
+// transcript) is memoized and the stack is composited over it, so a dialog
+// keystroke never re-renders the transcript. A frame that misses the cache but
+// whose transcript did not change - a keystroke, a status change - is rebuilt
+// the same way from the base cache (see renderFrame), so it does not re-render
+// the transcript either.
 func (m *UI) frameContent() (string, *tea.Cursor) {
 	key, cacheable := m.beginFrame(true)
-	withDialog := m.dialog.HasDialogs()
 	if cacheable {
 		if e := m.frames.lookup(key); e != nil {
 			if !key.dialog {
@@ -359,45 +376,186 @@ func (m *UI) frameContent() (string, *tea.Cursor) {
 			}
 			if e.base != nil && len(e.baseLines) == m.height {
 				m.frames.hits++
-				return m.composeFrame(e)
+				return m.composeDialogFrame(e)
 			}
 		}
 		m.frames.misses++
 	}
 
-	resizeScreenBuffer(&m.canvas, m.width, m.height)
-	if !withDialog || m.state != uiChat {
+	if !cacheable {
+		resizeScreenBuffer(&m.canvas, m.width, m.height)
 		cursor := m.Draw(m.canvas, m.canvas.Bounds())
 		content := m.flattenCanvas()
-		if cacheable {
-			m.storeFrame(key, content, cursor)
-		}
 		return content, cursor
 	}
 
-	m.drawBase()
-	base := cloneScreenBuffer(&m.canvas)
-	baseLines := m.flattenCanvasLines()
-	cursor, touched := m.drawFrameOverlays()
-	content := composeLines(baseLines, touched, m.canvas)
-	if cacheable {
-		m.storeComposite(key, content, cursor, base, baseLines)
+	if key.dialog {
+		return m.renderDialogFrame(key)
 	}
+	return m.renderPlainFrame(key)
+}
+
+// renderPlainFrame renders a cacheable frame with no dialog stack. Its
+// overlays (header, tasks strip, editor, command picker, status) occupy whole
+// row bands of their own and never overlap the transcript, so when the memoized
+// transcript still matches the base key the frame is rebuilt from those rows and
+// only the overlay rows are re-flattened; otherwise the transcript is drawn
+// once and memoized.
+func (m *UI) renderPlainFrame(key frameKey) (string, *tea.Cursor) {
+	resizeScreenBuffer(&m.canvas, m.width, m.height)
+	m.syncFrameLayout(m.canvas.Bounds())
+
+	baseKey, _ := m.baseKeyFor()
+	lines, hit := m.base.lookup(baseKey)
+	var content string
+	if hit {
+		// No overlay band overlaps the transcript, and each repaints its whole
+		// row, so the transcript rows come from the memoized lines and only the
+		// overlay rows are re-flattened from the canvas.
+		touched := make(rowSet, 16)
+		scr := recordingScreen{Screen: m.canvas, rows: touched}
+		_, _ = m.drawOverlays(scr, time.Now())
+		content = composeLines(lines, touched, m.canvas)
+	} else {
+		screen.Clear(&m.canvas)
+		m.drawStable(&m.canvas)
+		_, _ = m.drawOverlays(m.canvas, time.Now())
+		lines = m.flattenCanvasLines()
+		content = strings.Join(lines, "\n")
+		m.storeBase(lines)
+	}
+	cursor := m.frameCursor()
+	m.storeFrame(key, content, cursor)
 	return content, cursor
 }
 
-// composeFrame rebuilds a frame from the data memoized under the dialog
-// stack and the stack as it is now.
-func (m *UI) composeFrame(e *frameEntry) (string, *tea.Cursor) {
+// renderDialogFrame renders a cacheable frame with a dialog stack. The regions
+// under the stack are drawn with the stack out of the way and memoized, then the
+// stack is drawn over them and only the rows it and the status bar touch are
+// re-flattened, so the transcript under it is never re-rendered and a stack that
+// covers part of a row keeps the cells beside it.
+func (m *UI) renderDialogFrame(key frameKey) (string, *tea.Cursor) {
+	resizeScreenBuffer(&m.canvas, m.width, m.height)
+	m.syncFrameLayout(m.canvas.Bounds())
+	m.drawBase()
+	base := cloneScreenBuffer(&m.canvas)
+	baseLines := m.flattenCanvasLines()
+	cursor, touched := m.drawStackOverlays(m.canvas)
+	content := composeLines(baseLines, touched, m.canvas)
+	m.storeComposite(key, content, cursor, base, baseLines)
+	return content, cursor
+}
+
+// drawBase draws the regions under the dialog stack with the stack out of the
+// way, so they can be memoized on their own; drawOverlays corrects the rows that
+// depend on the stack.
+func (m *UI) drawBase() {
+	dialogs := m.dialog
+	defer func() { m.dialog = dialogs }()
+	m.dialog = emptyDialogs
+	_ = m.Draw(m.canvas, m.canvas.Bounds())
+}
+
+// storeBase memoizes the transcript just drawn under the state it actually
+// rendered, unless the layout moved under the draw, in which case it no longer
+// matches the state it was keyed on.
+func (m *UI) storeBase(lines []string) {
+	if m.frameDirty {
+		return
+	}
+	if rendered, ok := m.baseKeyFor(); ok {
+		m.base.store(rendered, lines)
+	}
+}
+
+// composeDialogFrame rebuilds a dialog frame from the cells and rows memoized
+// under the stack and the stack as it is now.
+func (m *UI) composeDialogFrame(e *frameEntry) (string, *tea.Cursor) {
 	resizeScreenBuffer(&m.canvas, m.width, m.height)
 	copyScreenBuffer(&m.canvas, e.base)
-	cursor, touched := m.drawFrameOverlays()
+	cursor, touched := m.drawStackOverlays(m.canvas)
 	return composeLines(e.baseLines, touched, m.canvas), cursor
+}
+
+// drawStackOverlays draws what a dialog changes over the memoized regions: the
+// status bar, whose hint row follows the front dialog, and then the stack
+// itself, which paints over everything. Only those rows are re-flattened, so a
+// dialog keystroke leaves the transcript, header and editor untouched. It
+// returns the cursor the stack asks for and the rows it wrote.
+func (m *UI) drawStackOverlays(scr uv.Screen) (*tea.Cursor, rowSet) {
+	touched := make(rowSet, 8)
+	rec := recordingScreen{Screen: scr, rows: touched}
+	m.status.Draw(rec, m.layout.status)
+	return m.dialog.Draw(rec, rec.Bounds()), touched
+}
+
+// baseKey identifies a memoized transcript: every input that can change a
+// rendered transcript row and nothing that cannot, so it can be reused for any
+// frame it matches.
+//
+// layout carries the transcript's rectangle (which moves with the editor's
+// height and the tasks strip, not just the terminal size); theme and resizing
+// change the transcript at an unchanged RenderState; chat folds the scroll
+// position, selection, focus, scrollbar and every item version.
+type baseKey struct {
+	width, height int
+	layout        uiLayout
+	theme         string
+	resizing      bool
+	chat          RenderState
+}
+
+// frameBase memoizes the flattened transcript of the last rendered frame. The
+// whole-frame cache is dropped on every non-scroll update, so without it a
+// single keystroke would re-render and re-flatten the transcript; with it the
+// keystroke reuses these rows and re-flattens only the rows around them. One
+// entry is enough: a keystroke leaves the key unchanged, while scrolling and
+// streaming move it, and those frames are served or rebuilt by the whole-frame
+// cache.
+type frameBase struct {
+	key   baseKey
+	lines []string
+	valid bool
+
+	hits, misses int
+}
+
+// lookup returns the memoized transcript when key matches it.
+func (b *frameBase) lookup(key baseKey) ([]string, bool) {
+	if b.valid && b.key == key {
+		b.hits++
+		return b.lines, true
+	}
+	b.misses++
+	return nil, false
+}
+
+// store replaces the memoized transcript.
+func (b *frameBase) store(key baseKey, lines []string) {
+	b.key = key
+	b.lines = lines
+	b.valid = true
+}
+
+// baseKeyFor builds the key for the current transcript. It is valid only while
+// a chat is on screen, which is the only state that memoizes a transcript.
+func (m *UI) baseKeyFor() (baseKey, bool) {
+	if m.state != uiChat {
+		return baseKey{}, false
+	}
+	return baseKey{
+		width:    m.width,
+		height:   m.height,
+		layout:   m.generateLayout(m.width, m.height),
+		theme:    m.themeKey,
+		resizing: m.chat.resizing,
+		chat:     m.chat.RenderState(),
+	}, true
 }
 
 // composeLines joins the memoized base lines, re-rendering the rows the
 // overlays touched from the live canvas. Every other row keeps its memoized
-// text, which is what a dialog keystroke saves.
+// text, which is what a keystroke or a dialog keystroke saves.
 func composeLines(baseLines []string, touched rowSet, canvas uv.ScreenBuffer) string {
 	lines := make([]string, len(baseLines))
 	for y := range baseLines {
@@ -410,45 +568,26 @@ func composeLines(baseLines []string, touched rowSet, canvas uv.ScreenBuffer) st
 	return strings.Join(lines, "\n")
 }
 
+// emptyDialogs stands in for the dialog stack while a frame's regions under it
+// are drawn, so they can be memoized on their own.
+var emptyDialogs = dialog.NewOverlay()
+
 // rowSet records the screen rows a draw wrote into.
 type rowSet map[int]struct{}
 
 // recordingScreen forwards draws to a screen and records the rows they land
-// on. The dialog stack and the status bar draw through it, so a composed
-// frame knows which rows to re-render.
+// on. The overlays draw through it, so a composed frame knows which rows to
+// re-flatten.
 type recordingScreen struct {
 	uv.Screen
 	rows rowSet
 }
 
 func (s recordingScreen) SetCell(x, y int, c *uv.Cell) {
-	s.rows[y] = struct{}{}
+	if _, seen := s.rows[y]; !seen {
+		s.rows[y] = struct{}{}
+	}
 	s.Screen.SetCell(x, y, c)
-}
-
-// emptyDialogs stands in for the dialog stack while a frame's regions under
-// it are drawn, so they can be memoized on their own.
-var emptyDialogs = dialog.NewOverlay()
-
-// drawBase draws the regions under the dialog stack with the stack out of
-// the way. Anything Draw reads off the stack while doing so shows the plain
-// view, which drawFrameOverlays corrects by redrawing what depends on it.
-func (m *UI) drawBase() {
-	dialogs := m.dialog
-	defer func() { m.dialog = dialogs }()
-	m.dialog = emptyDialogs
-	_ = m.Draw(m.canvas, m.canvas.Bounds())
-}
-
-// drawFrameOverlays draws what sits above the memoized regions: the status
-// bar, whose hint row follows the front dialog, and then the dialog stack
-// itself, which Draw paints last. It returns the cursor the stack asks for
-// and the rows it touched.
-func (m *UI) drawFrameOverlays() (*tea.Cursor, rowSet) {
-	touched := make(rowSet, 8)
-	scr := recordingScreen{Screen: m.canvas, rows: touched}
-	m.status.Draw(scr, m.layout.status)
-	return m.dialog.Draw(scr, scr.Bounds()), touched
 }
 
 // flattenCanvas flattens the canvas into the frame's content string.
@@ -473,6 +612,16 @@ func flattenLine(line string) string {
 	return strings.TrimRight(strings.TrimSuffix(line, "\r"), " ")
 }
 
+// copyCursor returns a copy of cursor the caller can hand out, so a hit
+// cannot mutate the memoized entry.
+func copyCursor(cursor *tea.Cursor) *tea.Cursor {
+	if cursor == nil {
+		return nil
+	}
+	copied := *cursor
+	return &copied
+}
+
 // cloneScreenBuffer deep-copies buf's cells, so later draws into buf cannot
 // reach the copy.
 func cloneScreenBuffer(buf *uv.ScreenBuffer) *uv.ScreenBuffer {
@@ -485,8 +634,7 @@ func cloneScreenBuffer(buf *uv.ScreenBuffer) *uv.ScreenBuffer {
 	return &clone
 }
 
-// copyScreenBuffer replaces dst's cells with src's, leaving dst's size
-// alone. It writes in place, so a hit allocates nothing.
+// copyScreenBuffer replaces dst's cells with src's, leaving dst's size alone.
 func copyScreenBuffer(dst, src *uv.ScreenBuffer) {
 	for y := range dst.Lines {
 		var line uv.Line
@@ -499,14 +647,4 @@ func copyScreenBuffer(dst, src *uv.ScreenBuffer) {
 			target[i] = uv.EmptyCell
 		}
 	}
-}
-
-// copyCursor returns a copy of cursor the caller can hand out, so a hit
-// cannot mutate the memoized entry.
-func copyCursor(cursor *tea.Cursor) *tea.Cursor {
-	if cursor == nil {
-		return nil
-	}
-	copied := *cursor
-	return &copied
 }

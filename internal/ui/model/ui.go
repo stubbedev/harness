@@ -307,6 +307,7 @@ type UI struct {
 	// handlers that change nothing but the chat scroll position; frameDirty
 	// overrides it when a layout change happens in the same update.
 	frames           *frameCache
+	base             frameBase
 	canvas           uv.ScreenBuffer
 	scrollOnlyUpdate bool
 	frameDirty       bool
@@ -3088,43 +3089,66 @@ func (m *UI) drawHeader(scr uv.Screen, area uv.Rectangle) {
 
 // Draw implements [uv.Drawable] and draws the UI model.
 func (m *UI) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
-	// One clock reading per painted frame: the strip's elapsed column and
-	// the transcript's durations both read it.
-	now := time.Now()
-	layout := m.generateLayout(area.Dx(), area.Dy())
-
-	// Update has normally settled this already (see syncLayout).
-	if m.layout != layout {
-		m.layout = layout
-		m.updateSize()
-	}
+	m.syncFrameLayout(area)
 
 	// Clear the screen first
 	screen.Clear(scr)
 
+	m.drawStable(scr)
+
+	// One clock reading per painted frame: the strip's elapsed column reads
+	// it here, and the transcript's durations are carried by item versions.
+	cursor, dialogOpen := m.drawOverlays(scr, time.Now())
+	if dialogOpen {
+		return cursor
+	}
+	return m.frameCursor()
+}
+
+// syncFrameLayout recomputes the layout for area and resizes the components
+// when it moved. Update has normally settled this already (see syncLayout);
+// doing it here as well catches a drive-by resize and marks the frame dirty,
+// so a frame drawn under a stale key is never memoized.
+func (m *UI) syncFrameLayout(area uv.Rectangle) {
+	layout := m.generateLayout(area.Dx(), area.Dy())
+	if m.layout != layout {
+		m.layout = layout
+		m.updateSize()
+	}
+}
+
+// drawStable draws the region the frame cache memoizes: the transcript in a
+// chat, or the landing view. Everything else is drawn by drawOverlays on top,
+// so the cached rows and the rows a keystroke touches cannot drift apart.
+func (m *UI) drawStable(scr uv.Screen) {
 	switch m.state {
 	case uiLanding:
-		m.drawHeader(scr, layout.header)
-		main := uv.NewStyledString(m.landingView())
-		main.Draw(scr, layout.main)
-		m.drawEditorArea(scr, layout.editor)
-
+		uv.NewStyledString(m.landingView()).Draw(scr, m.layout.main)
 	case uiChat:
-		m.drawHeader(scr, layout.header)
+		m.chat.Draw(scr, m.layout.main)
+	}
+}
 
-		m.chat.Draw(scr, layout.main)
-		if layout.tasks.Dy() > 0 {
-			m.refreshTasksViewAt(now)
-			if m.tasksView != "" {
-				uv.NewStyledString(m.tasksView).Draw(scr, layout.tasks)
-			}
+// drawOverlays draws every region above or beside the stable region: the
+// header, the tasks strip, the editor, the command and history overlays and
+// the status bar, then the dialog stack. It returns the cursor the stack asks
+// for and whether a stack is open. A memoized frame re-flattens exactly the
+// rows these draws land on, so every non-stable region must be drawn here.
+func (m *UI) drawOverlays(scr uv.Screen, now time.Time) (*tea.Cursor, bool) {
+	layout := m.layout
+	m.drawHeader(scr, layout.header)
+
+	if m.state == uiChat && layout.tasks.Dy() > 0 {
+		m.refreshTasksViewAt(now)
+		if m.tasksView != "" {
+			uv.NewStyledString(m.tasksView).Draw(scr, layout.tasks)
 		}
-
-		m.drawEditorArea(scr, layout.editor)
 	}
 
-	// The command picker sits on top of whatever is above the editor
-	// and its status line.
+	m.drawEditorArea(scr, layout.editor)
+
+	// The command picker sits on top of whatever is above the editor and its
+	// status line.
 	above := layout.editor
 	if layout.header.Dy() > 0 {
 		above = layout.header
@@ -3149,29 +3173,29 @@ func (m *UI) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	// the full screen bounds because the dialogs will position themselves
 	// accordingly.
 	if m.dialog.HasDialogs() {
-		return m.dialog.Draw(scr, scr.Bounds())
+		return m.dialog.Draw(scr, scr.Bounds()), true
 	}
+	return nil, false
+}
 
-	switch m.focus {
-	case uiFocusEditor:
-		if m.layout.editor.Dy() <= 0 {
-			// Don't show cursor if editor is not visible
-			return nil
-		}
-
-		if m.activeInline != nil {
-			// Editor may not start at the screen edge; the inline
-			// editor draws from the content origin, below the top
-			// frame line.
-			origin := m.editorContentOrigin()
-			return common.OffsetCursor(m.inlineCursor, origin.X, origin.Y, 0, 0)
-		}
-
-		// The textarea draws its own caret inside the frame (virtual
-		// cursor), so no protocol cursor is placed for it here: Draw
-		// returns nil and the terminal caret stays out of the way.
-	default:
+// frameCursor is the cursor to place when no dialog owns it.
+func (m *UI) frameCursor() *tea.Cursor {
+	if m.focus != uiFocusEditor {
+		return nil
 	}
+	if m.layout.editor.Dy() <= 0 {
+		// Don't show cursor if editor is not visible.
+		return nil
+	}
+	if m.activeInline != nil {
+		// Editor may not start at the screen edge; the inline editor draws
+		// from the content origin, below the top frame line.
+		origin := m.editorContentOrigin()
+		return common.OffsetCursor(m.inlineCursor, origin.X, origin.Y, 0, 0)
+	}
+	// The textarea draws its own caret inside the frame (virtual cursor), so
+	// no protocol cursor is placed for it here: the terminal caret stays out
+	// of the way.
 	return nil
 }
 
