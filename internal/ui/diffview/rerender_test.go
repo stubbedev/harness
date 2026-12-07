@@ -39,6 +39,47 @@ func TestTabWidthChangeRenormalises(t *testing.T) {
 	require.Contains(t, dv.String(), "a    b")
 }
 
+// A warm re-render of unchanged inputs must be served from the memo: it
+// must neither rebuild the diff nor re-run the lipgloss styling pass.
+func TestStringWarmRerenderUsesMemo(t *testing.T) {
+	t.Parallel()
+
+	dv := New().Before("a.go", "func main() {}\n").After("a.go", "func main() { }\n").Width(80)
+
+	first := dv.String()
+	require.Equal(t, 1, dv.renderCount)
+
+	for range 3 {
+		require.Equal(t, first, dv.String())
+		require.Equal(t, 1, dv.renderCount, "warm re-render must not re-render")
+	}
+}
+
+// Each input in the memo key must force a fresh render when it changes.
+func TestRenderKeyChangesRebuild(t *testing.T) {
+	t.Parallel()
+
+	cases := map[string]func(dv *DiffView) string{
+		"width":  func(dv *DiffView) string { dv.Width(60); return dv.String() },
+		"height": func(dv *DiffView) string { dv.Height(3); return dv.String() },
+		"layout": func(dv *DiffView) string { dv.Split(); return dv.String() },
+		"tab":    func(dv *DiffView) string { dv.TabWidth(4); return dv.String() },
+		"style":  func(dv *DiffView) string { dv.Style(DefaultLightStyle()); return dv.String() },
+	}
+
+	for name, change := range cases {
+		t.Run(name, func(t *testing.T) {
+			dv := New().Before("a.go", "a\tb\n").After("a.go", "a\tc\n").Width(80)
+			_ = dv.String()
+			before := dv.renderCount
+
+			change(dv)
+
+			require.Greater(t, dv.renderCount, before, "change must rebuild")
+		})
+	}
+}
+
 func BenchmarkStringWarmRerender(b *testing.B) {
 	body := strings.Repeat("line of text that is unchanged in the diff\n", 200)
 	dv := New().

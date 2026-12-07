@@ -35,6 +35,24 @@ const (
 	layoutSplit
 )
 
+// renderKey is the set of inputs String derives its output from that are
+// cheap to compare. A matching key means the memoised string is still
+// current. File contents, the diff style and the chroma style are not part
+// of it: they are not cheaply comparable, so they invalidate the memo
+// instead (see invalidateRender).
+type renderKey struct {
+	width           int
+	height          int
+	layout          layout
+	tabWidth        int
+	xOffset         int
+	yOffset         int
+	fileName        string
+	contextLines    int
+	lineNumbers     bool
+	infiniteYScroll bool
+}
+
 // DiffView represents a view for displaying differences between two files.
 type DiffView struct {
 	layout          layout
@@ -78,6 +96,17 @@ type DiffView struct {
 	// for the current tab width, so a re-render does not copy them again.
 	normalised         bool
 	normalisedTabWidth int
+
+	// rendered memoises String's exact output for renderedKey. Content and
+	// style changes are not cheaply comparable, so they invalidate it via
+	// invalidateRender rather than being part of the key.
+	rendered    string
+	renderedKey renderKey
+	hasRendered bool
+
+	// renderCount counts the render-and-style passes String actually runs.
+	// It exists for tests proving a warm re-render is served from the memo.
+	renderCount int
 }
 
 // New creates a new DiffView with the default dark style.
@@ -140,6 +169,31 @@ func (dv *DiffView) clearCaches() {
 	dv.clearSyntaxCache()
 	dv.isComputed = false
 	dv.normalised = false
+	dv.invalidateRender()
+}
+
+// renderKey reports the current cheap-to-compare render inputs.
+func (dv *DiffView) renderKey() renderKey {
+	return renderKey{
+		width:           dv.width,
+		height:          dv.height,
+		layout:          dv.layout,
+		tabWidth:        dv.tabWidth,
+		xOffset:         dv.xOffset,
+		yOffset:         dv.yOffset,
+		fileName:        dv.fileName,
+		contextLines:    dv.contextLines,
+		lineNumbers:     dv.lineNumbers,
+		infiniteYScroll: dv.infiniteYScroll,
+	}
+}
+
+// invalidateRender drops the memoised String output. It is called whenever
+// an input that is not part of renderKey changes: file contents, the diff
+// style or the chroma style.
+func (dv *DiffView) invalidateRender() {
+	dv.hasRendered = false
+	dv.rendered = ""
 }
 
 // ContextLines sets the number of context lines for the DiffView.
@@ -151,6 +205,7 @@ func (dv *DiffView) ContextLines(contextLines int) *DiffView {
 // Style sets the style for the DiffView.
 func (dv *DiffView) Style(style Style) *DiffView {
 	dv.style = style
+	dv.invalidateRender()
 	return dv
 }
 
@@ -206,6 +261,7 @@ func (dv *DiffView) ChromaStyle(style *chroma.Style) *DiffView {
 	dv.chromaStyle = style
 	// Clear syntax cache when style changes since highlighting will be different
 	dv.clearSyntaxCache()
+	dv.invalidateRender()
 	return dv
 }
 
@@ -217,6 +273,12 @@ func (dv *DiffView) clearSyntaxCache() {
 
 // String returns the string representation of the DiffView.
 func (dv *DiffView) String() string {
+	// A warm re-render with unchanged inputs is served straight from the
+	// memo, skipping both the diff rebuild and the lipgloss styling pass.
+	if dv.hasRendered && dv.renderKey() == dv.renderedKey {
+		return dv.rendered
+	}
+
 	dv.normalise()
 	if err := dv.computeDiff(); err != nil {
 		return err.Error()
@@ -233,6 +295,10 @@ func (dv *DiffView) String() string {
 		dv.resizeCodeWidth()
 	}
 
+	// Key computed after preventInfiniteYScroll clamps yOffset, so it
+	// matches what the caller's fields now hold on the next call.
+	key := dv.renderKey()
+
 	style := lipgloss.NewStyle()
 	if dv.width > 0 {
 		style = style.MaxWidth(dv.width)
@@ -241,14 +307,21 @@ func (dv *DiffView) String() string {
 		style = style.MaxHeight(dv.height)
 	}
 
+	var out string
 	switch dv.layout {
 	case layoutUnified:
-		return style.Render(strings.TrimSuffix(dv.renderUnified(), "\n"))
+		out = style.Render(strings.TrimSuffix(dv.renderUnified(), "\n"))
 	case layoutSplit:
-		return style.Render(strings.TrimSuffix(dv.renderSplit(), "\n"))
+		out = style.Render(strings.TrimSuffix(dv.renderSplit(), "\n"))
 	default:
 		panic("unknown diffview layout")
 	}
+
+	dv.renderCount++
+	dv.rendered = out
+	dv.renderedKey = key
+	dv.hasRendered = true
+	return out
 }
 
 // normalise canonicalises both file contents once per content or tab
