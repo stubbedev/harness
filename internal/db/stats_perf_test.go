@@ -68,10 +68,10 @@ func timeQuery(tb testing.TB, conn *sql.DB, query string) time.Duration {
 	start := time.Now()
 	rows, err := conn.QueryContext(tb.Context(), query)
 	require.NoError(tb, err)
+	defer rows.Close()
 	for rows.Next() {
 	}
 	require.NoError(tb, rows.Err())
-	require.NoError(tb, rows.Close())
 	return time.Since(start)
 }
 
@@ -79,6 +79,8 @@ func timeQuery(tb testing.TB, conn *sql.DB, query string) time.Duration {
 // aggregate on a 30 000-message table before and after the partial
 // indexes, pinning that the indexes are what turns the table scans into
 // index lookups.
+//
+//nolint:tparallel // its subtests share one connection and the indexes on it
 func TestStatsAggregatesUseTheirIndexes(t *testing.T) {
 	t.Parallel()
 	conn, _, _ := newRoutedQueries(t)
@@ -96,6 +98,9 @@ func TestStatsAggregatesUseTheirIndexes(t *testing.T) {
 		require.NoError(t, dropIndex(t, conn, name))
 	}
 
+	// The subtests share one connection and the indexes on it, so they run
+	// in order: one dropping an index while another reads a plan would
+	// measure the wrong schema.
 	for _, tc := range statsAggregateQueries {
 		t.Run("before/"+tc.name, func(t *testing.T) {
 			plan := strings.Join(queryPlan(t, conn, tc.query), "\n")
