@@ -10,8 +10,6 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"runtime"
-	"runtime/debug"
 	"strings"
 	"sync"
 	"testing"
@@ -275,9 +273,6 @@ func connect(ctx context.Context, dbPath, lockDir string, migrate func(context.C
 		reader.SetConnMaxIdleTime(readerIdleTime)
 		entry.reader = reader
 	}
-
-	runtime.GC()
-	debug.FreeOSMemory()
 
 	pool[absPath] = entry
 	return conn, nil

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/stubbedev/harness/internal/filepathext"
@@ -32,6 +33,21 @@ var caseInsensitiveHosts = map[string]bool{
 	"bitbucket.org": true,
 }
 
+// repoKeyCache memoizes RepoKey per working directory: a repository's
+// metadata does not change under a running process, so the up-to-three
+// git calls that derive its key are paid once per directory rather than
+// by every caller (startup, and each legacy import source). Guarded by
+// repoKeyMu. forgetRepoKeys clears it for tests that rewrite a
+// repository between calls.
+var (
+	repoKeyMu    sync.Mutex
+	repoKeyCache = make(map[string]string)
+)
+
+// gitOutputFn runs git for the repo-key lookups; a variable so a test
+// can observe the calls RepoKey makes.
+var gitOutputFn = gitOutput
+
 // RepoKey returns the key that identifies the repository dir belongs to,
 // so every clone, worktree and subdirectory of one repository shares its
 // repo-scoped memories, on this machine and on others:
@@ -42,11 +58,44 @@ var caseInsensitiveHosts = map[string]bool{
 //   - outside a repository, or without git, "path:" and the canonical
 //     project directory, the boundary the workspace data directory is
 //     keyed by.
+//
+// The result is memoized per working directory: repeated calls for the
+// same directory return the first result without running git again.
 func RepoKey(ctx context.Context, dir string) string {
+	cacheKey := dir
+	if abs, err := filepath.Abs(dir); err == nil {
+		cacheKey = abs
+	}
+	repoKeyMu.Lock()
+	if key, ok := repoKeyCache[cacheKey]; ok {
+		repoKeyMu.Unlock()
+		return key
+	}
+	repoKeyMu.Unlock()
+
+	key := resolveRepoKey(ctx, dir)
+
+	repoKeyMu.Lock()
+	repoKeyCache[cacheKey] = key
+	repoKeyMu.Unlock()
+	return key
+}
+
+// forgetRepoKeys drops every memoized key. Tests that change a
+// repository's remotes or commits between calls use it; in production
+// the metadata does not change under the process.
+func forgetRepoKeys() {
+	repoKeyMu.Lock()
+	repoKeyCache = make(map[string]string)
+	repoKeyMu.Unlock()
+}
+
+// resolveRepoKey derives the key, consulting git for dir.
+func resolveRepoKey(ctx context.Context, dir string) string {
 	ctx, cancel := context.WithTimeout(ctx, repoKeyTimeout)
 	defer cancel()
 
-	top, err := gitOutput(ctx, dir, "rev-parse", "--show-toplevel")
+	top, err := gitOutputFn(ctx, dir, "rev-parse", "--show-toplevel")
 	if err != nil || top == "" {
 		return pathKey(dir)
 	}
@@ -75,7 +124,7 @@ func pathKey(dir string) string {
 // which turns a shorthand like "gh:owner/repo" into the URL it stands
 // for.
 func remoteURL(ctx context.Context, dir string) string {
-	out, err := gitOutput(ctx, dir, "remote")
+	out, err := gitOutputFn(ctx, dir, "remote")
 	if err != nil || out == "" {
 		return ""
 	}
@@ -85,7 +134,7 @@ func remoteURL(ctx context.Context, dir string) string {
 	if slices.Contains(remotes, "origin") {
 		name = "origin"
 	}
-	raw, err := gitOutput(ctx, dir, "remote", "get-url", name)
+	raw, err := gitOutputFn(ctx, dir, "remote", "get-url", name)
 	if err != nil {
 		return ""
 	}
@@ -97,7 +146,7 @@ func remoteURL(ctx context.Context, dir string) string {
 // every clone picks the same one. Empty for a repository without
 // commits.
 func rootCommit(ctx context.Context, dir string) string {
-	out, err := gitOutput(ctx, dir, "rev-list", "--max-parents=0", "HEAD")
+	out, err := gitOutputFn(ctx, dir, "rev-list", "--max-parents=0", "HEAD")
 	if err != nil {
 		return ""
 	}

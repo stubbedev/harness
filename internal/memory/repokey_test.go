@@ -1,6 +1,7 @@
 package memory
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -61,6 +62,7 @@ func TestRepoKeyFromRemote(t *testing.T) {
 	require.Equal(t, "example.com/alpha/tool", RepoKey(t.Context(), repo), "without origin the first remote by name wins")
 
 	git(t, repo, "remote", "add", "origin", "git@github.com:StubbeDev/Harness.git")
+	forgetRepoKeys() // the memo caches the pre-origin key for this directory
 	require.Equal(t, "github.com/stubbedev/harness", RepoKey(t.Context(), repo), "origin wins")
 }
 
@@ -84,6 +86,7 @@ func TestRepoKeySharedByWorktreesAndSubdirectories(t *testing.T) {
 	// A remote takes over for every checkout at once: remotes live in
 	// the shared config.
 	git(t, repo, "remote", "add", "origin", "https://example.com/team/tool")
+	forgetRepoKeys() // the memo cached the remote-less keys for these directories
 	require.Equal(t, "example.com/team/tool", RepoKey(t.Context(), worktree))
 	require.Equal(t, "example.com/team/tool", RepoKey(t.Context(), sub))
 }
@@ -131,6 +134,32 @@ func TestRepoKeyRepositoryWithoutCommits(t *testing.T) {
 	canonical, err := filepath.EvalSymlinks(dir)
 	require.NoError(t, err)
 	require.Equal(t, "path:"+canonical, RepoKey(t.Context(), filepath.Join(dir)))
+}
+
+// TestRepoKeyInvokesGitOnceForRepeatedCalls pins the memo: a second call
+// for the same working directory must return the cached key without
+// running git again, since it sits on the startup path.
+func TestRepoKeyInvokesGitOnceForRepeatedCalls(t *testing.T) {
+	requireGit(t)
+	repo := newRepo(t)
+	forgetRepoKeys()
+	t.Cleanup(forgetRepoKeys)
+
+	orig := gitOutputFn
+	var calls int
+	gitOutputFn = func(ctx context.Context, dir string, args ...string) (string, error) {
+		calls++
+		return orig(ctx, dir, args...)
+	}
+	t.Cleanup(func() { gitOutputFn = orig })
+
+	first := RepoKey(t.Context(), repo)
+	afterFirst := calls
+	require.Positive(t, afterFirst, "the first call must consult git")
+
+	second := RepoKey(t.Context(), repo)
+	require.Equal(t, first, second)
+	require.Equal(t, afterFirst, calls, "a repeated call must not run git again")
 }
 
 func requireGit(t *testing.T) {

@@ -11,6 +11,7 @@ import (
 	"unicode"
 
 	"github.com/stubbedev/harness/internal/fuzzyrank"
+	"github.com/stubbedev/harness/internal/memory/memdb"
 )
 
 const (
@@ -40,7 +41,7 @@ func (s *service) Search(ctx context.Context, query string) ([]Item, error) {
 	if query == "" {
 		return nil, errors.New("search query is required")
 	}
-	items, vectors, err := s.listWithVectors(ctx)
+	items, vectors, err := s.listForSearch(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -63,7 +64,7 @@ func (s *service) Search(ctx context.Context, query string) ([]Item, error) {
 		score float64
 	}
 	results := make(map[itemKey]result, len(candidates))
-	qvec := Embed(query)
+	qvec := s.embedFn(query)
 	for rank, hit := range candidates {
 		item, ok := byKey[hit.key]
 		if !ok {
@@ -98,7 +99,18 @@ func (s *service) Search(ctx context.Context, query string) ([]Item, error) {
 		}
 	}
 
+	// Contents are fetched lazily: every row carries its embedding, but
+	// only the memories a query actually returns need the (large) content
+	// column. The fuzzy fallback matches against content, so it loads it
+	// for the whole corpus; otherwise it is loaded for the hits alone.
+	var contents map[itemKey]string
 	if len(results) == 0 {
+		if contents, err = s.loadContents(ctx, keysOf(items)); err != nil {
+			return nil, err
+		}
+		for i := range items {
+			items[i].Content = contents[keyFor(items[i])]
+		}
 		for _, item := range items {
 			res, ok := fuzzyrank.Match(query, fuzzyrank.Fields{Primary: item.Title, Rest: item.Content})
 			if !ok {
@@ -125,9 +137,20 @@ func (s *service) Search(ctx context.Context, query string) ([]Item, error) {
 		ordered = ordered[:searchLimit]
 	}
 
+	if len(ordered) > 0 && contents == nil {
+		keys := make([]itemKey, len(ordered))
+		for i, r := range ordered {
+			keys[i] = keyFor(r.item)
+		}
+		if contents, err = s.loadContents(ctx, keys); err != nil {
+			return nil, err
+		}
+	}
+
 	items = make([]Item, 0, len(ordered))
 	now := time.Now().Unix()
 	for _, r := range ordered {
+		r.item.Content = contents[keyFor(r.item)]
 		r.item.UseCount++
 		r.item.LastUsedAt = now
 		items = append(items, r.item)
@@ -145,26 +168,125 @@ type itemKey struct {
 
 func keyFor(item Item) itemKey { return itemKey{scope: item.Scope, id: item.ID} }
 
-// listWithVectors loads every visible memory with its embedding,
-// computing embeddings on the fly for rows that lack one. Returned
-// vectors are always unit vectors (zero vectors for empty text).
-func (s *service) listWithVectors(ctx context.Context) ([]Item, map[itemKey][]float32, error) {
-	rows, err := s.store.queries.ListVisibleMemories(ctx, s.repoKey)
+// listVisibleForSearch is [memdb.ListVisibleMemories] without the content
+// column: search ranks on title and embedding, keeps the content of every
+// visible memory out of the scan, and fetches it only for the hits it
+// returns (see [service.loadContents]). Rows are ordered as the list query
+// orders them so the two agree.
+const listVisibleForSearch = `SELECT scope, repo_key, id, category, title, pinned, use_count, last_used_at, created_at, updated_at, embedding
+FROM memories
+WHERE scope = 'global' OR (scope = 'repo' AND repo_key = ?1)
+ORDER BY scope = 'repo', pinned DESC, updated_at DESC, id ASC`
+
+// listForSearch loads every visible memory without its content, with its
+// embedding decoded (and recomputed only for a row that somehow lacks
+// one; the save and import paths both store it). Returned vectors are
+// always unit vectors (zero vectors for empty text).
+func (s *service) listForSearch(ctx context.Context) ([]Item, map[itemKey][]float32, error) {
+	rows, err := s.store.reader.QueryContext(ctx, listVisibleForSearch, s.repoKey)
 	if err != nil {
 		return nil, nil, err
 	}
-	items := make([]Item, 0, len(rows))
-	vectors := make(map[itemKey][]float32, len(rows))
-	for _, row := range rows {
+	defer rows.Close()
+	var items []Item
+	vectors := make(map[itemKey][]float32)
+	for rows.Next() {
+		var row memdb.Memory
+		if err := rows.Scan(
+			&row.Scope,
+			&row.RepoKey,
+			&row.ID,
+			&row.Category,
+			&row.Title,
+			&row.Pinned,
+			&row.UseCount,
+			&row.LastUsedAt,
+			&row.CreatedAt,
+			&row.UpdatedAt,
+			&row.Embedding,
+		); err != nil {
+			return nil, nil, err
+		}
 		vec := decodeEmbedding(row.Embedding)
 		if vec == nil {
-			vec = Embed(row.Title + "\n" + row.Content)
+			vec = s.embedFn(row.Title + "\n" + row.Content)
 		}
 		item := fromDB(row)
 		items = append(items, item)
 		vectors[keyFor(item)] = vec
 	}
+	if err := rows.Err(); err != nil {
+		return nil, nil, err
+	}
 	return items, vectors, nil
+}
+
+// keysOf collects the keys of items for a content fetch.
+func keysOf(items []Item) []itemKey {
+	keys := make([]itemKey, len(items))
+	for i, item := range items {
+		keys[i] = keyFor(item)
+	}
+	return keys
+}
+
+// loadContents fetches the content column for the given memories, the
+// payload the rank stage leaves out and a result only needs once it is
+// returned. Missing keys are simply absent from the map.
+func (s *service) loadContents(ctx context.Context, keys []itemKey) (map[itemKey]string, error) {
+	contents := make(map[itemKey]string, len(keys))
+	if len(keys) == 0 {
+		return contents, nil
+	}
+	var global, repo []string
+	for _, key := range keys {
+		if key.scope == ScopeGlobal {
+			global = append(global, key.id)
+		} else {
+			repo = append(repo, key.id)
+		}
+	}
+	if err := s.loadContentsIn(ctx, ScopeGlobal, global, contents); err != nil {
+		return nil, err
+	}
+	if err := s.loadContentsIn(ctx, ScopeRepo, repo, contents); err != nil {
+		return nil, err
+	}
+	return contents, nil
+}
+
+// loadContentsIn reads the content of one scope's ids into contents.
+func (s *service) loadContentsIn(ctx context.Context, scope Scope, ids []string, contents map[itemKey]string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	q := "SELECT id, content FROM memories WHERE scope = ? AND repo_key = ? AND id IN (" + placeholders(len(ids)) + ")"
+	args := make([]any, 0, len(ids)+2)
+	args = append(args, string(scope), s.keyOf(scope))
+	for _, id := range ids {
+		args = append(args, id)
+	}
+	rows, err := s.store.reader.QueryContext(ctx, q, args...)
+	if err != nil {
+		return fmt.Errorf("loading memory content: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, content string
+		if err := rows.Scan(&id, &content); err != nil {
+			return err
+		}
+		contents[itemKey{scope: scope, id: id}] = content
+	}
+	return rows.Err()
+}
+
+// placeholders renders n SQL bind placeholders.
+func placeholders(n int) string {
+	if n <= 0 {
+		return ""
+	}
+	return strings.Repeat("?,", n-1) + "?"
 }
 
 // ftsHit is one FTS5 candidate before fusion.

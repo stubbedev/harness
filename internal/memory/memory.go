@@ -198,6 +198,9 @@ type service struct {
 	repoKey string
 	reapFn  func() int
 	scrubFn func(string) (string, int)
+	// embedFn maps text to a vector. It is [Embed] in production and a
+	// seam a test can wrap to count how often search re-embeds.
+	embedFn func(string) []float32
 }
 
 // Option customizes a Service.
@@ -230,6 +233,7 @@ func NewService(store *Store, repoKey string, opts ...Option) Service {
 		repoKey: repoKey,
 		reapFn:  func() int { return 0 },
 		scrubFn: Scrub,
+		embedFn: Embed,
 	}
 	for _, opt := range opts {
 		opt(s)
