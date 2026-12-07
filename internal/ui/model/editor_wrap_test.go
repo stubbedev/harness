@@ -172,7 +172,9 @@ func TestEditorGutterFollowsTheTextarea(t *testing.T) {
 // cell comes from one pass over the draft, not from a textarea walk per
 // bisection step. The bound is generous - the pass measured 1.7ms here
 // against 39ms for the bisection - so a slower machine cannot fail it
-// while a regression to per-step walks still does.
+// while a regression to per-step walks still does. The race detector
+// inflates every measurement severalfold, so its bound is scaled to
+// match and still sits far below an instrumented bisection.
 func TestEditorCellResolvesWithoutBisecting(t *testing.T) {
 	// Not parallel: the benchmark below measures the whole process.
 	u := newSelectionTestUI()
@@ -186,6 +188,10 @@ func TestEditorCellResolvesWithoutBisecting(t *testing.T) {
 			_, _ = u.editorCell(pos)
 		}
 	})
-	require.Less(t, resolved.NsPerOp(), int64(10_000_000),
+	bound := int64(10_000_000)
+	if raceEnabled {
+		bound *= 10
+	}
+	require.Less(t, resolved.NsPerOp(), bound,
 		fmt.Sprintf("resolving one cell takes %dns", resolved.NsPerOp()))
 }
