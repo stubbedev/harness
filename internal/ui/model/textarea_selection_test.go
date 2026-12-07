@@ -3,7 +3,6 @@ package model
 import (
 	"strings"
 	"testing"
-	"time"
 
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
@@ -182,32 +181,49 @@ func TestTextareaMouseClickOutsideDoesNotSelect(t *testing.T) {
 	require.False(t, u.textarea.HasSelection())
 }
 
-// TestSelectToEditorEdgeCostsConstantWork pins that growing a selection
-// to an edge does not step the textarea once per rune. The per-rune loop
-// re-rendered the whole editor for every step, so a draft this size took
-// minutes to select to its start.
-func TestSelectToEditorEdgeCostsConstantWork(t *testing.T) {
+// TestSelectToEditorEdgeSelectsTheWholeDraft pins what the key does: one
+// press selects the draft to its start, whatever the draft's length.
+func TestSelectToEditorEdgeSelectsTheWholeDraft(t *testing.T) {
 	t.Parallel()
 
 	u := newSelectionTestUI()
-	const lines = 2_000
-	draft := strings.Repeat("a line of prompt text\n", lines)
+	draft := strings.Repeat("a line of prompt text\n", 2_000)
 	u.textarea.InsertString(draft)
 
-	// A selection of the whole draft anchored at its end, with the cursor
-	// left at the start: shift+up from there grows it to the start.
+	// A selection anchored at the end with the cursor left at the start,
+	// so shift+up from there grows it to the start.
 	u.textarea.BeginSelection(editorSelectionEnd, editorSelectionEnd)
 	u.textarea.ExtendSelection(0, -1)
 	require.True(t, u.textarea.HasSelection())
 
-	started := time.Now()
 	u.selectToEditorEdge(false)
-	elapsed := time.Since(started)
+	require.Equal(t, draft, u.textarea.SelectedText())
+}
 
-	require.Equal(t, draft, u.textarea.SelectedText(),
-		"selecting to the start must select the whole draft")
-	require.Less(t, elapsed, 2*time.Second,
-		"extending the selection must not cost a textarea update per rune")
+// TestSelectToEditorEdgeDoesNotStepPerRune pins the shape of the work,
+// not a clock reading: the old implementation stepped the textarea once
+// per rune, and each step re-rendered the whole draft, so its cost grew
+// with the square of the draft. Allocations still grow with the draft
+// here (the textarea maps a cell by walking its rows, which only it can
+// do), but linearly, so a tenfold draft must cost far less than the
+// hundredfold a per-rune loop costs.
+func TestSelectToEditorEdgeDoesNotStepPerRune(t *testing.T) {
+	// Not parallel: AllocsPerRun measures the whole process.
+	allocs := func(lines int) float64 {
+		u := newSelectionTestUI()
+		u.textarea.InsertString(strings.Repeat("a line of prompt text\n", lines))
+		return testing.AllocsPerRun(3, func() {
+			u.textarea.BeginSelection(editorSelectionEnd, editorSelectionEnd)
+			u.textarea.ExtendSelection(0, -1)
+			u.selectToEditorEdge(false)
+		})
+	}
+
+	small, large := allocs(200), allocs(2_000)
+	require.Less(t, large, 20*small,
+		"%.0f allocations on a 2000-line draft against %.0f on 200: the cost must not grow per rune", large, small)
+	require.Less(t, large, 2_000_000.0,
+		"one press on a 2000-line draft is %.0f allocations, which a per-rune loop could not stay under", large)
 }
 
 // TestSelectToEditorEdgeFromCursor pins that the edge keys select from
