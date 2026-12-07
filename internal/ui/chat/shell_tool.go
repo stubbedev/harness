@@ -148,9 +148,11 @@ func backgroundShellView(sty *styles.Styles, width int, opts *ToolRenderOpts, cm
 
 // liveOutput renders the tail of a running command's output, or "" when
 // the call has no live stream (the row then renders exactly as it did
-// before streaming existed). The snapshot replaces the previous one rather
-// than appending to it, so a dropped or restarted stream cannot duplicate
-// lines; the settled result remains the single source of truth.
+// before streaming existed). A snapshot that only extends the previous one
+// is folded in through the append path, so a live update processes its new
+// bytes rather than the whole retained window; any other change rebuilds
+// from the snapshot, so a dropped or restarted stream cannot duplicate
+// lines and the settled result remains the single source of truth.
 func (b *ShellToolRenderContext) liveOutput(sty *styles.Styles, opts *ToolRenderOpts, cmd string, width int) string {
 	if opts.Compact {
 		return ""
@@ -165,7 +167,7 @@ func (b *ShellToolRenderContext) liveOutput(sty *styles.Styles, opts *ToolRender
 		b.liveSet = false
 	}
 	if !b.liveSet || b.liveVersion != version {
-		b.live.replaceOutput(output)
+		b.live.setOutputSnapshot(output)
 		b.liveVersion = version
 		b.liveSet = true
 	}

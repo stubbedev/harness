@@ -200,6 +200,75 @@ func newCountingItem(t *testing.T, sty *styles.Styles, id string) *countingToolI
 	return &countingToolItem{baseToolMessageItem: inner.(*baseToolMessageItem)}
 }
 
+// wrapCounting wraps an already-built call so a test can count the
+// renders it is asked for.
+func wrapCounting(t ToolMessageItem) *countingToolItem {
+	return &countingToolItem{baseToolMessageItem: t.(*baseToolMessageItem)}
+}
+
+// An expanded run re-renders only the child whose animation frame moved:
+// a spinner tick that advances one call rebuilds that call's body and
+// leaves every settled sibling's body memoized. Before the memo keyed on
+// content, the frame fold invalidated the whole group and re-split every
+// child through the group's render.
+func TestExpandedGroupRerendersOnlyMovedChild(t *testing.T) {
+	t.Parallel()
+
+	s := styles.CharmtonePantera()
+	running := wrapCounting(bashTool("t1", "npm test", false))
+	settled := wrapCounting(bashTool("t2", "go build ./...", true))
+	settled.SetResult(&message.ToolResult{ToolCallID: "t2", Name: "shell", Content: "ok"})
+	g := NewToolGroupMessageItem(&s, running)
+	g.AddTool(settled)
+	require.True(t, g.ToggleExpanded())
+	running.SetExpansionLevel(1)
+	settled.SetExpansionLevel(1)
+	require.True(t, ShowsFullView(running))
+	require.True(t, ShowsFullView(settled))
+	require.False(t, settled.Spinning())
+	require.True(t, g.Spinning())
+
+	// The first render builds both children's bodies.
+	g.Render(80)
+	settledBuilt := settled.calls
+	runningBuilt := running.calls
+
+	// One spinner tick advances only the running child.
+	advanced := false
+	for range pulseTestFrames {
+		if g.Advance() {
+			advanced = true
+			break
+		}
+	}
+	require.True(t, advanced, "the running child must advance within a pulse")
+	g.Render(80)
+
+	require.Greater(t, running.calls, runningBuilt, "the moved child re-renders")
+	require.Equal(t, settledBuilt, settled.calls,
+		"a settled sibling must not re-render when another child's frame moves")
+}
+
+// A repeated recount reuses the summary's scratch maps and slices: the
+// ensureSummary recompute that every streamed chunk triggers must not
+// allocate a fresh set just to count the run again.
+func TestEnsureSummaryReusesScratch(t *testing.T) {
+	s := styles.CharmtonePantera()
+	g := NewToolGroupMessageItem(&s, settledTool(&s, "t1", "shell", shellRunInput("ls")))
+	g.AddTool(settledTool(&s, "t2", "view", `{"file_path":"a.go"}`))
+	g.AddTool(settledTool(&s, "t3", "fetch", `{"url":"https://example.com"}`))
+
+	// Warm the scratch so the measured calls only clear and reslice.
+	g.ensureSummary(1)
+	key := uint64(1)
+	allocs := testing.AllocsPerRun(20, func() {
+		key++
+		g.ensureSummary(key)
+	})
+	require.LessOrEqual(t, allocs, 1.0,
+		"a recount of an unchanged run must reuse its scratch maps and slices")
+}
+
 // A collapsed group is rebuilt once, not on every spinner frame: the
 // summary is not walked again and no child renders while a sibling's
 // glyph advances.

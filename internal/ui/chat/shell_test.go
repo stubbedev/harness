@@ -281,17 +281,25 @@ func sameColor(a, b color.Color) bool {
 	return ar == br && ag == bg && ab == bb && aa == ba
 }
 
+// shellSnapshot returns roughly size bytes of numbered, newline-terminated
+// output lines, as a live stream window hands them over.
+func shellSnapshot(tb testing.TB, size int) string {
+	tb.Helper()
+
+	var out strings.Builder
+	for i := 0; out.Len() < size; i++ {
+		fmt.Fprintf(&out, "%06d %s\n", i, strings.Repeat("x", 72))
+	}
+	return out.String()
+}
+
 // pendingShellWithOutput returns a pending item that has streamed roughly
 // size bytes of numbered output lines.
 func pendingShellWithOutput(tb testing.TB, sty *styles.Styles, size int) *ShellItem {
 	tb.Helper()
 
 	item := NewPendingShellItem(sty, styles.Display{}, "benchmark")
-	var out strings.Builder
-	for i := 0; out.Len() < size; i++ {
-		fmt.Fprintf(&out, "%06d %s\n", i, strings.Repeat("x", 72))
-	}
-	item.AppendOutput(out.String())
+	item.AppendOutput(shellSnapshot(tb, size))
 	return item
 }
 
@@ -402,4 +410,68 @@ func TestPendingShellItemSettlesToTheSameRowAsAFreshItem(t *testing.T) {
 
 	fresh := NewShellItem(&sty, command, output, 0)
 	require.Equal(t, fresh.Render(80), streamed.Render(80))
+}
+
+// TestShellLiveSnapshotMatchesFullReset pins that folding a stream snapshot
+// in incrementally renders exactly what reprocessing the whole snapshot does,
+// for every shape a live tail takes: growth, a line rewritten in place, a
+// shrunk or rotated window, and a sequence that arrives in several chunks
+// (some split mid-line, so they fall back).
+func TestShellLiveSnapshotMatchesFullReset(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name      string
+		snapshots []string
+	}{
+		{"growing", []string{"step 1\n", "step 1\nstep 2\n", "step 1\nstep 2\nstep 3\n"}},
+		{"rewritten line", []string{"[####    ] 50%\n", "[########] 100%\n"}},
+		{"shrunk window", []string{"a\nb\nc\nd\ne\n", "b\nc\nd\n", "c\nd\ne\n"}},
+		{"several chunks", []string{"l1\n", "l1\nl2", "l1\nl2\n", "l1\nl2\nl3\n", "l1\nl2\nl3\nl4\nl5\n"}},
+	}
+
+	sty := styles.CharmtonePantera()
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			live := NewPendingShellItem(&sty, styles.Display{}, "make")
+			for _, snapshot := range tc.snapshots {
+				live.setOutputSnapshot(snapshot)
+
+				full := NewPendingShellItem(&sty, styles.Display{}, "make")
+				full.replaceOutput(snapshot)
+				require.Equal(t, full.Render(80), live.Render(80),
+					"incremental render must match a full reset for snapshot %q", snapshot)
+			}
+		})
+	}
+}
+
+// TestShellLiveSnapshotPrefixExtensionIsIncremental pins that a snapshot that
+// only extends the previous one at a line boundary processes just the appended
+// bytes: on a 32 KiB snapshot a 100-byte delta must cost far less than the
+// full reprocess a reset performs.
+func TestShellLiveSnapshotPrefixExtensionIsIncremental(t *testing.T) {
+	t.Parallel()
+
+	sty := styles.CharmtonePantera()
+	item := NewPendingShellItem(&sty, styles.Display{}, "make")
+
+	base := shellSnapshot(t, 32<<10)
+	item.setOutputSnapshot(base)
+
+	const delta = "one more line of output\n"
+	before := item.out.processed
+	item.setOutputSnapshot(base + delta)
+	require.Equal(t, len(delta), item.out.processed-before,
+		"a prefix extension processes only the appended bytes")
+
+	// A full reset reprocesses the whole snapshot - what the incremental path
+	// avoids.
+	item.replaceOutput(base)
+	require.Equal(t, len(base), item.out.processed,
+		"a full reset reprocesses the whole snapshot")
+	require.Less(t, len(delta)*50, len(base),
+		"the delta is far below the snapshot it extends, so the saving is real")
 }

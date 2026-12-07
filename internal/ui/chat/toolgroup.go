@@ -64,6 +64,16 @@ type ToolGroupMessageItem struct {
 	summaryKey uint64
 	summaryOK  bool
 
+	// summary scratch is reused by every rebuild of the summary: the
+	// maps are cleared and the slices resliced to zero, never
+	// reallocated, so a streamed chunk of any child does not allocate
+	// just to recount the run.
+	summaryCounts map[string]int
+	summaryFailed map[string]int
+	summaryOrder  []string
+	summaryKinds  []string
+	summaryFiles  map[string]struct{}
+
 	// childGen counts each child's content changes; childSeen records
 	// the child version last reconciled. Advance absorbs the version
 	// bump its own animation causes, so a spinner frame does not look
@@ -71,9 +81,10 @@ type ToolGroupMessageItem struct {
 	childGen  []uint64
 	childSeen []uint64
 
-	// childCache memoizes each child's one-liner and diff lines by the
-	// child's raw version and width: a running run redraws only the
-	// child whose spinner moved, not every settled sibling's patch.
+	// childCache memoizes each child's one-liner, diff and full-view
+	// lines by the child's raw version and width: a running run redraws
+	// only the child whose spinner moved, not every settled sibling's
+	// patch or body.
 	childCache []childRenderCache
 }
 
@@ -87,13 +98,10 @@ type groupRenderKey struct {
 	expanded      bool
 	selectedChild int
 	// children folds the children's content generations. It carries no
-	// animation step while collapsed, because a collapsed header draws
-	// no spinner.
+	// animation step, because a spinner frame is not content: an
+	// expanded run re-renders only the child whose glyph moved, while
+	// the group's own memo stays keyed on content.
 	children uint64
-	// frame folds the raw child versions and is set only while expanded,
-	// where the children draw their own spinners and each frame is a
-	// real change.
-	frame uint64
 }
 
 // groupRenderCache is the one memo owning the group's render.
@@ -116,6 +124,32 @@ type childRenderCache struct {
 	diffVersion     uint64
 	diffWidth       int
 	diffOK          bool
+	// body is the child's full view split into lines and prefixed with
+	// the caller's indent, cached by version and width so an expanded
+	// run does not re-split a settled sibling's body on every tick.
+	body        []string
+	bodyVersion uint64
+	bodyWidth   int
+	bodyIndent  string
+	bodyOK      bool
+}
+
+// oneLinerFresh reports whether the cached one-liner matches the mask
+// it would be built with.
+func (c *childRenderCache) oneLinerFresh(v uint64, width int, selected bool) bool {
+	return c.oneLinerOK && c.oneLinerVersion == v && c.oneLinerWidth == width && c.oneLinerSelect == selected
+}
+
+// diffFresh reports whether the cached diff lines match the mask they
+// would be built with.
+func (c *childRenderCache) diffFresh(v uint64, width int) bool {
+	return c.diffOK && c.diffVersion == v && c.diffWidth == width
+}
+
+// bodyFresh reports whether the cached full-view lines match the mask
+// they would be built with.
+func (c *childRenderCache) bodyFresh(v uint64, width int, indent string) bool {
+	return c.bodyOK && c.bodyVersion == v && c.bodyWidth == width && c.bodyIndent == indent
 }
 
 var (
@@ -520,9 +554,12 @@ func (g *ToolGroupMessageItem) RawRender(width int) string {
 // renderKey folds the render's whole input for this width. syncChildren
 // first turns any child change since the last frame into a content
 // generation, so the key moves on a result but not on a spinner glyph.
+// The key carries content only: an expanded run's spinner frames are
+// handled by [ToolGroupMessageItem.renderFresh], which re-renders just
+// the child whose frame moved.
 func (g *ToolGroupMessageItem) renderKey(width int) groupRenderKey {
 	g.syncChildren()
-	key := groupRenderKey{
+	return groupRenderKey{
 		width:         width,
 		focused:       g.focused,
 		hovered:       g.hovered,
@@ -530,21 +567,39 @@ func (g *ToolGroupMessageItem) renderKey(width int) groupRenderKey {
 		selectedChild: g.selectedChild,
 		children:      foldVersions(g.childGen),
 	}
-	if g.expanded {
-		// An expanded run draws its children's spinners, so each frame
-		// is a real change to what is on screen.
-		key.frame = g.childFrame()
-	}
-	return key
 }
 
-// childFrame folds the children's raw versions, animation included.
-func (g *ToolGroupMessageItem) childFrame() uint64 {
-	frame := make([]uint64, len(g.tools))
-	for i, t := range g.tools {
-		frame[i] = t.Version()
+// renderFresh reports whether the memoized render's child blocks still
+// match the children they were built from. It is the expanded run's
+// animation check: content that resets the children fold is already
+// caught by the key, so this only has to notice a spinner frame moving
+// one child's raw version, which is exactly the child that renders
+// again.
+func (g *ToolGroupMessageItem) renderFresh(key groupRenderKey) bool {
+	if !key.expanded {
+		return true
 	}
-	return foldVersions(frame)
+	if len(g.tools) == 1 {
+		return g.childCacheAt(0).bodyFresh(g.tools[0].Version(), ToolBodyWidth(key.width, 0), "")
+	}
+	bodyWidth := ToolBodyWidth(key.width, 1)
+	diffWidth := bodyWidth - ansi.StringWidth(toolNestIndentString)
+	for i, t := range g.tools {
+		c := g.childCacheAt(i)
+		if ShowsFullView(t) {
+			if !c.bodyFresh(t.Version(), bodyWidth, toolNestIndentString) {
+				return false
+			}
+			continue
+		}
+		if !c.oneLinerFresh(t.Version(), bodyWidth, key.focused && i == key.selectedChild) {
+			return false
+		}
+		if !c.diffFresh(t.Version(), diffWidth) {
+			return false
+		}
+	}
+	return true
 }
 
 // syncChildren records a content generation for every child whose
@@ -594,7 +649,7 @@ func (g *ToolGroupMessageItem) renderLines(key groupRenderKey) (lines []string, 
 	// selection of the call.
 	if len(g.tools) == 1 {
 		if key.expanded {
-			return strings.Split(g.tools[0].RawRender(key.width), "\n"), -1, -1
+			return append([]string(nil), g.childFullLines(0, g.tools[0], ToolBodyWidth(key.width, 0), "")...), -1, -1
 		}
 		bodyWidth := ToolBodyWidth(key.width, 0)
 		lines := []string{g.childOneLiner(0, g.tools[0], bodyWidth, key.focused)}
@@ -632,17 +687,33 @@ func (g *ToolGroupMessageItem) nestedToolLines(i int, t ToolMessageItem, bodyWid
 	if !ShowsFullView(t) {
 		return []string{toolNestIndentString + g.childOneLiner(i, t, bodyWidth, selected)}
 	}
+	return g.childFullLines(i, t, bodyWidth, toolNestIndentString)
+}
+
+// childFullLines memoizes a child's full view split into lines and
+// prefixed with indent, by the child's version and body width, so an
+// expanded run re-splits only the child whose frame moved.
+func (g *ToolGroupMessageItem) childFullLines(i int, t ToolMessageItem, bodyWidth int, indent string) []string {
+	c := g.childCacheAt(i)
+	if c.bodyFresh(t.Version(), bodyWidth, indent) {
+		return c.body
+	}
 	var lines []string
 	for ln := range strings.SplitSeq(t.BodyRender(bodyWidth), "\n") {
-		lines = append(lines, toolNestIndentString+ln)
+		lines = append(lines, indent+ln)
 	}
+	c.body = lines
+	c.bodyVersion = t.Version()
+	c.bodyWidth = bodyWidth
+	c.bodyIndent = indent
+	c.bodyOK = true
 	return lines
 }
 
 // childOneLiner memoizes a child's one-liner by its version and width.
 func (g *ToolGroupMessageItem) childOneLiner(i int, t ToolMessageItem, width int, selected bool) string {
 	c := g.childCacheAt(i)
-	if c.oneLinerOK && c.oneLinerVersion == t.Version() && c.oneLinerWidth == width && c.oneLinerSelect == selected {
+	if c.oneLinerFresh(t.Version(), width, selected) {
 		return c.oneLiner
 	}
 	c.oneLiner = ToolOneLiner(g.sty, t, width, selected)
@@ -657,7 +728,7 @@ func (g *ToolGroupMessageItem) childOneLiner(i int, t ToolMessageItem, width int
 // width, every line prefixed with the group's nested indent.
 func (g *ToolGroupMessageItem) childDiffLines(i int, t ToolMessageItem, width int) []string {
 	c := g.childCacheAt(i)
-	if c.diffOK && c.diffVersion == t.Version() && c.diffWidth == width {
+	if c.diffFresh(t.Version(), width) {
 		return c.diff
 	}
 	diff := toolChangeDiff(g.sty, t, width)
@@ -689,7 +760,7 @@ func (g *ToolGroupMessageItem) childCacheAt(i int) *childRenderCache {
 // text marker, so its lines stay aligned with its siblings'.
 func (g *ToolGroupMessageItem) Render(width int) string {
 	key := g.renderKey(width)
-	if g.render.ok && g.render.key == key {
+	if g.render.ok && g.render.key == key && g.renderFresh(key) {
 		return g.render.out
 	}
 
@@ -745,17 +816,38 @@ type runSummary struct {
 	duration  time.Duration
 }
 
-// summarizeRun walks the calls once and returns the run's summary.
-func summarizeRun(tools []ToolMessageItem, sty *styles.Styles) runSummary {
-	marks := sty.Display.Marks()
+// summarizeRun walks the calls once and returns the run's summary. Its
+// maps and slices are the item's scratch fields, cleared and resliced
+// rather than reallocated, so a streamed chunk that forces a recount
+// does not allocate just to count.
+func (g *ToolGroupMessageItem) summarizeRun() runSummary {
+	marks := g.sty.Display.Marks()
 	var out runSummary
-	counts := make(map[string]int, len(tools))
-	failed := make(map[string]int, len(tools))
-	order := make([]string, 0, len(tools))
-	files := make(map[string]struct{}, len(tools))
+	counts := g.summaryCounts
+	if counts == nil {
+		counts = make(map[string]int, len(g.tools))
+		g.summaryCounts = counts
+	} else {
+		clear(counts)
+	}
+	failed := g.summaryFailed
+	if failed == nil {
+		failed = make(map[string]int, len(g.tools))
+		g.summaryFailed = failed
+	} else {
+		clear(failed)
+	}
+	order := g.summaryOrder[:0]
+	files := g.summaryFiles
+	if files == nil {
+		files = make(map[string]struct{}, len(g.tools))
+		g.summaryFiles = files
+	} else {
+		clear(files)
+	}
 	var total time.Duration
 	durationsKnown := true
-	for _, t := range tools {
+	for _, t := range g.tools {
 		status := t.EffectiveStatus()
 		switch status {
 		case ToolStatusRunning:
@@ -800,17 +892,19 @@ func summarizeRun(tools []ToolMessageItem, sty *styles.Styles) runSummary {
 	}
 	out.files = len(files)
 
-	out.kinds = make([]string, 0, len(order))
+	out.kinds = g.summaryKinds[:0]
 	for _, name := range order {
 		part := name
 		if n := counts[name]; n > 1 {
 			part = fmt.Sprintf("%s %s%d", name, marks.Times, n)
 		}
 		if failed[name] > 0 {
-			part += " " + sty.Tool.NameError.Render(marks.Failure)
+			part += " " + g.sty.Tool.NameError.Render(marks.Failure)
 		}
 		out.kinds = append(out.kinds, part)
 	}
+	g.summaryOrder = order
+	g.summaryKinds = out.kinds
 	return out
 }
 
@@ -820,7 +914,7 @@ func (g *ToolGroupMessageItem) ensureSummary(children uint64) {
 	if g.summaryOK && g.summaryKey == children {
 		return
 	}
-	g.summary = summarizeRun(g.tools, g.sty)
+	g.summary = g.summarizeRun()
 	g.summaryKey = children
 	g.summaryOK = true
 }

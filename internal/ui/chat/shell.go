@@ -58,6 +58,10 @@ type shellOutput struct {
 	tailLine  string
 	tailBlank bool
 
+	// processed counts the bytes fed through append since the last reset,
+	// so a test can tell an incremental update from a full rebuild.
+	processed int
+
 	// The window the item draws: lines[lo:hi] and then last, with hidden
 	// counting the lines the collapsed fold leaves out. reshape fills these
 	// and is the only writer.
@@ -78,9 +82,12 @@ type ShellItem struct {
 	id      string
 	command string
 	// output is the raw stream, kept for the copy path; out is the same
-	// stream processed for drawing.
+	// stream processed for drawing. snapshot is the last full stream
+	// snapshot setOutputSnapshot was handed, so a later snapshot that only
+	// extends it can reuse the append path.
 	output   strings.Builder
 	out      shellOutput
+	snapshot string
 	exitCode int
 	// failed marks a command that could not be run at all, so it has no
 	// exit code to show.
@@ -193,6 +200,28 @@ func (s *ShellItem) replaceOutput(output string) {
 	s.output.WriteString(output)
 	s.out.reset()
 	s.out.append(output)
+	s.snapshot = output
+}
+
+// setOutputSnapshot makes the item's output match a full stream snapshot.
+// Snapshots arrive line-aligned and usually only extend the previous one, so
+// when the new snapshot is the old one plus a suffix that starts on a line
+// boundary, only the suffix is processed through the append path. Any other
+// change - a redrawn line, a shrunk or rotated window, a mid-line split -
+// falls back to a full rebuild, so the rendered output is always identical to
+// reprocessing the whole snapshot.
+func (s *ShellItem) setOutputSnapshot(snapshot string) {
+	if snapshot == s.snapshot {
+		return
+	}
+	if strings.HasSuffix(s.snapshot, "\n") && strings.HasPrefix(snapshot, s.snapshot) {
+		suffix := snapshot[len(s.snapshot):]
+		s.output.WriteString(suffix)
+		s.out.append(suffix)
+		s.snapshot = snapshot
+		return
+	}
+	s.replaceOutput(snapshot)
 }
 
 func (s *ShellItem) ID() string          { return s.id }
@@ -393,11 +422,13 @@ func (o *shellOutput) reset() {
 	o.tail.Reset()
 	o.tailLine, o.tailBlank = "", true
 	o.lo, o.hi, o.last, o.count, o.hidden = 0, 0, "", 0, 0
+	o.processed = 0
 }
 
 // append writes a chunk of output, processing only the lines it completes
 // and keeping the rest as the partial last line.
 func (o *shellOutput) append(chunk string) {
+	o.processed += len(chunk)
 	for {
 		i := strings.IndexByte(chunk, '\n')
 		if i < 0 {
