@@ -125,6 +125,7 @@ func TestSearchQueryProjectsNoContent(t *testing.T) {
 	defer rows.Close()
 	cols, err := rows.Columns()
 	require.NoError(t, err)
+	require.NoError(t, rows.Err())
 
 	require.NotContains(t, cols, "content")
 	for _, want := range []string{"id", "scope", "repo_key", "title", "category", "embedding"} {

@@ -245,7 +245,16 @@ func partFromDomain(p message.ContentPart) ContentPart {
 	switch v := p.(type) {
 	case message.TextContent:
 		return TextContent{Text: v.Text}
+	case *message.TextContent:
+		return TextContent{Text: v.Text}
 	case message.ReasoningContent:
+		return ReasoningContent{
+			Thinking:   v.Thinking,
+			Signature:  v.Signature,
+			StartedAt:  v.StartedAt,
+			FinishedAt: v.FinishedAt,
+		}
+	case *message.ReasoningContent:
 		return ReasoningContent{
 			Thinking:   v.Thinking,
 			Signature:  v.Signature,

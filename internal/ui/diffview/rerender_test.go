@@ -69,6 +69,7 @@ func TestRenderKeyChangesRebuild(t *testing.T) {
 
 	for name, change := range cases {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			dv := New().Before("a.go", "a\tb\n").After("a.go", "a\tc\n").Width(80)
 			_ = dv.String()
 			before := dv.renderCount

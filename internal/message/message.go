@@ -197,6 +197,12 @@ type pendingState struct {
 	// step, and a deletion is published only after any update publish in
 	// progress. It is never taken while service.mu is held.
 	publishMu sync.Mutex
+
+	// partsEnc reuses the encoding of the parts that did not change
+	// between this message's debounced flushes, so a long stream does
+	// not re-encode every part on every flush. Only the flush of this ID
+	// touches it (flushes of one ID are serialized by flushing).
+	partsEnc partsEncoder
 }
 
 // flushBaseline is the compact projection of a flushed [Message] that
@@ -583,7 +589,7 @@ func (s *service) flushOne(ctx context.Context, id string, syncCaller bool) erro
 		p.dirty = false
 		s.mu.Unlock()
 
-		err := s.write(ctx, snap)
+		err := s.write(ctx, snap, &p.partsEnc)
 
 		s.mu.Lock()
 		p.flushing = false
@@ -615,6 +621,10 @@ func (s *service) flushOne(ctx context.Context, id string, syncCaller bool) erro
 				s.dropPendingLocked(id, p)
 			} else {
 				p.latest = Message{}
+				// The parts are no longer held here; drop the cached
+				// encodings so they do not pin a streamed response's
+				// strings until the next delta.
+				p.partsEnc.reset()
 			}
 		} else if !syncCaller && err == nil {
 			// State accepted during a timer-fired write gets a timer of
@@ -654,8 +664,8 @@ func (s *service) dropPendingLocked(id string, p *pendingState) {
 // write performs the unguarded SQL write + UpdatedAt stamp. Caller
 // owns publishing. Writing a message whose row does not exist fails
 // with an error wrapping [sql.ErrNoRows].
-func (s *service) write(ctx context.Context, msg Message) error {
-	parts, err := marshalParts(msg.Parts)
+func (s *service) write(ctx context.Context, msg Message, enc *partsEncoder) error {
+	parts, err := enc.marshal(msg.Parts)
 	if err != nil {
 		return err
 	}

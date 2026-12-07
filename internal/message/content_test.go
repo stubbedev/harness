@@ -231,7 +231,7 @@ func TestAppendContent_OnlyAppendsToFirstMatch(t *testing.T) {
 	m.AppendContent(" delta")
 
 	require.Len(t, m.Parts, 2)
-	require.Equal(t, "first delta", m.Parts[0].(TextContent).Text)
+	require.Equal(t, "first delta", m.Parts[0].(*TextContent).Text)
 	require.Equal(t, "second", m.Parts[1].(TextContent).Text,
 		"second TextContent part must be untouched; AppendContent multi-matched")
 }
@@ -243,7 +243,7 @@ func TestAppendContent_CreatesPartWhenAbsent(t *testing.T) {
 	m.AppendContent("hello")
 
 	require.Len(t, m.Parts, 2)
-	tc, ok := m.Parts[1].(TextContent)
+	tc, ok := m.Parts[1].(*TextContent)
 	require.True(t, ok, "expected TextContent appended after ToolCall")
 	require.Equal(t, "hello", tc.Text)
 }
@@ -282,7 +282,7 @@ func TestAppendReasoningContent_OnlyAppendsToFirstMatch(t *testing.T) {
 	m.AppendReasoningContent(" delta")
 
 	require.Len(t, m.Parts, 2)
-	require.Equal(t, "a delta", m.Parts[0].(ReasoningContent).Thinking)
+	require.Equal(t, "a delta", m.Parts[0].(*ReasoningContent).Thinking)
 	require.Equal(t, "b", m.Parts[1].(ReasoningContent).Thinking,
 		"second ReasoningContent part must be untouched")
 }

@@ -384,14 +384,67 @@ func appendTo(builder **strings.Builder, current, delta string) string {
 	return (*builder).String()
 }
 
+// textPart returns the first text part of m as a mutable pointer and its
+// index. A text part held as an interface value is upgraded to a pointer
+// in place, so a streaming message pays for the boxing once and every
+// delta after it mutates the same part rather than re-boxing a fresh
+// struct into the interface. A message with no text part yields nil, -1.
+func (m *Message) textPart() (*TextContent, int) {
+	for i, part := range m.Parts {
+		switch c := part.(type) {
+		case TextContent:
+			p := &c
+			m.Parts[i] = p
+			return p, i
+		case *TextContent:
+			return c, i
+		default:
+		}
+	}
+	return nil, -1
+}
+
+// reasoningPart is textPart for the reasoning part: it returns the first
+// one as a mutable pointer, upgrading a value-held part in place.
+func (m *Message) reasoningPart() *ReasoningContent {
+	for i, part := range m.Parts {
+		switch c := part.(type) {
+		case ReasoningContent:
+			p := &c
+			m.Parts[i] = p
+			return p
+		case *ReasoningContent:
+			return c
+		default:
+		}
+	}
+	return nil
+}
+
 func (m *Message) Content() TextContent {
-	c, _ := PartOf[TextContent](m)
-	return c
+	for _, part := range m.Parts {
+		switch c := part.(type) {
+		case TextContent:
+			return c
+		case *TextContent:
+			return *c
+		default:
+		}
+	}
+	return TextContent{}
 }
 
 func (m *Message) ReasoningContent() ReasoningContent {
-	c, _ := PartOf[ReasoningContent](m)
-	return c
+	for _, part := range m.Parts {
+		switch c := part.(type) {
+		case ReasoningContent:
+			return c
+		case *ReasoningContent:
+			return *c
+		default:
+		}
+	}
+	return ReasoningContent{}
 }
 
 func (m *Message) ImageURLContent() []ImageURLContent { return PartsOf[ImageURLContent](m) }
@@ -449,99 +502,60 @@ func (m *Message) IsThinking() bool {
 }
 
 func (m *Message) AppendContent(delta string) {
-	// Append to the first existing TextContent part only. The sibling
-	// helpers (AddToolCall, AppendThoughtSignature, FinishThinking) all
-	// return after finding the first match; without that here, a message
-	// that ever ends up with multiple TextContent parts would see `delta`
-	// appended to every one of them, multiplying the visible response.
-	for i, part := range m.Parts {
-		if c, ok := part.(TextContent); ok {
-			c.Text = appendTo(&m.textBuilder, c.Text, delta)
-			m.Parts[i] = c
-			return
-		}
+	// Append to the first existing text part only. The sibling helpers
+	// (AddToolCall, AppendThoughtSignature, FinishThinking) all return
+	// after finding the first match; without that here, a message that
+	// ever ends up with multiple text parts would see `delta` appended
+	// to every one of them, multiplying the visible response.
+	if c, _ := m.textPart(); c != nil {
+		c.Text = appendTo(&m.textBuilder, c.Text, delta)
+		return
 	}
-	m.Parts = append(m.Parts, TextContent{Text: delta})
+	m.Parts = append(m.Parts, &TextContent{Text: delta})
 }
 
 func (m *Message) AppendReasoningContent(delta string) {
-	// See AppendContent above - append to the first match only.
-	for i, part := range m.Parts {
-		if c, ok := part.(ReasoningContent); ok {
-			// Grown in place: rebuilding the struct from a handful of
-			// named fields silently dropped every other one, so a
-			// thought signature or the Responses metadata recorded
-			// mid-stream was lost by the delta that followed it.
-			c.Thinking = appendTo(&m.reasoningBuilder, c.Thinking, delta)
-			m.Parts[i] = c
-			return
-		}
+	// See AppendContent above - append to the first match only. The part
+	// is grown in place: rebuilding it from a handful of named fields
+	// silently dropped every other one, so a thought signature or the
+	// Responses metadata recorded mid-stream was lost by the delta that
+	// followed it.
+	if c := m.reasoningPart(); c != nil {
+		c.Thinking = appendTo(&m.reasoningBuilder, c.Thinking, delta)
+		return
 	}
-	m.Parts = append(m.Parts, ReasoningContent{
+	m.Parts = append(m.Parts, &ReasoningContent{
 		Thinking:  delta,
 		StartedAt: time.Now().Unix(),
 	})
 }
 
 func (m *Message) AppendThoughtSignature(signature string, toolCallID string) {
-	for i, part := range m.Parts {
-		if c, ok := part.(ReasoningContent); ok {
-			m.Parts[i] = ReasoningContent{
-				Thinking:         c.Thinking,
-				ThoughtSignature: c.ThoughtSignature + signature,
-				ToolID:           toolCallID,
-				Signature:        c.Signature,
-				StartedAt:        c.StartedAt,
-				FinishedAt:       c.FinishedAt,
-			}
-			return
-		}
+	if c := m.reasoningPart(); c != nil {
+		c.ThoughtSignature += signature
+		c.ToolID = toolCallID
+		return
 	}
-	m.Parts = append(m.Parts, ReasoningContent{ThoughtSignature: signature})
+	m.Parts = append(m.Parts, &ReasoningContent{ThoughtSignature: signature})
 }
 
 func (m *Message) AppendReasoningSignature(signature string) {
-	for i, part := range m.Parts {
-		if c, ok := part.(ReasoningContent); ok {
-			m.Parts[i] = ReasoningContent{
-				Thinking:   c.Thinking,
-				Signature:  c.Signature + signature,
-				StartedAt:  c.StartedAt,
-				FinishedAt: c.FinishedAt,
-			}
-			return
-		}
+	if c := m.reasoningPart(); c != nil {
+		c.Signature += signature
+		return
 	}
-	m.Parts = append(m.Parts, ReasoningContent{Signature: signature})
+	m.Parts = append(m.Parts, &ReasoningContent{Signature: signature})
 }
 
 func (m *Message) SetReasoningResponsesData(data *openai.ResponsesReasoningMetadata) {
-	for i, part := range m.Parts {
-		if c, ok := part.(ReasoningContent); ok {
-			m.Parts[i] = ReasoningContent{
-				Thinking:      c.Thinking,
-				ResponsesData: data,
-				StartedAt:     c.StartedAt,
-				FinishedAt:    c.FinishedAt,
-			}
-			return
-		}
+	if c := m.reasoningPart(); c != nil {
+		c.ResponsesData = data
 	}
 }
 
 func (m *Message) FinishThinking() {
-	for i, part := range m.Parts {
-		if c, ok := part.(ReasoningContent); ok {
-			if c.FinishedAt == 0 {
-				m.Parts[i] = ReasoningContent{
-					Thinking:   c.Thinking,
-					Signature:  c.Signature,
-					StartedAt:  c.StartedAt,
-					FinishedAt: time.Now().Unix(),
-				}
-			}
-			return
-		}
+	if c := m.reasoningPart(); c != nil && c.FinishedAt == 0 {
+		c.FinishedAt = time.Now().Unix()
 	}
 }
 
@@ -635,7 +649,22 @@ func (m *Message) SetToolResults(tr []ToolResult) {
 func (m *Message) Clone() Message {
 	clone := *m
 	clone.Parts = make([]ContentPart, len(m.Parts))
-	copy(clone.Parts, m.Parts)
+	for i, part := range m.Parts {
+		// A streamed text or reasoning part is held by pointer and grows
+		// in place, so the clone needs its own copy: sharing the pointer
+		// would let the original's next delta move the clone under its
+		// reader. Every other part is a value and copies by assignment.
+		switch c := part.(type) {
+		case *TextContent:
+			copyPart := *c
+			clone.Parts[i] = &copyPart
+		case *ReasoningContent:
+			copyPart := *c
+			clone.Parts[i] = &copyPart
+		default:
+			clone.Parts[i] = part
+		}
+	}
 	// The clone starts its own builders. Sharing them would have two
 	// messages appending into one buffer, and the length guard cannot
 	// catch that: right after a clone both sides are the same length.
@@ -656,7 +685,7 @@ func (m *Message) ResetStreamedContent() {
 	kept := m.Parts[:0]
 	for _, part := range m.Parts {
 		switch part.(type) {
-		case TextContent, ReasoningContent, ToolCall, Finish:
+		case TextContent, *TextContent, ReasoningContent, *ReasoningContent, ToolCall, Finish:
 			// Drop streamed parts.
 		default:
 			kept = append(kept, part)
