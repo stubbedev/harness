@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"charm.land/bubbles/v2/key"
+	"charm.land/bubbles/v2/textarea"
 	tea "charm.land/bubbletea/v2"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/stretchr/testify/require"
@@ -179,6 +180,41 @@ func TestTextareaMouseClickOutsideDoesNotSelect(t *testing.T) {
 
 	require.False(t, u.textareaMouseSelecting)
 	require.False(t, u.textarea.HasSelection())
+}
+
+// TestEditorCellMemoFollowsTheDraft pins what the memo may serve: the
+// same cell for the same position while only the cursor moved, and
+// nothing once the draft's text changed. The memo is poisoned before
+// each second call, so a cell it serves is told apart from one it
+// resolved anew.
+func TestEditorCellMemoFollowsTheDraft(t *testing.T) {
+	t.Parallel()
+
+	u := newSelectionTestUI()
+	u.textarea.InsertString("one two\nthree four")
+
+	pos := textarea.Position{Row: 1, Col: 3}
+	u.editorCell(pos)
+	require.True(t, u.editorCellMemo.ok, "the first call memos its cell")
+
+	// poison makes a memo hit visible: a hit serves these, a miss
+	// resolves the cell again.
+	poison := func() { u.editorCellMemo.x, u.editorCellMemo.y = -1, -1 }
+
+	u.textarea.MoveToBegin()
+	poison()
+	x, y := u.editorCell(pos)
+	require.Equal(t, -1, x, "moving the cursor keeps the memo")
+	require.Equal(t, -1, y, "moving the cursor keeps the memo")
+
+	poison()
+	u.textarea.Reset()
+	u.textarea.InsertString("one two\nthree four five")
+	x, y = u.editorCell(pos)
+	wantX, wantY := u.resolveEditorCell(pos)
+	require.Equal(t, wantX, x, "a changed draft must resolve the cell again")
+	require.Equal(t, wantY, y, "a changed draft must resolve the cell again")
+	require.True(t, u.editorCellMemo.ok)
 }
 
 // TestSelectToEditorEdgeSelectsTheWholeDraft pins what the key does: one

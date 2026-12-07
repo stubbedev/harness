@@ -156,11 +156,13 @@ func (m *UI) resolveInlineAttachments(text string) (string, []message.Attachment
 // payload included, by deleteAsUnits below instead of the textarea; a
 // deletion that touches no token falls through untouched.
 func (m *UI) handleDeletionKey(msg tea.KeyPressMsg) (bool, tea.Cmd) {
-	curValue := m.textarea.Value()
 	from, to, ok := m.deletionRange(msg)
 	if !ok {
 		return false, nil
 	}
+	// Joining the draft costs a copy of it, so it is read only once a
+	// deletion is actually happening.
+	curValue := m.textarea.Value()
 	prevHeight := m.textarea.Height()
 	if !m.deleteAsUnits(from, to) {
 		return false, nil
@@ -185,12 +187,6 @@ func (m *UI) handleDeletionKey(msg tea.KeyPressMsg) (bool, tea.Cmd) {
 // to delete.
 func (m *UI) deletionRange(msg tea.KeyPressMsg) (from, to int, ok bool) {
 	ta := m.textarea
-	value := m.textarea.Value()
-	row, col := ta.Line(), ta.Column()
-	off := absoluteOffset(value, row, col)
-	lineStart := off - col
-	lineLen := len([]rune(strings.Split(value, "\n")[row]))
-
 	isDeletion := key.Matches(msg, ta.KeyMap.DeleteCharacterBackward) ||
 		key.Matches(msg, ta.KeyMap.DeleteCharacterForward) ||
 		key.Matches(msg, m.keyMap.Editor.DeleteWordBackward) ||
@@ -204,6 +200,14 @@ func (m *UI) deletionRange(msg tea.KeyPressMsg) (from, to int, ok bool) {
 	if ta.HasSelection() {
 		return m.selectionRange()
 	}
+
+	// Only a deletion in progress needs the draft: joining it costs a copy
+	// of the whole thing, which every other keystroke would pay.
+	value := m.textarea.Value()
+	row, col := ta.Line(), ta.Column()
+	off := absoluteOffset(value, row, col)
+	lineStart := off - col
+	lineLen := len([]rune(strings.Split(value, "\n")[row]))
 
 	switch {
 	case key.Matches(msg, ta.KeyMap.DeleteCharacterBackward):

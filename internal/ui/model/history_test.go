@@ -84,6 +84,27 @@ func TestHistorySearchEscapeKeepsDraft(t *testing.T) {
 	require.Equal(t, "a draft", u.textarea.Value(), "and leaves the draft alone")
 }
 
+// TestEditingWhileBrowsingHistorySavesTheDraft pins what the per-key
+// history sync is for, now that it runs only while the history is
+// being browsed: a key that changes the text becomes the draft and
+// stops the browsing, so escape has nothing left to restore.
+func TestEditingWhileBrowsingHistorySavesTheDraft(t *testing.T) {
+	t.Parallel()
+
+	u := newSelectionTestUI()
+	u.keyMap = DefaultKeyMap()
+	u.promptHistory.messages = []message.PromptHistoryEntry{{Text: "echo one"}}
+	u.textarea.InsertString("a draft")
+
+	require.True(t, u.historyPrev(), "history up enters the history")
+	require.Equal(t, 1, u.promptHistory.pos)
+
+	_, _ = u.Update(tea.KeyPressMsg{Code: 'x', Text: "x"})
+	require.Equal(t, 0, u.promptHistory.pos, "editing stops the browsing")
+	require.Equal(t, u.textarea.Value(), u.promptHistory.draft.Text,
+		"the edited text becomes the draft escape returns to")
+}
+
 func TestHistoryBangCommandStripsPrefixWhileAlreadyInBangMode(t *testing.T) {
 	t.Parallel()
 

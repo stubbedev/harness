@@ -2879,18 +2879,32 @@ func (m *UI) handleEditorKeyMsg(msg tea.KeyPressMsg) tea.Cmd {
 
 		// Check for @ trigger before passing to textarea. The anchor
 		// is the cursor position, not the end of the text, so a
-		// mention picked mid-edit lands where the @ was typed.
-		curValue := m.textarea.Value()
-		curRunes := []rune(curValue)
-		curIdx := absoluteOffset(curValue, m.textarea.Line(), m.textarea.Column())
-
+		// mention picked mid-edit lands where the @ was typed. Only
+		// this key reads the draft for it: joining and re-slicing one
+		// on every keystroke costs hundreds of microseconds on a long
+		// prompt.
 		if key.Matches(msg, m.keyMap.Editor.MentionFile) && !m.dialog.ContainsDialog(dialog.MentionPickerID) {
+			curValue := m.textarea.Value()
+			curRunes := []rune(curValue)
+			curIdx := absoluteOffset(curValue, m.textarea.Line(), m.textarea.Column())
 			// Only show if beginning of prompt or after whitespace,
 			// judged at the cursor.
 			if curIdx == 0 || unicode.IsSpace(curRunes[curIdx-1]) {
 				m.completionsStartIndex = curIdx
 				cmds = append(cmds, m.openMentionPicker())
 			}
+		}
+
+		// The draft as the key found it: the shell-mode logic compares
+		// it against the draft the key leaves behind, and editing while
+		// the history is being browsed saves it as the current draft.
+		// Nothing else needs it, so a plain insert - the common case -
+		// joins no draft at all.
+		shellKey := !m.bangMode && key.Matches(msg, m.keyMap.Editor.ShellMode)
+		historyBrowsing := m.promptHistory.pos > 0
+		var prevDraft string
+		if shellKey || m.bangMode || historyBrowsing {
+			prevDraft = m.textarea.Value()
 		}
 
 		prevHeight := m.textarea.Height()
@@ -2901,25 +2915,34 @@ func (m *UI) handleEditorKeyMsg(msg tea.KeyPressMsg) tea.Cmd {
 		// whitespace (either on an empty/whitespace-only prompt or
 		// prepended to existing text). Exit on backspace clearing
 		// the last character.
-		newVal := m.textarea.Value()
-		trimmedNew := strings.TrimLeftFunc(newVal, unicode.IsSpace)
-		trimmedCur := strings.TrimLeftFunc(curValue, unicode.IsSpace)
-		stripped, typedShell := m.cutShellPrefix(trimmedNew)
-		_, hadShell := m.cutShellPrefix(trimmedCur)
-		if !m.bangMode && key.Matches(msg, m.keyMap.Editor.ShellMode) && typedShell && !hadShell {
-			m.bangMode = true
-			m.bangWasEmpty = len(strings.TrimSpace(curValue)) == 0
-			m.stripShellPrefixAtCursor(newVal, stripped)
-			m.setEditorPrompt()
-		} else if m.bangMode && newVal == "" && curValue != "" {
-			// Just cleared last character; mark empty, stay in bang mode.
-			m.bangWasEmpty = true
-		} else if m.bangMode && newVal != "" {
-			m.bangWasEmpty = false
+		if shellKey {
+			newVal := m.textarea.Value()
+			trimmedNew := strings.TrimLeftFunc(newVal, unicode.IsSpace)
+			trimmedCur := strings.TrimLeftFunc(prevDraft, unicode.IsSpace)
+			stripped, typedShell := m.cutShellPrefix(trimmedNew)
+			_, hadShell := m.cutShellPrefix(trimmedCur)
+			if typedShell && !hadShell {
+				m.bangMode = true
+				m.bangWasEmpty = len(strings.TrimSpace(prevDraft)) == 0
+				m.stripShellPrefixAtCursor(newVal, stripped)
+				m.setEditorPrompt()
+			}
+		} else if m.bangMode {
+			if newVal := m.textarea.Value(); newVal == "" && prevDraft != "" {
+				// Just cleared last character; mark empty, stay in bang mode.
+				m.bangWasEmpty = true
+			} else if newVal != "" {
+				m.bangWasEmpty = false
+			}
 		}
 
-		// Any text modification becomes the current draft.
-		m.updateHistoryDraft(curValue)
+		// Any text modification becomes the current draft. With the
+		// history at rest that is a no-op - the draft is snapshotted
+		// when browsing starts - so the whole-draft join it would cost
+		// is skipped, leaving a plain insert free of draft copies.
+		if historyBrowsing {
+			m.updateHistoryDraft(prevDraft)
+		}
 	}
 	return tea.Sequence(cmds...)
 }
