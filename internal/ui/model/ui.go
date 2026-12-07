@@ -359,6 +359,10 @@ type UI struct {
 	// Editor components
 	textarea textarea.Model
 
+	// editorCellMemo remembers the last cell resolved for a position in
+	// a draft, so a held edge key does not walk the draft for it again.
+	editorCellMemo editorCellMemo
+
 	// textareaMouseSelecting tracks whether a mouse selection gesture is
 	// currently in progress within the textarea (left button held after a
 	// click inside the textarea region).

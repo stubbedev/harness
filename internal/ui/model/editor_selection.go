@@ -34,6 +34,9 @@ func (m *UI) isAtEditorBottomRow() bool {
 // rune re-rendered the editor for every rune of the draft, which made the
 // key quadratic on a long prompt.
 func (m *UI) selectToEditorEdge(forward bool) {
+	// BeginSelection is required even when a selection is already in
+	// progress: the textarea only extends a selection it is selecting,
+	// and its own keys do not always leave it in that state.
 	x, y := m.editorCell(m.editorSelectionAnchor())
 	m.textarea.BeginSelection(x, y)
 	if forward {
@@ -64,14 +67,40 @@ func (m *UI) editorSelectionAnchor() textarea.Position {
 	return start
 }
 
+// editorCellMemo is one resolved cell, keyed by the draft it was resolved
+// in. Comparing those keys costs a string compare against the draft,
+// which is orders of magnitude cheaper than the walk that produced the
+// cell: the textarea maps a cell by visiting every row above it.
+type editorCellMemo struct {
+	draft string
+	width int
+	pos   textarea.Position
+	x, y  int
+	ok    bool
+}
+
 // editorCell names a position in the coordinates the textarea's selection
-// takes. The textarea maps coordinates to positions but never the other
-// way round, so the position is found by bisection: coordinates map to
-// positions in order, the row first, then the cell within it.
+// takes. A held edge key asks for the same cell on every repeat, so the
+// answer is remembered against the draft it was found in.
 func (m *UI) editorCell(pos textarea.Position) (x, y int) {
+	draft, width := m.textarea.Value(), m.textarea.Width()
+	if memo := m.editorCellMemo; memo.ok && memo.draft == draft && memo.width == width && memo.pos == pos {
+		return memo.x, memo.y
+	}
+	x, y = m.resolveEditorCell(pos)
+	m.editorCellMemo = editorCellMemo{draft: draft, width: width, pos: pos, x: x, y: y, ok: true}
+	return x, y
+}
+
+// resolveEditorCell bisects for the cell. The textarea maps coordinates to
+// positions but never the other way round, so the position is found by
+// bisection: coordinates map to positions in order, the row first, then
+// the cell within it. The bound comes from Length rather than Value, which
+// would join every row into one string just to count it.
+func (m *UI) resolveEditorCell(pos textarea.Position) (x, y int) {
 	// A row holds at least one rune, so the input holds no more rows than
 	// runes plus the empty row behind a trailing newline.
-	lo, hi := 0, len(m.textarea.Value())+1
+	lo, hi := 0, m.textarea.Length()+1
 	for lo < hi {
 		mid := (lo + hi) / 2
 		start := m.textarea.PositionAt(0, mid)
