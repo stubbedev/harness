@@ -1,6 +1,7 @@
 package chat
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -487,6 +488,30 @@ func TestToolGroupChildResolution(t *testing.T) {
 	assert.NotNil(t, g.ChildTool("t2"))
 	assert.Nil(t, g.ChildTool("missing"))
 	assert.False(t, g.Finished(), "running children keep the group unfrozen")
+}
+
+// TestToolGroupClickResolvesTheChildUnderThePointer pins the hit test a
+// click on an open run uses: a line inside a call parks the sub-cursor
+// on that call, while the run's own header row leaves it on the group.
+func TestToolGroupClickResolvesTheChildUnderThePointer(t *testing.T) {
+	t.Parallel()
+	sty := groupStyles()
+	g := NewToolGroupMessageItem(sty, bashTool("t1", "ls", true))
+	g.AddTool(bashTool("t2", "pwd", true))
+	g.SetExpansionLevel(1)
+
+	lines := strings.Split(ansi.Strip(g.RawRender(80)), "\n")
+	require.Greater(t, len(lines), 1)
+
+	require.True(t, g.HandleMouseClick(ansi.MouseButton1, 0, 0))
+	assert.Equal(t, -1, g.SelectedChild(), "the header row belongs to the run itself")
+
+	line := slices.IndexFunc(lines, func(l string) bool { return strings.Contains(l, "pwd") })
+	require.Positive(t, line, "the second call has a line of its own")
+	require.True(t, g.HandleMouseClick(ansi.MouseButton1, 0, line))
+	assert.Equal(t, 1, g.SelectedChild(), "a click on a call line selects that call")
+
+	require.False(t, g.HandleMouseClick(ansi.MouseButton2, 0, line))
 }
 
 // TestToolGroupAdvanceBumpsVersion is the spinner regression test for

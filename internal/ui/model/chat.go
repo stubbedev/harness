@@ -1735,6 +1735,14 @@ func (m *Chat) selectedGroup() (*chat.ToolGroupMessageItem, bool) {
 
 // ToggleExpandedSelectedItem expands the selected message item if it is expandable.
 func (m *Chat) ToggleExpandedSelectedItem() {
+	m.toggleSelectedExpansion()
+}
+
+// toggleSelectedExpansion toggles the selection one expansion level deep,
+// deeper when a group's sub-cursor sits on a call: that call opens or
+// closes while the run around it stays put. The space key and a mouse
+// click both go through here, so the two cannot diverge.
+func (m *Chat) toggleSelectedExpansion() {
 	// With the sub-cursor on a child line, toggle that one call
 	// between its one-liner and full view.
 	if g, ok := m.selectedGroup(); ok && g.ToggleSelectedChild() {
@@ -1745,6 +1753,14 @@ func (m *Chat) ToggleExpandedSelectedItem() {
 		_ = expandable.ToggleExpanded()
 		m.reanchorAfterExpand()
 	}
+}
+
+// HasOpenExpansion reports whether the selected item has a level escape
+// would close. It outranks the stop sequence, so the hint and the key
+// routing both consult it.
+func (m *Chat) HasOpenExpansion() bool {
+	g, ok := m.selectedGroup()
+	return ok && g.ExpandedLevel()
 }
 
 // EnterSelectedItem implements the enter key: go in one level. On a
@@ -1978,10 +1994,7 @@ func (m *Chat) HandleDelayedClick(msg DelayedClickMsg) bool {
 		// the click is on their expandable region, so this avoids
 		// toggling expansion for clicks outside the clickable area.
 		if handled {
-			if expandable, ok := selectedItem.(chat.Expandable); ok {
-				_ = expandable.ToggleExpanded()
-				m.reanchorAfterExpand()
-			}
+			m.toggleSelectedExpansion()
 		}
 		return handled
 	}

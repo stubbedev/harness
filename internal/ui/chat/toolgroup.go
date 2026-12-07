@@ -86,7 +86,15 @@ type ToolGroupMessageItem struct {
 	// only the child whose spinner moved, not every settled sibling's
 	// patch or body.
 	childCache []childRenderCache
+
+	// childLines is each child's inclusive line span in the last render,
+	// empty unless the run shows one row per call. A click resolves the
+	// line under the pointer through it.
+	childLines []childLineRange
 }
+
+// childLineRange is one child's span in the group's rendered output.
+type childLineRange struct{ start, end int }
 
 // groupRenderKey is the whole input to a group's rendered output. A
 // struct, not packed bits, so every input the render reads has a field
@@ -528,10 +536,29 @@ func NestedToolLines(sty *styles.Styles, t ToolMessageItem, bodyWidth int, inden
 	return lines
 }
 
-// HandleMouseClick implements [MouseClickable]: any left click cycles
-// the expansion levels, matching the space key.
+// childAtLine reports the child whose rendered lines cover line y, or
+// -1 when the line belongs to the group header or to no child at all.
+func (g *ToolGroupMessageItem) childAtLine(y int) int {
+	for i, r := range g.childLines {
+		if y >= r.start && y <= r.end {
+			return i
+		}
+	}
+	return -1
+}
+
+// HandleMouseClick implements [MouseClickable]: a left click on a call
+// line parks the sub-cursor on that call so the click toggles it, the
+// way a click on the bare call did before calls were folded into a run.
+// Any other left click falls back to the run's own toggle.
 func (g *ToolGroupMessageItem) HandleMouseClick(btn ansi.MouseButton, x, y int) bool {
-	return btn == ansi.MouseLeft
+	if btn != ansi.MouseLeft {
+		return false
+	}
+	if child := g.childAtLine(y); child >= 0 {
+		g.SetSelectedChild(child)
+	}
+	return true
 }
 
 // HandleKeyEvent implements [KeyEventHandler]: the copy binding copies
@@ -641,6 +668,7 @@ func foldVersions(vs []uint64) uint64 {
 func (g *ToolGroupMessageItem) renderLines(key groupRenderKey) (lines []string, selStart, selEnd int) {
 	g.ensureSummary(key.children)
 	selStart, selEnd = -1, -1
+	g.childLines = g.childLines[:0]
 
 	// A singleton renders as the call itself: the one-liner collapsed,
 	// the full view at the chrome of a top-level call expanded - the
@@ -668,6 +696,7 @@ func (g *ToolGroupMessageItem) renderLines(key groupRenderKey) (lines []string, 
 			if !ShowsFullView(t) {
 				lines = append(lines, g.childDiffLines(i, t, diffWidth)...)
 			}
+			g.childLines = append(g.childLines, childLineRange{start: start, end: len(lines) - 1})
 			if i == key.selectedChild {
 				selStart, selEnd = start, len(lines)-1
 			}

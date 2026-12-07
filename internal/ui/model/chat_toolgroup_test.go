@@ -294,6 +294,72 @@ func TestCollapseRestoresView(t *testing.T) {
 	assert.Equal(t, 0, offsetAfter, "collapsing must restore the view to the group")
 }
 
+// clickItemLine clicks line of the item at idx, then delivers the
+// delayed single-click the list schedules for it, and reports whether
+// the click was handled.
+func clickItemLine(t *testing.T, u *UI, idx, line int) bool {
+	t.Helper()
+	// Each call stands for its own single click, not the second half of
+	// a double click on the previous one.
+	u.chat.lastClickTime = time.Time{}
+	u.chat.clickCount = 0
+	if handled, _ := u.chat.HandleMouseDown(0, yOfItem(t, u, idx)+line); !handled {
+		return false
+	}
+	return u.chat.HandleDelayedClick(DelayedClickMsg{
+		ClickID: u.chat.pendingClickID,
+		ItemIdx: idx,
+		X:       0,
+		Y:       line,
+	})
+}
+
+// TestGroupClickOnCallExpandsThatCall is the click half of the
+// sub-cursor contract: a click on a call's line in an open run opens
+// that call's full view, the way clicking a bare tool call did before
+// calls were folded into a run. Before, the click toggled the run
+// itself, so a call inside it could never be opened with the mouse.
+func TestGroupClickOnCallExpandsThatCall(t *testing.T) {
+	t.Parallel()
+	u := newTestUI()
+	u.chat.SetMessages("", commandToolItem(u, "t1", "ls"), commandToolItem(u, "t2", "pwd"))
+	u.chat.SetSize(80, 16)
+	group, ok := u.chat.list.ItemAt(0).(*chat.ToolGroupMessageItem)
+	require.True(t, ok)
+	require.True(t, group.ToggleExpanded())
+
+	line := -1
+	for i, ln := range strings.Split(ansi.Strip(group.RawRender(80)), "\n") {
+		if strings.Contains(ln, "pwd") {
+			line = i
+		}
+	}
+	require.Greater(t, line, 0, "the second call has a line of its own")
+
+	require.True(t, clickItemLine(t, u, 0, line))
+	assert.True(t, chat.ShowsFullView(u.chat.ToolItem("t2")), "the clicked call opens")
+	assert.False(t, chat.ShowsFullView(u.chat.ToolItem("t1")), "its sibling stays a one-liner")
+	assert.Equal(t, 1, group.SelectedChild(), "the click parks the sub-cursor on the call")
+	assert.True(t, group.ExpandedLevel(), "the run around the call stays open")
+}
+
+// TestGroupClickOnHeaderTogglesTheRun covers the other target: a
+// click on the run's own row still folds and unfolds the whole run.
+func TestGroupClickOnHeaderTogglesTheRun(t *testing.T) {
+	t.Parallel()
+	u := newTestUI()
+	u.chat.SetMessages("", commandToolItem(u, "t1", "ls"), commandToolItem(u, "t2", "pwd"))
+	u.chat.SetSize(80, 16)
+	group, ok := u.chat.list.ItemAt(0).(*chat.ToolGroupMessageItem)
+	require.True(t, ok)
+
+	require.True(t, clickItemLine(t, u, 0, 0))
+	assert.True(t, group.ExpandedLevel(), "a click on the collapsed row opens the run")
+
+	require.True(t, clickItemLine(t, u, 0, 0))
+	assert.False(t, group.ExpandedLevel(), "a click on the open run's row folds it again")
+}
+
 // commandToolItem builds a finished shell tool item whose one-liner
 // shows the given command, so tests can tell the calls apart in
 // rendered output.

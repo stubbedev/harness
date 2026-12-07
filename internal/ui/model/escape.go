@@ -137,8 +137,13 @@ func (m *UI) restorePrompts(prompts []string) tea.Cmd {
 
 func (m *UI) escHintBinding() (key.Binding, bool) {
 	// Hinted only where handleEscape routes it: a press the editor owns
-	// never reaches the stop, so it must not advertise one.
+	// never reaches the stop, so it must not advertise one. Nor does a
+	// press the transcript spends closing an open level, which comes
+	// ahead of the stop.
 	if !m.escapeRouted() || m.editorOwnsEscape() {
+		return key.Binding{}, false
+	}
+	if m.focus == uiFocusMain && m.chat.HasOpenExpansion() {
 		return key.Binding{}, false
 	}
 	b := m.keyMap.Chat.Cancel

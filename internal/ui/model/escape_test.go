@@ -9,6 +9,7 @@ import (
 
 	"github.com/stubbedev/harness/internal/message"
 	"github.com/stubbedev/harness/internal/pubsub"
+	"github.com/stubbedev/harness/internal/ui/chat"
 	"github.com/stubbedev/harness/internal/ui/dialog"
 	"github.com/stubbedev/harness/internal/workspace"
 )
@@ -239,6 +240,37 @@ func TestEscapeFromIdleTranscriptLeavesTheGroup(t *testing.T) {
 	require.False(t, consumed, "the transcript keeps the press")
 	require.Zero(t, m.esc.state)
 	require.Zero(t, ws.cancelCalls)
+}
+
+// TestEscapeClosesExpansionBeforeArmingStop pins the order the two
+// transcript meanings take: with a run in flight, escape closes the
+// level the user opened before it starts counting toward the stop, so
+// an expanded call can still be closed without stopping the run.
+func TestEscapeClosesExpansionBeforeArmingStop(t *testing.T) {
+	pinTTLs(t)
+
+	ws := &countingWorkspace{ready: true, agentBusy: true}
+	m := newBusyUI(ws)
+	warmCaches(m, true)
+	m.focus = uiFocusMain
+	m.chat.SetMessages("s1", newToolItemForGroup(m, "t1"), newToolItemForGroup(m, "t2"))
+	m.chat.Focus()
+	m.chat.SelectLast()
+
+	m.chat.EnterSelectedItem()
+	group, ok := m.chat.list.SelectedItem().(*chat.ToolGroupMessageItem)
+	require.True(t, ok)
+	require.True(t, group.ExpandedLevel())
+	require.Empty(t, escHint(t, m), "the open level owns the key, so no stop is hinted")
+
+	runCmds(m, pressEsc(m))
+	require.False(t, group.ExpandedLevel(), "the first press closes the open run")
+	require.Zero(t, m.esc.state, "and arms nothing")
+	require.Zero(t, ws.cancelCalls, "the run is not stopped by a press that closed a level")
+
+	require.Equal(t, "press twice to stop", escHint(t, m), "with the level closed the stop is hinted again")
+	runCmds(m, pressEsc(m))
+	require.Equal(t, 1, m.esc.state, "with nothing left to close the press counts toward the stop")
 }
 
 func TestEscapeStopsDespiteDraftWhileBusy(t *testing.T) {

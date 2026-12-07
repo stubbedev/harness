@@ -2566,6 +2566,14 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 	}
 
 	if key.Matches(msg, m.keyMap.Chat.Cancel) {
+		// The transcript's own escape meaning goes first: escape closes
+		// the level the user opened before the press counts toward the
+		// stop, so the expansion a run watched from the chat is closed
+		// with the key that was armed to stop it.
+		if m.focus == uiFocusMain && m.state == uiChat && m.chat.AscendSelectedItem() {
+			m.esc.clear()
+			return tea.Batch(cmds...)
+		}
 		if consumed, cmd := m.handleEscape(); consumed {
 			return tea.Batch(append(cmds, cmd)...)
 		}
