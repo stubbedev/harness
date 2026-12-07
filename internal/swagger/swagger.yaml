@@ -546,18 +546,33 @@ definitions:
     - SelectedModelTypeSmall
   config.TUIOptions:
     properties:
+      animations:
+        description: |-
+          Animations runs the TUI's spinners and transitions. Readers go
+          through AnimationsEnabled.
+        type: boolean
+      color:
+        description: Color says when the TUI emits colour. Readers go through ColorMode.
+        type: string
       compact_mode:
+        description: |-
+          CompactMode renders every tool call in the transcript as one line
+          instead of its full renderer. Readers go through Compact.
         type: boolean
       completions:
         $ref: '#/definitions/config.Completions'
       dialog_placement:
         type: string
       diff_mode:
+        description: DiffMode picks the diff layout. Readers go through Diff.
         type: string
       exit_banner:
         $ref: '#/definitions/config.ExitBanner'
       git_status:
         type: boolean
+      icons:
+        description: Icons picks the glyph set. Readers go through IconSet.
+        type: string
       keybinds:
         additionalProperties:
           items:

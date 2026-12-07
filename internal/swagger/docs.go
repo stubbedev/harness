@@ -4187,7 +4187,16 @@ const docTemplate = `{
         "config.TUIOptions": {
             "type": "object",
             "properties": {
+                "animations": {
+                    "description": "Animations runs the TUI's spinners and transitions. Readers go\nthrough AnimationsEnabled.",
+                    "type": "boolean"
+                },
+                "color": {
+                    "description": "Color says when the TUI emits colour. Readers go through ColorMode.",
+                    "type": "string"
+                },
                 "compact_mode": {
+                    "description": "CompactMode renders every tool call in the transcript as one line\ninstead of its full renderer. Readers go through Compact.",
                     "type": "boolean"
                 },
                 "completions": {
@@ -4197,6 +4206,7 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "diff_mode": {
+                    "description": "DiffMode picks the diff layout. Readers go through Diff.",
                     "type": "string"
                 },
                 "exit_banner": {
@@ -4204,6 +4214,10 @@ const docTemplate = `{
                 },
                 "git_status": {
                     "type": "boolean"
+                },
+                "icons": {
+                    "description": "Icons picks the glyph set. Readers go through IconSet.",
+                    "type": "string"
                 },
                 "keybinds": {
                     "description": "Keybinds rebinds TUI keys. Keys are stable action names (e.g.\n\"editor.send_message\"); values are one key or a list of keys. Overrides\nmerge over the built-in defaults: only the listed actions change.",
