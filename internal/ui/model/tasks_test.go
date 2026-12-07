@@ -7,6 +7,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -193,7 +194,7 @@ func TestBackgroundTasksStrip(t *testing.T) {
 
 	// The strip renders a header counting the agents, then one row per
 	// task: its type, description and elapsed time.
-	u.tasksAreaHeight()
+	u.refreshTasksView()
 	require.NotEmpty(t, u.tasksView)
 	out := ansi.Strip(u.tasksView)
 	assert.Contains(t, out, "Agents · 1 running", "the header counts the agents")
@@ -207,7 +208,7 @@ func TestBackgroundTasksStrip(t *testing.T) {
 	// The generated title replaces the excerpt once the child session's
 	// title lands.
 	assert.True(t, u.applyTaskTitle(task.childSessionID, "Dig into git history for the culprit"))
-	u.tasksAreaHeight()
+	u.refreshTasksView()
 	assert.Contains(t, ansi.Strip(u.tasksView), "Dig into git history for the culprit")
 	assert.False(t, u.applyTaskTitle(task.childSessionID, "New Agent Session"), "the placeholder title is ignored")
 
@@ -251,6 +252,7 @@ func TestTaskRowClickActivatesOnce(t *testing.T) {
 	require.NotNil(t, task)
 
 	u.updateLayoutAndSize()
+	u.refreshTasksView()
 	require.NotEmpty(t, u.taskRows)
 	require.Greater(t, u.layout.tasks.Dy(), 0, "the strip is on screen")
 
@@ -306,6 +308,42 @@ func TestLoadAgentTasksUsesPromptExcerpt(t *testing.T) {
 	assert.Equal(t, "dig into the parser", task.description)
 }
 
+// TestLayoutCountsTheStripWithoutRenderingIt pins that sizing the strip
+// costs a count, not a render: the layout pass runs on every update,
+// while only the frame that paints the strip needs its text. The counted
+// height must agree with what rendering produces, or the strip would
+// clip or leave a gap.
+func TestLayoutCountsTheStripWithoutRenderingIt(t *testing.T) {
+	t.Parallel()
+
+	u := newTestUI()
+	u.state = uiChat
+	u.width = 100
+	for range 7 {
+		_ = u.upsertAgentTask(&message.Message{ID: "m", Role: message.Assistant}, agentToolCall("a"+fmt.Sprint(len(u.agentTasks))))
+	}
+
+	u.updateLayoutAndSize()
+	require.Positive(t, u.layout.tasks.Dy(), "the strip is on screen")
+	require.Empty(t, u.tasksView, "laying out must not render the strip")
+
+	u.refreshTasksView()
+	require.Equal(t, lipgloss.Height(u.tasksView), u.layout.tasks.Dy(),
+		"the counted height is the height the strip renders")
+
+	// With no rows the strip takes no space and holds no rows.
+	reaped := make([]string, 0, len(u.agentTasks))
+	for _, task := range u.agentTasks {
+		reaped = append(reaped, task.toolCallID)
+	}
+	for _, toolCallID := range reaped {
+		u.reapAgentTask(toolCallID)
+	}
+	u.updateLayoutAndSize()
+	require.Zero(t, u.tasksAreaHeight())
+	require.Zero(t, u.layout.tasks.Dy())
+}
+
 func TestBackgroundTasksWindowScrolls(t *testing.T) {
 	t.Parallel()
 	u := newTestUI()
@@ -323,6 +361,7 @@ func TestBackgroundTasksWindowScrolls(t *testing.T) {
 	// The header counts every agent, the window shows tasksWindowSize
 	// rows, and the footer says how many are out of view.
 	height := u.tasksAreaHeight()
+	u.refreshTasksView()
 	out := ansi.Strip(u.tasksView)
 	assert.Contains(t, out, fmt.Sprintf("Agents · %d running", len(ids)))
 	assert.Len(t, u.taskRows, tasksWindowSize)
@@ -334,6 +373,7 @@ func TestBackgroundTasksWindowScrolls(t *testing.T) {
 	// footer flips to what is above, and the height holds still.
 	u.taskCursor = len(ids) - 1
 	assert.Equal(t, height, u.tasksAreaHeight(), "scrolling never resizes the strip")
+	u.refreshTasksView()
 	out = ansi.Strip(u.tasksView)
 	assert.Contains(t, out, "dig a7", "the window follows the cursor onto the last task")
 	assert.NotContains(t, out, "dig a1")
@@ -468,7 +508,7 @@ func TestEnterSwitchesToAgentAndMainBack(t *testing.T) {
 	require.Equal(t, "m1$$a1", u.agentView.shown)
 	require.Equal(t, uiFocusMain, u.focus, "activating a row moves focus to the transcript")
 	require.Equal(t, 1, u.taskRowCount(), "only the pinned Main row shows while an agent is viewed")
-	u.tasksAreaHeight()
+	u.refreshTasksView()
 	out := ansi.Strip(u.tasksView)
 	assert.Contains(t, out, "Main Agent")
 	assert.Contains(t, out, styles.MainAgentIcon, "the Main row carries the main glyph")
@@ -955,7 +995,7 @@ func TestTasksViewRendersAgainstSuppliedTime(t *testing.T) {
 		startedAt:   startedAt,
 	}}
 
-	u.tasksAreaHeightAt(startedAt.Add(5 * time.Second))
+	u.refreshTasksViewAt(startedAt.Add(5 * time.Second))
 	assert.Contains(t, ansi.Strip(u.tasksView), "5s", "the supplied frame time drives elapsed")
 
 	u.refreshTasksViewAt(startedAt.Add(65 * time.Second))
@@ -1140,7 +1180,7 @@ func TestFailedBackgroundDispatchKeepsRow(t *testing.T) {
 	assert.False(t, task.spinning())
 	assert.False(t, u.tasksSpinning())
 
-	u.tasksAreaHeight()
+	u.refreshTasksView()
 	out := ansi.Strip(u.tasksView)
 	assert.Contains(t, out, "Agents · 1 failed", "the header counts the failure")
 	assert.Contains(t, out, "failed", "the row shows its settled state")
@@ -1247,7 +1287,7 @@ func TestAgentWaitCallGetsNoStripRow(t *testing.T) {
 	assert.Equal(t, "read the diff", u.agentTasks[0].description)
 	assert.Nil(t, u.agentTaskByToolCall("a2"))
 
-	u.tasksAreaHeight()
+	u.refreshTasksView()
 	assert.NotContains(t, ansi.Strip(u.tasksView), "subagent")
 }
 
@@ -1339,7 +1379,7 @@ func TestBackgroundJobRowTracksTheJob(t *testing.T) {
 	}})
 
 	require.True(t, u.tasksSpinning(), "a running job keeps the strip alive")
-	u.tasksAreaHeight()
+	u.refreshTasksView()
 	out := ansi.Strip(u.tasksView)
 	assert.Contains(t, out, "Jobs · 1 running", "a strip of jobs alone counts them as jobs")
 	assert.Contains(t, out, " job ", "the row names its kind in the type column")
@@ -1567,7 +1607,7 @@ func TestTasksStripRendersSevenBitOnly(t *testing.T) {
 		_ = u.upsertAgentTask(&message.Message{ID: "m", Role: message.Assistant}, bg)
 	}
 	u.taskCursor = len(ids) - 1
-	u.tasksAreaHeight()
+	u.refreshTasksView()
 
 	out := ansi.Strip(u.tasksView)
 	require.Contains(t, out, "Agents | 7 running", "the header uses the ASCII separator")

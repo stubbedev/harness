@@ -1223,9 +1223,8 @@ func (m *UI) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if cmd != nil {
 				cmds = append(cmds, cmd)
 			}
-			// The spinner is the strip's clock: each tick keeps the
-			// elapsed column current.
-			m.refreshTasksViewAt(msg.Time)
+			// The spinner keeps the strip animated; the frame that
+			// follows this tick renders its elapsed column.
 			// Backstop: settle tasks whose terminal RuntimeEvent was lost
 			// in flight, so no spinner outlives its subagent.
 			if cmd := m.maybeReconcileSpinningTasks(); cmd != nil {
@@ -1495,9 +1494,7 @@ func (m *UI) handleSessionMsg(msg tea.Msg) []tea.Cmd {
 			break
 		}
 		// A child's message, viewed or not, says what its agent is doing.
-		if m.applyTaskActivity(msg.Payload) {
-			m.refreshTasksViewAt(time.Now())
-		}
+		m.applyTaskActivity(msg.Payload)
 		isMain := msg.Payload.SessionID == m.session.ID
 		isViewed := m.agentView.shown != "" && msg.Payload.SessionID == m.agentView.shown
 		// Any message traffic on the session whose request is backing off
@@ -3062,6 +3059,9 @@ func (m *UI) drawHeader(scr uv.Screen, area uv.Rectangle) {
 
 // Draw implements [uv.Drawable] and draws the UI model.
 func (m *UI) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
+	// One clock reading per painted frame: the strip's elapsed column and
+	// the transcript's durations both read it.
+	now := time.Now()
 	layout := m.generateLayout(area.Dx(), area.Dy())
 
 	// Update has normally settled this already (see syncLayout).
@@ -3084,8 +3084,11 @@ func (m *UI) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		m.drawHeader(scr, layout.header)
 
 		m.chat.Draw(scr, layout.main)
-		if layout.tasks.Dy() > 0 && m.tasksView != "" {
-			uv.NewStyledString(m.tasksView).Draw(scr, layout.tasks)
+		if layout.tasks.Dy() > 0 {
+			m.refreshTasksViewAt(now)
+			if m.tasksView != "" {
+				uv.NewStyledString(m.tasksView).Draw(scr, layout.tasks)
+			}
 		}
 
 		m.drawEditorArea(scr, layout.editor)
@@ -3697,7 +3700,7 @@ func (m *UI) layoutSpec(w, h int) layoutSpec {
 		}
 	}
 	if m.state == uiChat {
-		spec.tasksRows = m.tasksAreaHeightAt(time.Now())
+		spec.tasksRows = m.tasksAreaHeight()
 	}
 
 	// The editor never takes rows the transcript needs: the status line,

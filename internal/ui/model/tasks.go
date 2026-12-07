@@ -472,15 +472,18 @@ func subagentActivity(msg message.Message, workingDir string) (activity string, 
 // relaying out the screen. Row count changes go through
 // updateLayoutAndSize, which sizes the strip.
 func (m *UI) refreshTasksViewAt(now time.Time) {
-	if m.tasksView == "" {
+	if m.state != uiChat || m.taskRowCount() == 0 {
+		m.tasksView = ""
+		m.taskRows = nil
 		return
 	}
 	m.tasksView = m.renderTasks(m.width, now)
 }
 
 // refreshTasksView is the clock-reading shorthand for refreshTasksViewAt.
-// Callers that already hold a frame timestamp (the spinner tick) should
-// pass it instead.
+func (m *UI) refreshTasksView() {
+	m.refreshTasksViewAt(time.Now())
+}
 
 // agentTaskByChildSession returns the task running the given child
 // session, or nil.
@@ -899,23 +902,35 @@ func (m *UI) taskRowAt(row int) taskRowRef {
 	return taskRowRef{}
 }
 
-// tasksAreaHeightAt returns the strip height: one line per visible row.
-// It renders against the frame timestamp the caller supplies, so the
-// rendered view is a function of (width, version, now).
-func (m *UI) tasksAreaHeightAt(now time.Time) int {
+// tasksAreaHeight is the strip height: the header, one line per row in
+// the window and the footer that counts the rows out of view, inside the
+// row style the strip borrows. Counting the lines is what layout needs;
+// rendering them belongs to the frame that draws them.
+func (m *UI) tasksAreaHeight() int {
 	if m.state != uiChat || m.taskRowCount() == 0 {
-		m.tasksView = ""
-		m.taskRows = nil
 		return 0
 	}
-	m.tasksView = m.renderTasks(m.width, now)
-	return lipgloss.Height(m.tasksView)
+	start, end := m.taskWindow()
+	lines := end - start
+	if m.agentView.shown == "" {
+		lines++
+	}
+	if start > 0 || end < m.taskRowCount() {
+		lines++
+	}
+	return lines + m.com.Styles.Tool.Body.GetVerticalFrameSize()
 }
 
-// tasksAreaHeight is the clock-reading shorthand for tasksAreaHeightAt.
-// Callers that already hold a frame timestamp should pass it instead.
-func (m *UI) tasksAreaHeight() int {
-	return m.tasksAreaHeightAt(time.Now())
+// taskWindow is the range of rows the strip shows: all of them, or the
+// window of tasksWindowSize rows that holds the cursor.
+func (m *UI) taskWindow() (start, end int) {
+	n := m.taskRowCount()
+	start, end = 0, n
+	if n > tasksWindowSize {
+		start = max(0, min(m.taskCursor-1, n-tasksWindowSize))
+		end = start + tasksWindowSize
+	}
+	return start, end
 }
 
 // clampTaskCursor keeps the cursor inside the row list after rows
@@ -1161,11 +1176,7 @@ func (m *UI) renderTasks(width int, now time.Time) string {
 	if n == 0 {
 		return ""
 	}
-	start, end := 0, n
-	if n > tasksWindowSize {
-		start = max(0, min(m.taskCursor-1, n-tasksWindowSize))
-		end = start + tasksWindowSize
-	}
+	start, end := m.taskWindow()
 	prefixWidth := lipgloss.Width(t.Messages.ToolCallFocused.Render())
 
 	var lines []string
