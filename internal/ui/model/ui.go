@@ -58,6 +58,7 @@ import (
 	"github.com/stubbedev/harness/internal/ui/common"
 	"github.com/stubbedev/harness/internal/ui/completions"
 	"github.com/stubbedev/harness/internal/ui/dialog"
+
 	"github.com/stubbedev/harness/internal/ui/keys"
 	"github.com/stubbedev/harness/internal/ui/notification"
 	"github.com/stubbedev/harness/internal/ui/styles"
@@ -3971,14 +3972,46 @@ func (m *UI) openEditor(value string, shell bool) tea.Cmd {
 	})
 }
 
+// editorPromptCells is the label the editor's prompt occupies before the
+// text, which is the width the textarea is told its prompt has. It is
+// named here because the textarea never gives it back, and the selection
+// speaks in cells that include it.
+const editorPromptCells = 4
+
 // setEditorPrompt configures the textarea prompt function based on whether
 // bang mode is enabled.
 func (m *UI) setEditorPrompt() {
 	if m.bangMode {
-		m.textarea.SetPromptFunc(4, m.bangPromptFunc)
+		m.textarea.SetPromptFunc(editorPromptCells, m.bangPromptFunc)
 		return
 	}
-	m.textarea.SetPromptFunc(4, m.normalPromptFunc)
+	m.textarea.SetPromptFunc(editorPromptCells, m.normalPromptFunc)
+}
+
+// editorGutter is how many cells the prompt and any line numbers take
+// before the text starts: the offset between a column of the draft and
+// the cell the textarea's selection names it by. The textarea never
+// reports it, so it is measured: the first cell that carries a column is
+// the gutter plus that column's width, and a plain ASCII cell is one
+// column wide, which is the only draft this is asked about.
+func (m *UI) editorGutter() int {
+	top := -m.textarea.ScrollYOffset()
+	for row := range strings.SplitSeq(m.textarea.Value(), "\n") {
+		runes := []rune(row)
+		if len(runes) == 0 {
+			// An empty row is one display line whatever the width.
+			top++
+			continue
+		}
+		for x := 0; x <= 2*len(runes)+8; x++ {
+			pos := m.textarea.PositionAt(x, top)
+			if pos.Col > 0 {
+				return max(x-pos.Col, 0)
+			}
+		}
+		return 0
+	}
+	return editorPromptCells
 }
 
 // normalPromptFunc returns the normal editor prompt style ("  ❯ " on first
