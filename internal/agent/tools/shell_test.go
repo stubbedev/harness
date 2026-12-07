@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -12,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"charm.land/fantasy"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/require"
 	"github.com/stubbedev/harness/internal/filetracker"
 )
@@ -298,6 +300,125 @@ func TestTruncateOutputEmoji(t *testing.T) {
 	require.Contains(t, out, "lines truncated")
 }
 
+// truncateOutputReference is TruncateOutput as it was before the payload
+// was measured once: it derived the width a second time for the tail
+// cut. The fast path has to stay byte-identical to it.
+func truncateOutputReference(content string) string {
+	if ansi.StringWidth(content) <= MaxOutputLength {
+		return content
+	}
+
+	headLength := MaxOutputLength / 8
+	start := ansi.Truncate(content, headLength, "")
+	end := ansi.TruncateLeft(content, ansi.StringWidth(content)-(MaxOutputLength-headLength), "")
+
+	truncatedLinesCount := max(strings.Count(content, "\n")-strings.Count(start, "\n")-strings.Count(end, "\n"), 0)
+	return fmt.Sprintf("%s\n\n... [%d lines truncated] ...\n\n%s", start, truncatedLinesCount, end)
+}
+
+// Truncating is downstream of everything the model is told about a
+// command, so it has to stay byte-identical for every shape of payload,
+// not just the ASCII one: coloured output, wide characters, ZWJ emoji
+// and payloads sitting on the boundary all keep their head, their tail,
+// their marker and their line count.
+func TestTruncateOutputIdenticalToReference(t *testing.T) {
+	t.Parallel()
+
+	wide := MaxOutputLength / 8
+	cases := map[string]string{
+		"empty":         "",
+		"short":         "ok",
+		"exact budget":  strings.Repeat("a", MaxOutputLength),
+		"one cell over": strings.Repeat("a", MaxOutputLength+1),
+		"plain lines":   strings.Repeat("x\n", MaxOutputLength/2),
+		"ansi coloured": strings.Repeat("\x1b[31mred\x1b[0m line\n", MaxOutputLength/15),
+		"cjk":           strings.Repeat("你好世界宽字符\n", MaxOutputLength/20),
+		"emoji zwj":     strings.Repeat("👨‍👩‍👧‍👦 family\n", MaxOutputLength/30),
+		"mixed":         "\x1b[1mstart\x1b[0m\n" + strings.Repeat("日本語テキスト🎉\n", MaxOutputLength/10) + "\x1b[32mdone\x1b[0m\n",
+		"newlines only": strings.Repeat("\n", MaxOutputLength/2),
+		"one wide char": strings.Repeat("字", MaxOutputLength/2+1),
+		"head boundary": strings.Repeat("字", wide) + strings.Repeat("\n", 3) + strings.Repeat("字", wide*4),
+	}
+	for name, content := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			require.Equal(t, truncateOutputReference(content), TruncateOutput(content))
+		})
+	}
+}
+
+// countWidthMeasurements installs the measurement seam for one test and
+// returns the count of full-payload scans made through it. The test that
+// uses it must not be parallel: it swaps package state.
+func countWidthMeasurements(t *testing.T) *int {
+	t.Helper()
+
+	calls := new(int)
+	measureWidth = func(s string) int {
+		*calls++
+		return ansi.StringWidth(s)
+	}
+	t.Cleanup(func() { measureWidth = ansi.StringWidth })
+	return calls
+}
+
+// A payload is measured once, for the guard and for the tail offset
+// both. The seam counts TruncateOutput's own measurements; ansi.Truncate
+// still measures internally for its own guard, which the seam cannot
+// see.
+func TestTruncateOutputMeasuresPayloadOnce(t *testing.T) {
+	calls := countWidthMeasurements(t)
+
+	require.Equal(t, "ok", TruncateOutput("ok"))
+	require.Equal(t, 1, *calls, "the guard is one measurement")
+
+	out := TruncateOutput(strings.Repeat("line of output\n", MaxOutputLength/3))
+	require.Contains(t, out, "lines truncated")
+	require.Equal(t, 2, *calls, "truncating adds no second measurement")
+}
+
+// The cut lands between wide characters: a byte- or rune-level slice
+// would split one and widen the payload it was meant to bound.
+func TestTruncateOutputBoundaryWithWideCharacters(t *testing.T) {
+	t.Parallel()
+
+	content := strings.Repeat("字", MaxOutputLength/2) + "a"
+	require.Equal(t, MaxOutputLength+1, ansi.StringWidth(content), "one cell over the budget")
+
+	out := TruncateOutput(content)
+	require.True(t, utf8.ValidString(out))
+
+	head, tail, ok := strings.Cut(out, "\n\n... [0 lines truncated] ...\n\n")
+	require.True(t, ok, "a single-line payload truncates no lines")
+
+	headLength := MaxOutputLength / 8
+	tailLength := MaxOutputLength - headLength
+	require.Equal(t, headLength, ansi.StringWidth(head), "the head keeps its whole budget")
+	// The tail cut starts inside a character two cells wide, so the tail
+	// keeps that whole character: its budget, one cell over at most.
+	require.GreaterOrEqual(t, ansi.StringWidth(tail), tailLength)
+	require.LessOrEqual(t, ansi.StringWidth(tail), tailLength+2)
+	require.True(t, strings.HasPrefix(content, head))
+	require.True(t, strings.HasSuffix(content, tail))
+}
+
+// A dying shell's last words can be the very output the call is already
+// reporting, and then the payload is truncated once, not twice.
+func TestDyingShellOutputTruncatedOnce(t *testing.T) {
+	calls := countWidthMeasurements(t)
+
+	payload := strings.Repeat("dying output\n", MaxOutputLength/4)
+	reported := TruncateOutput(payload)
+	require.Equal(t, 1, *calls)
+
+	require.Equal(t, reported, truncateAfter(payload, payload, reported))
+	require.Equal(t, 1, *calls, "the payload the call already reports is not measured again")
+
+	other := payload + "late"
+	truncateAfter(other, payload, reported)
+	require.Equal(t, 2, *calls, "a payload of its own is measured once")
+}
+
 // The schema has to admit the calls the tool's own description asks
 // for: a poll carries nothing at all, and keystrokes carry no command.
 // A required parameter here rejects those calls before the tool ever
@@ -376,15 +497,15 @@ func TestShellExitNote(t *testing.T) {
 	code := 5
 	require.Equal(t,
 		"[shell had exited (exit code 5); a fresh one replaced it and kept none of its state]",
-		shellExitNote(&shellExit{Code: &code}))
+		shellExitNote(&shellExit{Code: &code}, ""))
 	require.Equal(t,
 		"[shell had exited (killed by a signal); a fresh one replaced it and kept none of its state]",
-		shellExitNote(&shellExit{Reason: "killed by a signal"}))
+		shellExitNote(&shellExit{Reason: "killed by a signal"}, ""))
 	require.Equal(t,
 		"[shell had exited; a fresh one replaced it and kept none of its state]",
-		shellExitNote(&shellExit{}))
+		shellExitNote(&shellExit{}, ""))
 
-	note := shellExitNote(&shellExit{Code: &code, Output: "DYING-LATE"})
+	note := shellExitNote(&shellExit{Code: &code, Output: "DYING-LATE"}, TruncateOutput("DYING-LATE"))
 	require.Contains(t, note, "Its final output:")
 	require.Contains(t, note, "DYING-LATE")
 }

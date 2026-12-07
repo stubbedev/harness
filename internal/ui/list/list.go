@@ -337,6 +337,30 @@ func (l *List) Overflows(height int) bool {
 	return false
 }
 
+// HeightAtMost returns min(TotalHeight, cap) without rendering the whole
+// list: it walks from the bottom and stops as soon as the accumulated
+// height reaches cap. Content that fits (total <= cap) is summed exactly
+// like TotalHeight, so a short list still hugs its content; content taller
+// than cap answers cap after rendering only a viewport's worth of items.
+// It is the bounded sibling of Overflows, giving the caller a height rather
+// than a boolean, for sizing a viewport-capped panel.
+func (l *List) HeightAtMost(cap int) int {
+	if cap <= 0 {
+		return 0
+	}
+	total := 0
+	for idx := range slices.Backward(l.items) {
+		total += l.getItem(idx).height
+		if l.gap > 0 && idx < len(l.items)-1 {
+			total += l.gap
+		}
+		if total >= cap {
+			return cap
+		}
+	}
+	return total
+}
+
 // ItemsVersion returns a counter that changes whenever any installed
 // item mutates in a way that affects its rendered output, since that is
 // exactly the contract [Versioned.Bump] carries.

@@ -233,7 +233,7 @@ func (m *Models) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	innerWidth := DialogInnerWidth(t, width)
 	m.input.SetWidth(dialogInputTextWidth(t, m.input, innerWidth))
 
-	listHeight, listTotalHeight, _ := sizeDialogList(t, m.list, innerWidth, height)
+	listHeight, listTotalHeight, _ := sizeDialogList(t, m.list, innerWidth, height, m.list.TotalHeight())
 
 	rc := NewRenderContext(t, width)
 	rc.Title = "Switch Model"

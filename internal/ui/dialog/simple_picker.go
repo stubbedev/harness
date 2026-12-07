@@ -62,6 +62,52 @@ type pickerState struct {
 
 	lastClickTime time.Time
 	lastClickItem list.Item
+
+	// settleSeq counts filter keystrokes; settling is true from a
+	// keystroke until the matching pickerSettleMsg arrives. While
+	// settling the picker sizes and draws from bounded work — a
+	// viewport's worth of rows — and defers the exact content height
+	// (and so the scrollbar) to the settled frame, so a filter
+	// keystroke never re-renders the whole list.
+	settleSeq int
+	settling  bool
+}
+
+// beginFilterTyping marks the list as being filtered by a keystroke and
+// returns a command that ends the settle once typing stops. Each keystroke
+// supersedes the previous timer.
+func (p *pickerState) beginFilterTyping() tea.Cmd {
+	p.settling = true
+	p.settleSeq++
+	return pickerSettleCmd(p.settleSeq)
+}
+
+// settleFilterTyping ends the settle for msg's keystroke, reporting whether
+// it was the current one. A stale message (an earlier keystroke's timer)
+// leaves the picker settling and reports false.
+func (p *pickerState) settleFilterTyping(msg pickerSettleMsg) bool {
+	if msg.seq != p.settleSeq {
+		return false
+	}
+	p.settling = false
+	return true
+}
+
+// pickerSettleDuration is how long after the last filter keystroke the
+// picker waits before it recomputes the exact content height (and with it
+// the scrollbar). Typing stays bounded; the one O(list) pass runs once the
+// keystrokes stop.
+const pickerSettleDuration = 100 * time.Millisecond
+
+// pickerSettleMsg asks a picker to finish the settle a filter keystroke
+// began. seq guards against a timer from a superseded keystroke.
+type pickerSettleMsg struct{ seq int }
+
+// pickerSettleCmd schedules the settle that ends a filter keystroke.
+func pickerSettleCmd(seq int) tea.Cmd {
+	return tea.Tick(pickerSettleDuration, func(time.Time) tea.Msg {
+		return pickerSettleMsg{seq: seq}
+	})
 }
 
 // scrollToSelection scrolls the list to the selected row once, on the
@@ -175,12 +221,15 @@ func drawPicker(scr uv.Screen, area uv.Rectangle, t *styles.Styles, input *texti
 	if layout.header != "" {
 		headerHeight = lipgloss.Height(layout.header)
 	}
-	// The empty-state row takes the list's place, so the panel still
-	// sizes to what it shows.
-	listRows := l.TotalHeight()
+	// The panel never grows past the layout's max height, so measuring
+	// only up to that cap keeps sizing proportional to the viewport
+	// rather than the whole (possibly long) list: a filter keystroke
+	// renders a viewport's worth of rows, not every row.
+	rowCap := max(layout.maxHeight, 1)
+	listRows := l.HeightAtMost(rowCap)
 	emptyRows := pickerEmptyStateRows(listRows, layout.header)
 	height := pickerHeight(t, area, layout.minHeight, layout.maxHeight, max(listRows, emptyRows)+headerHeight)
-	listHeight, listTotalHeight, _ := sizeDialogList(t, l, innerWidth, height-headerHeight)
+	listHeight, _, _ := sizeDialogList(t, l, innerWidth, height-headerHeight, listRows)
 
 	rc := NewRenderContext(t, width)
 	rc.Title = layout.title
@@ -193,7 +242,8 @@ func drawPicker(scr uv.Screen, area uv.Rectangle, t *styles.Styles, input *texti
 	case emptyRows > 0:
 		rc.AddPart(t.Dialog.SecondaryText.Width(innerWidth).Render(pickerEmptyText))
 	case listHeight > 0:
-		if listHeight >= listTotalHeight {
+		overflow := l.Overflows(listHeight)
+		if !overflow {
 			// Everything fits: open at the top rather than scrolled to
 			// wherever the selection happens to be.
 			l.ScrollToTop()
@@ -202,7 +252,15 @@ func drawPicker(scr uv.Screen, area uv.Rectangle, t *styles.Styles, input *texti
 		}
 		bodyPart = len(rc.Parts)
 		listView := t.Dialog.List.Height(listHeight).Render(l.Render())
-		rc.AddPart(joinScrollbar(t, listView, listHeight, listTotalHeight, listHeight, l.Offset()))
+		// The scrollbar thumb needs the exact content height, which is
+		// O(list length). Compute it only on a settled frame; while a
+		// filter is still being typed the bounded overflow check above
+		// already knows the list scrolls, so the thumb waits for typing
+		// to stop rather than re-rendering every row per keystroke.
+		if overflow && !state.settling {
+			listView = joinScrollbar(t, listView, listHeight, l.TotalHeight(), listHeight, l.Offset())
+		}
+		rc.AddPart(listView)
 	}
 
 	view := rc.Render()
@@ -358,10 +416,13 @@ func (p *simplePicker[T]) HandleMsg(msg tea.Msg) Action {
 		default:
 			cmd, changed := filterInput(&p.input, msg, applyListFilter(p.list))
 			if changed {
-				return p.onMove(cmd)
+				return p.onMove(tea.Batch(cmd, p.beginFilterTyping()))
 			}
 			return ActionCmd{cmd}
 		}
+	case pickerSettleMsg:
+		p.settleFilterTyping(msg)
+		return nil
 	case common.CoalescedWheelMsg, tea.MouseMotionMsg, tea.MouseClickMsg:
 		return p.handleMouse(msg, p.list, p.confirmSelection)
 	}

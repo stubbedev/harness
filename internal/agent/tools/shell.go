@@ -405,6 +405,15 @@ func NewShellTool(workingDir, owner string, questions question.Service, tracker 
 
 			stdout := TruncateOutput(result.Output)
 
+			// The dying shell's last words are usually a payload of
+			// their own, but when they are the output this call is
+			// already reporting, reuse that truncation instead of
+			// measuring the same bytes a second time.
+			var exitOutput string
+			if result.ShellExit != nil {
+				exitOutput = truncateAfter(result.ShellExit.Output, result.Output, stdout)
+			}
+
 			outcome := shellOutcome(params, result)
 			rows, cols := session.Size()
 			header := shellHeader(outcome, params, result, rows, cols)
@@ -436,7 +445,7 @@ func NewShellTool(workingDir, owner string, questions question.Service, tracker 
 			// died - rides the same call, so a program that exited
 			// unwatched still gets its outcome to the model.
 			if result.ShellExit != nil {
-				sb.WriteString(shellExitNote(result.ShellExit))
+				sb.WriteString(shellExitNote(result.ShellExit, exitOutput))
 				sb.WriteString("\n")
 			}
 			if note := session.oomNote(); note != "" {
@@ -670,8 +679,11 @@ func plural(n int) string {
 // shellExitNote is what the model is told when its call landed on a
 // session whose shell had exited: the state that shell held is gone,
 // and what the shell printed on its way out is attached when the call
-// that watched it die did not already report it.
-func shellExitNote(v *shellExit) string {
+// that watched it die did not already report it. output is that final
+// output already truncated (empty when the shell printed none): the
+// caller decides whether it needs measuring, so a payload the call
+// reports twice is measured once.
+func shellExitNote(v *shellExit, output string) string {
 	var b strings.Builder
 	b.WriteString("[shell had exited")
 	switch {
@@ -681,15 +693,25 @@ func shellExitNote(v *shellExit) string {
 		fmt.Fprintf(&b, " (%s)", v.Reason)
 	}
 	b.WriteString("; a fresh one replaced it and kept none of its state]")
-	if v.Output != "" {
+	if output != "" {
 		b.WriteString("\nIts final output:\n")
-		b.WriteString(TruncateOutput(v.Output))
+		b.WriteString(output)
 	}
 	return b.String()
 }
 
+// measureWidth is the one full measurement TruncateOutput makes of a
+// payload: a grapheme scan of the whole string. It is a variable so a
+// test can pin that a call measures once, rather than deriving the
+// width it already has a second time.
+var measureWidth = ansi.StringWidth
+
 func TruncateOutput(content string) string {
-	if ansi.StringWidth(content) <= MaxOutputLength {
+	// Measured once: the width is what decides truncation and what
+	// offsets the tail, and scanning a 5 MB payload again for it is the
+	// most expensive thing this function used to do.
+	width := measureWidth(content)
+	if width <= MaxOutputLength {
 		return content
 	}
 
@@ -699,10 +721,21 @@ func TruncateOutput(content string) string {
 	// budget evenly spends half of it on lines nobody needs.
 	headLength := MaxOutputLength / 8
 	start := ansi.Truncate(content, headLength, "")
-	end := ansi.TruncateLeft(content, ansi.StringWidth(content)-(MaxOutputLength-headLength), "")
+	end := ansi.TruncateLeft(content, width-(MaxOutputLength-headLength), "")
 
 	truncatedLinesCount := max(strings.Count(content, "\n")-strings.Count(start, "\n")-strings.Count(end, "\n"), 0)
 	return fmt.Sprintf("%s\n\n... [%d lines truncated] ...\n\n%s", start, truncatedLinesCount, end)
+}
+
+// truncateAfter truncates content, reusing done when content is the
+// very payload done was truncated from. One call can report the same
+// bytes twice - as its output and as a dying shell's last words - and
+// the second must not measure it again.
+func truncateAfter(content, same, done string) string {
+	if content != "" && content == same {
+		return done
+	}
+	return TruncateOutput(content)
 }
 
 func normalizeWorkingDir(path string) string {

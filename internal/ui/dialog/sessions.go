@@ -330,7 +330,7 @@ func (s *Session) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	height := DialogHeightCeiling(t, area, defaultDialogHeight)
 	innerWidth := DialogInnerWidth(t, width)
 	s.input.SetWidth(dialogInputTextWidth(t, s.input, innerWidth))
-	listHeight, listTotalHeight, listWidth := sizeDialogList(t, s.list, innerWidth, height)
+	listHeight, listTotalHeight, listWidth := sizeDialogList(t, s.list, innerWidth, height, s.list.TotalHeight())
 	applyInfoColumnVisibility(s.list.FilteredItems(), listWidth, sessionInfoMaxPercent)
 
 	var cur *tea.Cursor

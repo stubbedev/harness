@@ -36,11 +36,12 @@ func dialogInputTextWidth(t *styles.Styles, input textinput.Model, contentWidth 
 		cursorPadding)
 }
 
-// sizer is satisfied by any list type that can report its total content
-// height and accept a viewport size. Both *list.List and *list.FilterableList
-// (and wrappers embedding them) implement this.
-type sizer interface {
-	TotalHeight() int
+// resizer is satisfied by any list type that accepts a viewport size. Both
+// *list.List and *list.FilterableList (and wrappers embedding them)
+// implement this. Callers report the content height themselves so a
+// picker can pass a bounded height while typing instead of paying for the
+// exact one on every keystroke.
+type resizer interface {
 	SetSize(width, height int)
 }
 
@@ -87,13 +88,18 @@ func dialogInputHeight(t *styles.Styles) int {
 //   - l: the list to size.
 //   - innerWidth: dialog content width (total minus View horizontal frame).
 //   - dialogHeight: total dialog content height (already clamped).
+//   - totalHeight: the list's content height the caller has measured. The
+//     exact TotalHeight gives a correct scrollbar thumb; a bounded height
+//     (see list.HeightAtMost) is enough to hug the content and reserve the
+//     scrollbar column, which is what a picker passes while a filter is
+//     still being typed.
 //
 // Every list dialog renders an input row, so its height is always part
 // of the chrome.
-func sizeDialogList(t *styles.Styles, l sizer, innerWidth, dialogHeight int) (listHeight, listTotalHeight, listWidth int) {
+func sizeDialogList(t *styles.Styles, l resizer, innerWidth, dialogHeight, totalHeight int) (listHeight, listTotalHeight, listWidth int) {
 	chrome := dialogChromeHeight(t, t.Dialog.List)
 	listHeight = max(0, dialogHeight-chrome)
-	listTotalHeight = l.TotalHeight()
+	listTotalHeight = totalHeight
 	// Hug the content: a short list shrinks its viewport — and with it the
 	// panel — instead of padding blank rows out to the height cap.
 	listHeight = min(listHeight, listTotalHeight)
