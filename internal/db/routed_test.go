@@ -32,7 +32,7 @@ func TestReadOnlyStatement(t *testing.T) {
 	}
 }
 
-func newRoutedQueries(t *testing.T) (*sql.DB, *Queries, string) {
+func newRoutedQueries(t testing.TB) (*sql.DB, *Queries, string) {
 	t.Helper()
 	dataDir := t.TempDir()
 	conn, err := Connect(t.Context(), dataDir)

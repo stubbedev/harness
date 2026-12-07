@@ -129,6 +129,11 @@ func TestHotQueriesUseTheirIndexes(t *testing.T) {
 		{"DeleteMessage", deleteMessage, []any{"m"}, "sqlite_autoindex_messages_1", false},
 		{"DeleteMessagesFrom", deleteMessagesFrom, []any{"p", "m"}, "idx_messages_session_created_at", false},
 		{"ListUnfinishedAssistantMessages", listUnfinishedAssistantMessages, nil, "idx_messages_unfinished_assistant", false},
+		// Stats aggregates over the assistant rows. GetToolUsage is not
+		// here: it walks json_each(parts) and stays the one accepted scan
+		// (see TestGetToolUsageRemainsAScan).
+		{"GetUsageByModel", getUsageByModel, nil, "idx_messages_assistant_model_provider", true},
+		{"GetAverageResponseTime", getAverageResponseTime, nil, "idx_messages_assistant_finished", false},
 		// A session holds one checkpoint per prompt, so sorting them is
 		// bounded by the length of one conversation.
 		{"ListCheckpointsBySession", listCheckpointsBySession, []any{"p"}, "sqlite_autoindex_checkpoints_2", true},

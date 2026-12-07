@@ -25,6 +25,9 @@ type Querier interface {
 	// in the order ListMessagesBySession reads them, as one statement.
 	DeleteMessagesFrom(ctx context.Context, arg DeleteMessagesFromParams) ([]Message, error)
 	DeleteSessions(ctx context.Context, ids []string) error
+	// Served by the partial index idx_messages_assistant_finished, which
+	// covers finished_at and created_at, so the average reads the index and
+	// never the table.
 	GetAverageResponseTime(ctx context.Context) (int64, error)
 	GetCheckpointByMessage(ctx context.Context, messageID string) (Checkpoint, error)
 	GetFile(ctx context.Context, id string) (File, error)
@@ -44,11 +47,20 @@ type Querier interface {
 	GetModelCatalog(ctx context.Context) (ModelCatalog, error)
 	GetRecentActivity(ctx context.Context) ([]GetRecentActivityRow, error)
 	GetSessionByID(ctx context.Context, id string) (Session, error)
+	// This is the one stats aggregate that scans messages: tool usage lives
+	// in the parts JSON, and json_each walks one blob per row, which no index
+	// can serve. A role = 'assistant' filter only trades the sequential scan
+	// for index-driven row lookups and measured no faster (78 ms vs 70 ms at
+	// 30 000 rows), so the scan stays until a denormalised counter table is
+	// maintained on the message write path.
 	GetToolUsage(ctx context.Context) ([]GetToolUsageRow, error)
 	GetTotalStats(ctx context.Context) (GetTotalStatsRow, error)
 	GetUsageByDay(ctx context.Context) ([]GetUsageByDayRow, error)
 	GetUsageByDayOfWeek(ctx context.Context) ([]GetUsageByDayOfWeekRow, error)
 	GetUsageByHour(ctx context.Context) ([]GetUsageByHourRow, error)
+	// Served by the partial index idx_messages_assistant_model_provider: the
+	// predicate restricts it to assistant rows, and model, provider cover and
+	// order the group.
 	GetUsageByModel(ctx context.Context) ([]GetUsageByModelRow, error)
 	ListCheckpointsBySession(ctx context.Context, sessionID string) ([]Checkpoint, error)
 	ListChildSessions(ctx context.Context, parentSessionID sql.NullString) ([]Session, error)

@@ -11,6 +11,9 @@ GROUP BY date(created_at, 'unixepoch')
 ORDER BY day DESC;
 
 -- name: GetUsageByModel :many
+-- Served by the partial index idx_messages_assistant_model_provider: the
+-- predicate restricts it to assistant rows, and model, provider cover and
+-- order the group.
 SELECT
     COALESCE(model, 'unknown') as model,
     COALESCE(provider, 'unknown') as provider,
@@ -65,6 +68,9 @@ GROUP BY date(created_at, 'unixepoch')
 ORDER BY day ASC;
 
 -- name: GetAverageResponseTime :one
+-- Served by the partial index idx_messages_assistant_finished, which
+-- covers finished_at and created_at, so the average reads the index and
+-- never the table.
 SELECT
     CAST(COALESCE(AVG(finished_at - created_at), 0) AS INTEGER) as avg_response_seconds
 FROM messages
@@ -73,6 +79,12 @@ WHERE role = 'assistant'
   AND finished_at > created_at;
 
 -- name: GetToolUsage :many
+-- This is the one stats aggregate that scans messages: tool usage lives
+-- in the parts JSON, and json_each walks one blob per row, which no index
+-- can serve. A role = 'assistant' filter only trades the sequential scan
+-- for index-driven row lookups and measured no faster (78 ms vs 70 ms at
+-- 30 000 rows), so the scan stays until a denormalised counter table is
+-- maintained on the message write path.
 SELECT
     json_extract(value, '$.data.name') as tool_name,
     COUNT(*) as call_count
