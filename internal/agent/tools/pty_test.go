@@ -1229,9 +1229,7 @@ func TestPtyRunnerIdleReapAndCap(t *testing.T) {
 		}
 	}
 	require.NotNil(t, victim)
-	victim.mu.Lock()
-	victim.lastUsed = time.Now().Add(-ptyIdleTimeout - time.Minute)
-	victim.mu.Unlock()
+	victim.setIdleSince(time.Now().Add(-ptyIdleTimeout - time.Minute))
 	ptyRunnersMu.Unlock()
 
 	ptyRunnersMu.Lock()
@@ -1558,9 +1556,7 @@ func TestPtyRunner_ExitedSessionKeptUntilVerdictDelivered(t *testing.T) {
 	// backstop), the sweep keeps the session: its verdict is
 	// undelivered.
 	ptyRunnersMu.Lock()
-	r.mu.Lock()
-	r.lastUsed = time.Now().Add(-(ptyIdleTimeout - time.Minute))
-	r.mu.Unlock()
+	r.setIdleSince(time.Now().Add(-(ptyIdleTimeout - time.Minute)))
 	ptyReap()
 	_, kept := ptyRunners[r.key]
 	ptyRunnersMu.Unlock()

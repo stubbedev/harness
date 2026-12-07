@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/charmbracelet/x/ansi"
@@ -474,10 +475,24 @@ type ptyRunner struct {
 	// on the result that follows it (see oomNote).
 	oomSession ptyTerminal
 	oomSeen    int
+	// live mirrors session for the lock-free fast path in terminal(),
+	// whose caller must not wait on mu: an open holds mu for as long as
+	// a shell takes to start. session stays the guarded source of truth,
+	// and a mirror entry whose session has died is discarded by the
+	// aliveness check, so a stale one can never be typed into.
+	live atomic.Pointer[ptySessionRef]
+	// openMu guards the open in flight, and is never held together with
+	// mu: the open is published before a caller takes on opening, so
+	// another caller can wait for it, or abandon the wait, without
+	// touching mu.
+	openMu  sync.Mutex
+	opening *ptyOpen
 
 	startedAt time.Time
-	lastUsed  time.Time
-	lastEcho  []string
+	// lastUsedAt is the idle clock in unix nanoseconds, atomic because
+	// the lock-free fast path in terminal() refreshes it.
+	lastUsedAt atomic.Int64
+	lastEcho   []string
 	// promptRe is how this session's shell announces it is back at a
 	// prompt: the OSC 133 marker when the prompt could be replaced, the
 	// bracketed-paste heuristic when it could not.
@@ -611,10 +626,80 @@ func (r *ptyRunner) shellIdle(s ptyTerminal) bool {
 	return false
 }
 
-// touch refreshes the runner's idle clock (called from Type/Poll under
-// r.mu).
+// touch refreshes the runner's idle clock. The clock is atomic because
+// the fast path in terminal() refreshes it without taking r.mu.
 func (r *ptyRunner) touch() {
-	r.lastUsed = time.Now()
+	r.lastUsedAt.Store(time.Now().UnixNano())
+}
+
+// lastUsed is the runner's idle clock.
+func (r *ptyRunner) lastUsed() time.Time {
+	return time.Unix(0, r.lastUsedAt.Load())
+}
+
+// setIdleSince moves the idle clock, for the tests that decide when a
+// runner counts as idle.
+func (r *ptyRunner) setIdleSince(t time.Time) {
+	r.lastUsedAt.Store(t.UnixNano())
+}
+
+// ptySessionRef wraps a session for the atomic mirror, so the mirror can
+// hold a nil interface as a nil pointer.
+type ptySessionRef struct {
+	s ptyTerminal
+}
+
+// ptyOpen is one session open in flight. A caller that needs a session
+// waits for the open already under way rather than starting a second
+// shell, and reads the same outcome the opener got - including its
+// failure, which used to be logged and then silently retried.
+type ptyOpen struct {
+	done chan struct{}
+	err  error
+}
+
+// reflectSessionLocked points the lock-free mirror at the guarded
+// session, or at nothing when there is none. Callers must hold r.mu and
+// call it after every assignment to r.session.
+func (r *ptyRunner) reflectSessionLocked() {
+	if r.session == nil || !r.session.Alive() {
+		r.live.Store(nil)
+		return
+	}
+	r.live.Store(&ptySessionRef{s: r.session})
+}
+
+// liveSession is the session the fast path can use without the lock, or
+// nil when one has to be opened.
+func (r *ptyRunner) liveSession() ptyTerminal {
+	ref := r.live.Load()
+	if ref == nil || !ref.s.Alive() {
+		return nil
+	}
+	return ref.s
+}
+
+// joinOpen returns the open in flight and whether this caller must do it
+// itself.
+func (r *ptyRunner) joinOpen() (open *ptyOpen, mine bool) {
+	r.openMu.Lock()
+	defer r.openMu.Unlock()
+	if r.opening != nil {
+		return r.opening, false
+	}
+	r.opening = &ptyOpen{done: make(chan struct{})}
+	return r.opening, true
+}
+
+// finishOpen publishes an open's outcome to everyone waiting on it.
+func (r *ptyRunner) finishOpen(open *ptyOpen, err error) {
+	open.err = err
+	r.openMu.Lock()
+	if r.opening == open {
+		r.opening = nil
+	}
+	r.openMu.Unlock()
+	close(open.done)
 }
 
 // ptyReap closes and removes idle runners. The caller must hold
@@ -625,10 +710,7 @@ func (r *ptyRunner) touch() {
 // there. The idle timeout below is the only backstop.
 func ptyReap() {
 	for _, r := range ptyRunners {
-		r.mu.Lock()
-		idle := time.Since(r.lastUsed)
-		r.mu.Unlock()
-		if idle >= ptyIdleTimeout {
+		if idle := time.Since(r.lastUsed()); idle >= ptyIdleTimeout {
 			delete(ptyRunners, r.key)
 			go r.Close()
 		}
@@ -742,18 +824,14 @@ func ptyRunnerFor(agentID, sessionID, sessionName, cwd, shell string, ask questi
 	defer ptyRunnersMu.Unlock()
 	ptyReap()
 	if r, ok := ptyRunners[key]; ok {
-		r.mu.Lock()
 		r.touch()
-		r.mu.Unlock()
 		return r
 	}
 	// Enforce the cap: evict the most-idle runner to make room.
 	if len(ptyRunners) >= ptyMaxRunners {
 		var victim *ptyRunner
 		for _, r := range ptyRunners {
-			r.mu.Lock()
-			older := victim == nil || r.lastUsed.Before(victim.lastUsed)
-			r.mu.Unlock()
+			older := victim == nil || r.lastUsed().Before(victim.lastUsed())
 			if older {
 				victim = r
 			}
@@ -764,19 +842,28 @@ func ptyRunnerFor(agentID, sessionID, sessionName, cwd, shell string, ask questi
 		}
 	}
 	r := &ptyRunner{
-		agentID: agentID, sessionID: sessionID, key: key, cwd: cwd, shell: shell, ask: ask, lastUsed: time.Now(),
+		agentID: agentID, sessionID: sessionID, key: key, cwd: cwd, shell: shell, ask: ask,
 	}
+	r.touch()
 	ptyRunners[key] = r
 	ptyReaperStart()
 	// Warm start in the background: interactive shells (nix,
 	// starship) can take hundreds of milliseconds to become ready.
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		open, mine := r.joinOpen()
+		if !mine {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), ptyStartupWait)
 		defer cancel()
 		r.mu.Lock()
-		defer r.mu.Unlock()
-		if _, err := r.ensureSessionLocked(ctx); err != nil {
-			slog.Warn("Terminal session failed to open", "error", err)
+		_, err := r.ensureSessionLocked(ctx)
+		r.mu.Unlock()
+		r.finishOpen(open, err)
+		if err != nil {
+			// The call that needs the shell reports this itself; the
+			// log is for the case where nothing does.
+			slog.Warn("Terminal session failed to warm start", "error", err)
 		}
 	}()
 	return r
@@ -785,10 +872,40 @@ func ptyRunnerFor(agentID, sessionID, sessionName, cwd, shell string, ask questi
 // terminal returns the runner's session, opening it if needed. The
 // state lock is held only for that, never across the wait that follows.
 func (r *ptyRunner) terminal(ctx context.Context) (ptyTerminal, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.touch()
-	return r.ensureSessionLocked(ctx)
+	for {
+		if s := r.liveSession(); s != nil {
+			r.touch()
+			return s, nil
+		}
+		open, mine := r.joinOpen()
+		if !mine {
+			// Someone is opening the shell this call needs. Waiting on
+			// its channel rather than on r.mu is what lets the caller
+			// give up: a shell start can outlast a command's deadline,
+			// and answering that command as if it had printed nothing
+			// is the one outcome it must not get.
+			select {
+			case <-open.done:
+			case <-ctx.Done():
+				return nil, fmt.Errorf("terminal session did not open in time: %w", ctx.Err())
+			}
+			if open.err != nil {
+				return nil, open.err
+			}
+			continue
+		}
+		// Opening is this caller's job, and mu is held for as long as it
+		// takes. The open is already published, so anyone else waits on
+		// the channel above instead of here.
+		r.mu.Lock()
+		s, err := r.ensureSessionLocked(ctx)
+		if err == nil {
+			r.touch()
+		}
+		r.mu.Unlock()
+		r.finishOpen(open, err)
+		return s, err
+	}
 }
 
 // setState runs f under the state lock.
@@ -934,6 +1051,10 @@ func takesInputNow(s ptyTerminal) bool {
 	}
 }
 
+// startShell launches the session's shell. It is a variable so a test can
+// hold an open in flight, or fail it, without a real shell.
+var startShell = term.StartShell
+
 // ensureSessionLocked opens (or reopens after a shell exit) the
 // terminal session. Callers must hold r.mu.
 func (r *ptyRunner) ensureSessionLocked(ctx context.Context) (ptyTerminal, error) {
@@ -965,11 +1086,12 @@ func (r *ptyRunner) ensureSessionLocked(ctx context.Context) (ptyTerminal, error
 		launch, native = launchFor(r.shell, dialect)
 	}
 	launch.env = append(slices.Clone(launch.env), r.openPromptState()...)
-	s, err := term.StartShell(r.shell, r.cwd, launch.args, append(slices.Clone(ptySessionEnv), launch.env...)...)
+	s, err := startShell(r.shell, r.cwd, launch.args, append(slices.Clone(ptySessionEnv), launch.env...)...)
 	if err != nil {
 		return nil, err
 	}
 	r.session = s
+	r.reflectSessionLocked()
 	r.startedAt = time.Now()
 	r.lastScreen = ""
 	r.settled = false
@@ -1167,6 +1289,7 @@ func (r *ptyRunner) Reset(ctx context.Context) (PTYResult, error) {
 	r.mu.Lock()
 	old := r.session
 	r.session = nil
+	r.reflectSessionLocked()
 	r.inFlight = false
 	r.running = false
 	r.lastEcho = nil
@@ -2980,6 +3103,7 @@ func (r *ptyRunner) Close() {
 	if r.session != nil {
 		r.session.Close()
 		r.session = nil
+		r.reflectSessionLocked()
 	}
 }
 
