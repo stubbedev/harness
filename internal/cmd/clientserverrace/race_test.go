@@ -18,7 +18,6 @@ import (
 	"runtime"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -29,17 +28,14 @@ import (
 // output means the race fired.
 const readinessErrSubstr = "failed to initialize harness server"
 
+const connectedSubstr = "no providers configured"
+
 // numClients is intentionally larger than the typical CPU count to
 // ensure the spawn lock + readiness probe are exercised under
 // contention.
 const numClients = 8
 
-// clientTimeout bounds each child invocation. It only needs to be long
-// enough for the spawn-and-readiness phase to complete on a cold cache;
-// after that, the client may legitimately keep running (e.g.
-// subscribing to server events) and we'll cancel it. The race we care
-// about is observable strictly within ensureServer.
-const clientTimeout = 15 * time.Second
+const cleanupGrace = 30 * time.Second
 
 func TestClientServerSpawnRace(t *testing.T) {
 	if testing.Short() {
@@ -82,17 +78,15 @@ func TestClientServerSpawnRace(t *testing.T) {
 		}
 	}
 
-	env := append(
-		os.Environ(),
+	env := []string{
+		"PATH=" + os.Getenv("PATH"),
 		"HARNESS_CLIENT_SERVER=1",
-		"XDG_CACHE_HOME="+cacheHome,
-		"XDG_DATA_HOME="+dataHome,
-		"XDG_CONFIG_HOME="+configHome,
-		"HOME="+homeDir,
-		// Belt-and-suspenders: if anything tries to talk to a real
-		// provider, fail loudly rather than make a network call.
+		"XDG_CACHE_HOME=" + cacheHome,
+		"XDG_DATA_HOME=" + dataHome,
+		"XDG_CONFIG_HOME=" + configHome,
+		"HOME=" + homeDir,
 		"HARNESS_DISABLE_PROVIDER_AUTO_UPDATE=1",
-	)
+	}
 
 	// Make sure no server is up before we start.
 	if _, err := os.Stat(socketPath); err == nil {
@@ -103,108 +97,54 @@ func TestClientServerSpawnRace(t *testing.T) {
 	// outcome.
 	t.Cleanup(func() { shutdownServer(t, socketPath) })
 
+	ctx := t.Context()
+	if deadline, ok := t.Deadline(); ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, deadline.Add(-cleanupGrace))
+		defer cancel()
+	}
+
 	type result struct {
 		idx    int
-		stdout string
-		stderr string
+		output string
+		err    error
 	}
-	results := make(chan result, numClients)
-
-	// Probe /v1/health concurrently while the clients are still
-	// running. The server self-shuts-down when the last workspace is
-	// released (internal/backend/backend.go:DeleteWorkspace), so once
-	// all clients exit cleanly the socket may legitimately be gone —
-	// asserting the socket post-hoc would race with that documented
-	// self-shutdown. Instead we require that during the parallel run
-	// at least one /v1/health probe got a 2xx, which proves the
-	// spawn-and-readiness path actually produced a live server.
-	var sawHealthy atomic.Bool
-	probeDone := make(chan struct{})
-	stopProbe := make(chan struct{})
+	results := make([]result, numClients)
 
 	var wg sync.WaitGroup
 	start := make(chan struct{})
 
-	go func() {
-		defer close(probeDone)
-		<-start
-		deadline := time.Now().Add(clientTimeout)
-		for time.Now().Before(deadline) {
-			select {
-			case <-stopProbe:
-				return
-			default:
-			}
-			if err := pingHealth(socketPath); err == nil {
-				sawHealthy.Store(true)
-				return
-			}
-			select {
-			case <-stopProbe:
-				return
-			case <-time.After(50 * time.Millisecond):
-			}
-		}
-	}()
-
 	for i := range numClients {
-		wg.Add(1)
-		go func(i int) {
-			defer wg.Done()
-
-			// Each client gets its own working directory so the
-			// per-client workspace registration paths don't collide
-			// in confusing ways.
-			cwd := filepath.Join(runDir, fmt.Sprintf("ws-%d", i))
-			if err := os.MkdirAll(cwd, 0o700); err != nil {
-				results <- result{idx: i, stderr: fmt.Sprintf("mkdir cwd: %v", err)}
-				return
-			}
-
-			ctx, cancel := context.WithTimeout(context.Background(), clientTimeout)
-			defer cancel()
-
-			// `harness run` exercises connectToServer (which is where
-			// the readiness race lives). On a fresh sandbox the
-			// command may legitimately keep running past the race
-			// (e.g. waiting on event subscriptions); the context
-			// timeout above bounds that. We assert race outcomes
-			// purely from output, not exit code.
-			c := exec.CommandContext(
-				ctx, bin,
-				"--host", host,
-				"--cwd", cwd,
-				"run", "hi",
-			)
-			c.Env = env
-			var outBuf, errBuf strings.Builder
-			c.Stdout = &outBuf
-			c.Stderr = &errBuf
-
+		cwd := filepath.Join(runDir, fmt.Sprintf("ws-%d", i))
+		if err := os.MkdirAll(cwd, 0o700); err != nil {
+			t.Fatalf("mkdir %s: %v", cwd, err)
+		}
+		c := exec.CommandContext(
+			ctx, bin,
+			"--host", host,
+			"--cwd", cwd,
+			"run", "hi",
+		)
+		c.Env = env
+		wg.Go(func() {
 			<-start
-			_ = c.Run()
-			results <- result{
-				idx:    i,
-				stdout: outBuf.String(),
-				stderr: errBuf.String(),
-			}
-		}(i)
+			out, err := c.CombinedOutput()
+			results[i] = result{idx: i, output: string(out), err: err}
+		})
 	}
 
-	close(start) // release all clients as simultaneously as possible
+	close(start)
 	wg.Wait()
-	close(results)
-	close(stopProbe)
-	<-probeDone
 
-	var raceFailures []string
-	for r := range results {
-		if strings.Contains(r.stderr, readinessErrSubstr) ||
-			strings.Contains(r.stdout, readinessErrSubstr) {
-			raceFailures = append(raceFailures, fmt.Sprintf(
-				"client %d: readiness error in output\nstderr:\n%s\nstdout:\n%s",
-				r.idx, r.stderr, r.stdout,
-			))
+	var raceFailures, unconnected []string
+	for _, r := range results {
+		output := strings.ToLower(r.output)
+		report := fmt.Sprintf("client %d (%v):\n%s", r.idx, r.err, r.output)
+		switch {
+		case strings.Contains(output, readinessErrSubstr):
+			raceFailures = append(raceFailures, report)
+		case !strings.Contains(output, connectedSubstr):
+			unconnected = append(unconnected, report)
 		}
 	}
 
@@ -216,47 +156,13 @@ func TestClientServerSpawnRace(t *testing.T) {
 		)
 	}
 
-	// Positive sanity check: at some point during the parallel run a
-	// /v1/health probe must have succeeded. We deliberately do *not*
-	// stat the socket post-hoc: when every client returns cleanly
-	// (e.g. exits early because no providers are configured), the
-	// last DeleteWorkspace triggers the server's self-shutdown and
-	// the socket disappears. That is correct behaviour, not a race
-	// regression.
-	if !sawHealthy.Load() {
-		t.Fatalf("no /v1/health probe succeeded on %s while %d clients were running",
-			socketPath, numClients)
+	if len(unconnected) > 0 {
+		t.Fatalf(
+			"%d/%d clients exited without a workspace from the server on %s\n\n%s",
+			len(unconnected), numClients, socketPath,
+			strings.Join(unconnected, "\n---\n"),
+		)
 	}
-}
-
-// pingHealth issues a single GET /v1/health over the unix socket and
-// requires a 2xx response.
-func pingHealth(socketPath string) error {
-	tr := &http.Transport{
-		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			var d net.Dialer
-			return d.DialContext(ctx, "unix", socketPath)
-		},
-	}
-	defer tr.CloseIdleConnections()
-	hc := &http.Client{Transport: tr, Timeout: 2 * time.Second}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
-		"http://harness.local/v1/health", nil)
-	if err != nil {
-		return err
-	}
-	rsp, err := hc.Do(req)
-	if err != nil {
-		return err
-	}
-	defer rsp.Body.Close()
-	if rsp.StatusCode < 200 || rsp.StatusCode >= 300 {
-		return fmt.Errorf("health check returned %s", rsp.Status)
-	}
-	return nil
 }
 
 // repoRootFromTest walks up from this test file's directory to find
