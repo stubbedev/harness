@@ -1278,6 +1278,23 @@ func (r *ptyRunner) fence(ctx context.Context, s ptyTerminal) {
 	s.Drain()
 }
 
+// settleAfterPrompt consumes what follows a prompt marker - a line editor's
+// mode tail, the bracketed-paste enable included - and reports whether the
+// session was left at a known point: the tail arrived, or nothing was
+// written for the quiet window. A prompt whose tail is still on the way is
+// not a settled session, and the next command has to fence rather than take
+// those bytes for its own output.
+func (r *ptyRunner) settleAfterPrompt(ctx context.Context, s ptyTerminal) bool {
+	var tail bool
+	r.setState(func() { tail = r.promptTail })
+	if !tail {
+		// A shell whose prompts have no mode tail is done at the marker.
+		return true
+	}
+	matched, quiet := s.WaitForAnyOrQuiet(ctx, []term.Pattern{ptyPasteRe}, ptyFenceQuietMs*time.Millisecond, ptyFenceSettle)
+	return matched >= 0 || quiet
+}
+
 // Reset kills the session's shell and opens a fresh one in its place.
 // It is the way out of a terminal that cannot be talked down - a
 // process ignoring ctrl-c, a shell left in a mode nothing answers in -
@@ -1415,6 +1432,15 @@ func (r *ptyRunner) runCommand(ctx context.Context, s ptyTerminal, text string, 
 	// and all - is skipped.
 	if !r.takeSettled(s) {
 		r.fence(ctx, s)
+	} else {
+		// The session was left at a known point, but bytes can arrive
+		// after that point was observed - a prompt tail on a slow write,
+		// a hook's own message - and anything in the buffer now belongs
+		// to no command of this call. Taking it out before the line is
+		// typed is what keeps it from being read as this command's
+		// completion, which would report an empty result for a command
+		// that had not run yet.
+		s.Drain()
 	}
 	// The prompt this command starts from is the baseline its
 	// completion is read back against (see markPromptSeq).
@@ -2187,12 +2213,9 @@ func (r *ptyRunner) collectResult(ctx context.Context, s ptyTerminal) (PTYResult
 	// session is left at a known point and the next command can start
 	// without fencing it (see runCommand).
 	var promptRe *regexp.Regexp
-	var tail bool
-	r.setState(func() { promptRe, tail = r.promptRe, r.promptTail })
-	settled := s.WaitForAny(ctx, []term.Pattern{promptRe}, ptyFenceSettle) == 0
-	if settled && tail {
-		_, _ = s.WaitForAnyOrQuiet(ctx, []term.Pattern{ptyPasteRe}, ptyFenceQuietMs*time.Millisecond, ptyFenceSettle)
-	}
+	r.setState(func() { promptRe = r.promptRe })
+	matched := s.WaitForAny(ctx, []term.Pattern{promptRe}, ptyFenceSettle) == 0
+	settled := matched && r.settleAfterPrompt(ctx, s)
 	cut, exitCode, cwd, found := mark.split(string(s.Drain()))
 	res := PTYResult{Output: r.clean(cut, echo)}
 	if found {
@@ -2223,9 +2246,8 @@ func (r *ptyRunner) collectResult(ctx context.Context, s ptyTerminal) (PTYResult
 func (r *ptyRunner) collectFromPromptState(ctx context.Context, s ptyTerminal) (PTYResult, bool) {
 	var echo []string
 	var promptRe *regexp.Regexp
-	var tail bool
 	var sent int
-	r.setState(func() { echo, promptRe, tail, sent = r.lastEcho, r.promptRe, r.promptTail, r.sentSeq })
+	r.setState(func() { echo, promptRe, sent = r.lastEcho, r.promptRe, r.sentSeq })
 	if promptRe != ptyPromptRe || len(echo) != 1 || sent < 0 {
 		return PTYResult{}, false
 	}
@@ -2240,9 +2262,10 @@ func (r *ptyRunner) collectFromPromptState(ctx context.Context, s ptyTerminal) (
 	if !promptRe.Match(s.Pending()) && s.WaitForAny(ctx, []term.Pattern{promptRe}, ptyFenceSettle) != 0 {
 		return PTYResult{}, false
 	}
-	if tail {
-		_, _ = s.WaitForAnyOrQuiet(ctx, []term.Pattern{ptyPasteRe}, ptyFenceQuietMs*time.Millisecond, ptyFenceSettle)
-	}
+	// The point the session is left at is only known when the tail that
+	// follows the prompt has been observed: bytes still on the way would
+	// otherwise be read as the next command's output.
+	settled := r.settleAfterPrompt(ctx, s)
 	drained := string(s.Drain())
 	cut := drained
 	if loc := promptRe.FindStringIndex(drained); loc != nil {
@@ -2252,7 +2275,7 @@ func (r *ptyRunner) collectFromPromptState(ctx context.Context, s ptyTerminal) (
 	res := PTYResult{Output: r.clean(cut, echo), ExitCode: &code, Cwd: st.cwd}
 	r.setState(func() {
 		r.lastCwd = res.Cwd
-		r.settled = true
+		r.settled = settled
 	})
 	return res, true
 }
