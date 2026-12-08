@@ -20,11 +20,18 @@ ldflags := if version == "" { "-ldflags=" } else { "-ldflags=-X github.com/stubb
 default:
     @just --list
 
-# What CI runs: vet + lint + build + race tests.
-check: vet lint build test
+# What CI runs: vet (here and for the platforms it builds on) + lint +
+# build + race tests.
+check: vet vet-cross lint build test
 
 vet:
     go vet ./...
+
+# Vet the platforms CI builds on, so a build-tagged file cannot pass the
+# gate here and break the matrix there. Type-checks test files too.
+vet-cross:
+    GOOS=darwin go vet ./...
+    GOOS=windows go vet ./...
 
 # Run the test suite with the race detector, stopping at the first failure.
 # The race detector is cgo-only, so it overrides this file's CGO_ENABLED=0.
