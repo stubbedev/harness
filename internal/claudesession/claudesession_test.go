@@ -142,8 +142,8 @@ func TestMatch(t *testing.T) {
 		{name: "unique name substring", target: "web", want: 11},
 		{name: "unique cwd substring", target: "/work/docs", want: 12},
 		{name: "ambiguous name", target: "api", errFor: `"api" matches 2 sessions`},
-		{name: "missing", target: "nope", errFor: `no live Claude Code session matches "nope"`},
-		{name: "missing pid", target: "99", errFor: "no live Claude Code session has pid 99"},
+		{name: "missing", target: "nope", errFor: `no live agent session matches "nope"`},
+		{name: "missing pid", target: "99", errFor: "no live agent session has pid 99"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -165,5 +165,7 @@ func TestNormalizeSender(t *testing.T) {
 	require.Equal(t, "harness", normalizeSender("   "))
 	require.Equal(t, "harness-1", normalizeSender("harness 1"))
 	require.Equal(t, "harness/kontainer", normalizeSender("harness/kontainer"))
+	require.Equal(t, "uds:/run/user/1000/cc-socks/harness-1.sock", normalizeSender("uds:/run/user/1000/cc-socks/harness-1.sock"),
+		"a sender that names its inbox keeps the address intact, so a reply reaches it")
 	require.Len(t, normalizeSender(strings.Repeat("a", maxSenderLen+10)), maxSenderLen)
 }

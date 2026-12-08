@@ -19,6 +19,7 @@ const (
 	Fetch       = "fetch"
 	Research    = "research"
 	Memory      = "memory"
+	Peer        = "peer"
 	Question    = "question"
 	WebSearch   = "web_search"
 	SendMessage = "send_message"
@@ -47,7 +48,7 @@ const LegacyDiagnostics = "lsp_diagnostics"
 // allowlistable is every name in the first const block, in the order
 // config has always listed them.
 var allowlistable = []string{
-	Agent, Shell, Harness, Edit, LSP, Fetch, Research, Memory, Question,
+	Agent, Shell, Harness, Edit, LSP, Fetch, Research, Memory, Peer, Question,
 	WebSearch, SendMessage, View, Verify, Write, MCPResource,
 }
 

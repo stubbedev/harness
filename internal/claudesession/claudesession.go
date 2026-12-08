@@ -50,6 +50,10 @@ type Session struct {
 	UpdatedAt    time.Time `json:"updated_at"`
 }
 
+// IsHarness reports whether the record was published by a harness
+// instance, as opposed to another agent that speaks the same protocol.
+func (s Session) IsHarness() bool { return s.Version == RecordVersion }
+
 // SessionsDir returns the directory holding the session records.
 func SessionsDir() (string, error) {
 	if dir := os.Getenv(configDirEnv); dir != "" {
@@ -143,7 +147,7 @@ func Match(sessions []Session, target string) (Session, error) {
 				return s, nil
 			}
 		}
-		return Session{}, fmt.Errorf("no live Claude Code session has pid %d%s", pid, available(sessions))
+		return Session{}, fmt.Errorf("no live agent session has pid %d%s", pid, available(sessions))
 	}
 
 	if matches := filter(sessions, func(s Session) bool {
@@ -162,7 +166,7 @@ func Match(sessions []Session, target string) (Session, error) {
 func oneOf(matches []Session, target string) (Session, error) {
 	switch len(matches) {
 	case 0:
-		return Session{}, fmt.Errorf("no live Claude Code session matches %q", target)
+		return Session{}, fmt.Errorf("no live agent session matches %q", target)
 	case 1:
 		return matches[0], nil
 	default:
@@ -186,7 +190,7 @@ func filter(sessions []Session, keep func(Session) bool) []Session {
 
 func available(sessions []Session) string {
 	if len(sessions) == 0 {
-		return "; no live Claude Code sessions found"
+		return "; no live agent sessions found"
 	}
 	names := make([]string, len(sessions))
 	for i, s := range sessions {
@@ -196,8 +200,9 @@ func available(sessions []Session) string {
 }
 
 // senderPattern is the shape a Claude Code session accepts in a peer
-// message's from field: no spaces, at most 300 characters.
-var senderPattern = regexp.MustCompile(`[^A-Za-z0-9%:_/\\-]`)
+// message's from field: no spaces, at most 300 characters. A peer address
+// is one of the shapes it accepts, socket extension included.
+var senderPattern = regexp.MustCompile(`[^A-Za-z0-9%:_/\\.,-]`)
 
 const (
 	maxSenderLen  = 300

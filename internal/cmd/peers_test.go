@@ -90,7 +90,7 @@ func TestPeersListWithoutSessions(t *testing.T) {
 	peersListCmd.SetContext(t.Context())
 
 	require.NoError(t, peersListCmd.RunE(peersListCmd, nil))
-	require.Equal(t, "No live Claude Code sessions found on this machine.\n", out.String())
+	require.Equal(t, "No live agent sessions found on this machine.\n", out.String())
 }
 
 func TestPeersSendDeliversToTheNamedSession(t *testing.T) {
@@ -150,7 +150,7 @@ func TestPeersSendUnknownSessionFails(t *testing.T) {
 	peersSendCmd.SetContext(t.Context())
 
 	err := peersSendCmd.RunE(peersSendCmd, []string{"nope", "hi"})
-	require.ErrorContains(t, err, `no live Claude Code session matches "nope"`)
+	require.ErrorContains(t, err, `no live agent session matches "nope"`)
 }
 
 func TestPeersSendSelfNeedsTheEnvironmentSocket(t *testing.T) {

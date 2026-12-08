@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -31,9 +32,10 @@ var (
 var peersCmd = &cobra.Command{
 	Use:     "peers",
 	Aliases: []string{"peer"},
-	Short:   "List and message Claude Code sessions on this machine",
-	Long: `List the Claude Code sessions running on this machine and deliver peer
-messages to them over their inbox sockets.
+	Short:   "List and message the other agent sessions on this machine",
+	Long: `List the agent sessions running on this machine, harness instances and
+Claude Code sessions alike, and deliver peer messages to them over their
+inbox sockets.
 
 A message arrives in the target session as text from another agent, not
 as a prompt from you: it cannot approve anything on that session's
@@ -53,16 +55,16 @@ harness peers send --self "Done: the failing test now passes"`,
 var peersListCmd = &cobra.Command{
 	Use:     "list",
 	Aliases: []string{"ls"},
-	Short:   "List Claude Code sessions on this machine",
-	Long:    "List the live Claude Code sessions on this machine. Use --json for machine-readable output.",
+	Short:   "List the agent sessions on this machine",
+	Long:    "List the live agent sessions on this machine, harness instances and Claude Code sessions alike. Use --json for machine-readable output.",
 	Args:    cobra.NoArgs,
 	RunE:    runPeersList,
 }
 
 var peersSendCmd = &cobra.Command{
 	Use:   "send <session> <message>",
-	Short: "Send a message to a Claude Code session",
-	Long: `Send a message to a Claude Code session.
+	Short: "Send a message to an agent session",
+	Long: `Send a message to an agent session on this machine.
 
 The session is named by its session name, its PID, its inbox socket path,
 or a unique substring of either its name or its working directory. With no
@@ -75,7 +77,7 @@ session whose inbox socket the environment carries.`,
 func init() {
 	peersListCmd.Flags().BoolVar(&peersListJSON, "json", false, "Output machine-readable JSON")
 
-	peersSendCmd.Flags().StringVar(&peersSendFrom, "from", "harness", "Name the receiving session sees as the sender")
+	peersSendCmd.Flags().StringVar(&peersSendFrom, "from", "", "Name the receiving session sees as the sender (default: this process's own peer address)")
 	peersSendCmd.Flags().BoolVar(&peersSendSelf, "self", false, "Send to the session whose inbox socket is in the environment")
 	peersSendCmd.Flags().BoolVar(&peersSendJSON, "json", false, "Output machine-readable JSON")
 
@@ -96,7 +98,7 @@ func runPeersList(cmd *cobra.Command, _ []string) error {
 	}
 
 	if len(sessions) == 0 {
-		cmd.Println("No live Claude Code sessions found on this machine.")
+		cmd.Println("No live agent sessions found on this machine.")
 		return nil
 	}
 
@@ -134,7 +136,7 @@ func runPeersSend(cmd *cobra.Command, args []string) error {
 	ctx, cancel := context.WithTimeout(cmd.Context(), peerSendTimeout)
 	defer cancel()
 
-	msg := claudesession.Message{From: peersSendFrom, Text: text}
+	msg := claudesession.Message{From: senderAddress(), Text: text}
 	target := args[0]
 
 	if peersSendSelf {
@@ -162,6 +164,14 @@ func runPeersSend(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	return peerSendResult(cmd, session.Name, session.CWD)
+}
+
+// senderAddress is how the receiving session sees this sender: the name
+// --from gives, and this process's own peer address otherwise, so the
+// recipient answers in one call. A process that publishes no record falls
+// back to the name a peer lists it under by default.
+func senderAddress() string {
+	return cmp.Or(peersSendFrom, claudesession.SelfAddress(), "harness")
 }
 
 func peerMessageText(cmd *cobra.Command, parts []string) (string, error) {
