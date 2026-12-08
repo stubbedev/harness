@@ -3,9 +3,11 @@
 package peer
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -111,4 +113,69 @@ func TestAdvertiseDeliversAMessageFromAPeer(t *testing.T) {
 	}, deliveryTimeout, 10*time.Millisecond, "a peer message reaches the target's session")
 	require.Equal(t, []string{"session-a"}, f.target.sentTo)
 	require.Contains(t, f.target.sent[0], "the migration landed")
+}
+
+// registerPeer advertises a peer in a directory of its own and serves what
+// arrives on it, the way two processes on one machine would.
+func registerPeer(
+	t *testing.T,
+	ctx context.Context,
+	name string,
+	handle func(*claudesession.Registry, claudesession.Inbound),
+) *claudesession.Registry {
+	t.Helper()
+	sessions, sockets := peerDirs(t)
+	registry, err := claudesession.Register(ctx, claudesession.RegisterOptions{
+		Name:        name,
+		SessionsDir: sessions,
+		SocketDir:   sockets,
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = registry.Close() })
+
+	go func() {
+		_ = registry.Accept(ctx, func(_ context.Context, in claudesession.Inbound) {
+			if handle != nil {
+				handle(registry, in)
+			}
+		})
+	}()
+	return registry
+}
+
+// TestPeerMessageRoundTrip pins the reply path: a sender names its own inbox
+// as the address of its message, the receiver answers at that address, and the
+// answer arrives framed like any other peer message. That is what makes a
+// reply one call rather than a search through a listing.
+func TestPeerMessageRoundTrip(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(t.Context())
+	t.Cleanup(cancel)
+
+	answers := make(chan claudesession.Inbound, 1)
+	asker := registerPeer(t, ctx, "harness-asker", func(_ *claudesession.Registry, in claudesession.Inbound) {
+		answers <- in
+	})
+
+	replier := registerPeer(t, ctx, "harness-replier", func(own *claudesession.Registry, in claudesession.Inbound) {
+		require.Equal(t, "uds:"+asker.SocketPath(), in.From, "the sender is named by its own inbox")
+		require.NoError(t, claudesession.Send(ctx, strings.TrimPrefix(in.From, "uds:"), claudesession.Message{
+			From: "uds:" + own.SocketPath(),
+			Text: "got it",
+		}))
+	})
+
+	require.NoError(t, claudesession.Send(ctx, replier.SocketPath(), claudesession.Message{
+		From: "uds:" + asker.SocketPath(),
+		Text: "did the migration land?",
+	}))
+
+	select {
+	case reply := <-answers:
+		require.Contains(t, reply.Text, "got it")
+		require.Equal(t, "uds:"+replier.SocketPath(), reply.From,
+			"the answer carries the replier's own address, so it can be answered in turn")
+	case <-time.After(3 * deliveryTimeout):
+		t.Fatal("the answer never came back")
+	}
 }
