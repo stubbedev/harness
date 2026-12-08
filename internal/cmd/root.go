@@ -79,6 +79,7 @@ func init() {
 		statsCmd,
 		sessionCmd,
 		extensionsCmd,
+		peersCmd,
 	)
 }
 

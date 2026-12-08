@@ -12,9 +12,11 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/stubbedev/harness/internal/backend"
+	"github.com/stubbedev/harness/internal/claudesession"
 	"github.com/stubbedev/harness/internal/config"
 	_ "github.com/stubbedev/harness/internal/swagger"
 	httpswagger "github.com/swaggo/http-swagger/v2"
@@ -102,6 +104,12 @@ type Server struct {
 	// eventWriteTimeout bounds each write to an event stream; see
 	// [eventWriteTimeout].
 	eventWriteTimeout time.Duration
+
+	// peers is this process's advertisement to the Claude Code sessions
+	// on the machine, and the inbox socket they deliver messages to.
+	// Nil while the feature is off.
+	peersMu sync.Mutex
+	peers   *claudesession.Registry
 }
 
 // SetLogger sets the logger for the server.
@@ -254,17 +262,20 @@ func (s *Server) ListenAndServe() error {
 	if removedStale && s.logger != nil {
 		s.logger.Warn("Removed stale socket before binding", "address", s.Addr)
 	}
+	s.startPeers(context.Background())
 	return s.Serve(ln)
 }
 
 // Close force closes all listeners and connections.
 func (s *Server) Close() error {
+	s.stopPeers()
 	return s.h.Close()
 }
 
 // Shutdown gracefully shuts down the server without interrupting active
 // connections. The http.Server closes the listeners Serve was given.
 func (s *Server) Shutdown(ctx context.Context) error {
+	s.stopPeers()
 	return s.h.Shutdown(ctx)
 }
 
