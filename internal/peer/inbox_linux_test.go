@@ -4,6 +4,7 @@ package peer
 
 import (
 	"context"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -109,19 +110,22 @@ func TestAdvertiseDeliversAMessageFromAPeer(t *testing.T) {
 	}))
 
 	require.Eventually(t, func() bool {
-		return len(f.target.sent) == 1
+		return len(f.target.delivered()) == 1
 	}, deliveryTimeout, 10*time.Millisecond, "a peer message reaches the target's session")
-	require.Equal(t, []string{"session-a"}, f.target.sentTo)
-	require.Contains(t, f.target.sent[0], "the migration landed")
+	require.Equal(t, []string{"session-a"}, f.target.sessions())
+	require.Contains(t, f.target.delivered()[0], "the migration landed")
 }
 
 // registerPeer advertises a peer in a directory of its own and serves what
-// arrives on it, the way two processes on one machine would.
+// arrives on it, the way two processes on one machine would. handle runs on
+// the inbox's own goroutine, so it hands what it saw to the test rather than
+// asserting there: a failing assertion there would stop a goroutine the test
+// does not own.
 func registerPeer(
 	t *testing.T,
 	ctx context.Context,
 	name string,
-	handle func(*claudesession.Registry, claudesession.Inbound),
+	handle func(*claudesession.Registry, claudesession.Inbound) error,
 ) *claudesession.Registry {
 	t.Helper()
 	sessions, sockets := peerDirs(t)
@@ -135,8 +139,11 @@ func registerPeer(
 
 	go func() {
 		_ = registry.Accept(ctx, func(_ context.Context, in claudesession.Inbound) {
-			if handle != nil {
-				handle(registry, in)
+			if handle == nil {
+				return
+			}
+			if err := handle(registry, in); err != nil {
+				slog.Debug("Failed to answer a peer message", "error", err)
 			}
 		})
 	}()
@@ -152,17 +159,24 @@ func TestPeerMessageRoundTrip(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
 
-	answers := make(chan claudesession.Inbound, 1)
-	asker := registerPeer(t, ctx, "harness-asker", func(_ *claudesession.Registry, in claudesession.Inbound) {
-		answers <- in
+	type exchange struct {
+		in  claudesession.Inbound
+		err error
+	}
+	asked := make(chan claudesession.Inbound, 1)
+	answers := make(chan exchange, 1)
+
+	asker := registerPeer(t, ctx, "harness-asker", func(_ *claudesession.Registry, in claudesession.Inbound) error {
+		answers <- exchange{in: in}
+		return nil
 	})
 
-	replier := registerPeer(t, ctx, "harness-replier", func(own *claudesession.Registry, in claudesession.Inbound) {
-		require.Equal(t, "uds:"+asker.SocketPath(), in.From, "the sender is named by its own inbox")
-		require.NoError(t, claudesession.Send(ctx, strings.TrimPrefix(in.From, "uds:"), claudesession.Message{
+	replier := registerPeer(t, ctx, "harness-replier", func(own *claudesession.Registry, in claudesession.Inbound) error {
+		asked <- in
+		return claudesession.Send(ctx, strings.TrimPrefix(in.From, "uds:"), claudesession.Message{
 			From: "uds:" + own.SocketPath(),
 			Text: "got it",
-		}))
+		})
 	})
 
 	require.NoError(t, claudesession.Send(ctx, replier.SocketPath(), claudesession.Message{
@@ -171,9 +185,18 @@ func TestPeerMessageRoundTrip(t *testing.T) {
 	}))
 
 	select {
+	case in := <-asked:
+		require.Equal(t, "uds:"+asker.SocketPath(), in.From, "the sender is named by its own inbox")
+		require.Contains(t, in.Text, "did the migration land?")
+	case <-time.After(3 * deliveryTimeout):
+		t.Fatal("the question never reached the replier")
+	}
+
+	select {
 	case reply := <-answers:
-		require.Contains(t, reply.Text, "got it")
-		require.Equal(t, "uds:"+replier.SocketPath(), reply.From,
+		require.NoError(t, reply.err)
+		require.Contains(t, reply.in.Text, "got it")
+		require.Equal(t, "uds:"+replier.SocketPath(), reply.in.From,
 			"the answer carries the replier's own address, so it can be answered in turn")
 	case <-time.After(3 * deliveryTimeout):
 		t.Fatal("the answer never came back")

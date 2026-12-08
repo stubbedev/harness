@@ -31,7 +31,6 @@ func newTestAppWithPeers(t *testing.T) *App {
 }
 
 func TestCurrentSessionFollowsTheReportedOne(t *testing.T) {
-	t.Parallel()
 	app := &App{}
 	require.Empty(t, app.CurrentSession(), "a process that has shown no session reports none")
 
@@ -40,7 +39,6 @@ func TestCurrentSessionFollowsTheReportedOne(t *testing.T) {
 }
 
 func TestPeerTargetSnapshotDescribesTheWorkspace(t *testing.T) {
-	t.Parallel()
 	app := newTestAppWithPeers(t)
 	app.ReportCurrentSession("session-a")
 
@@ -53,7 +51,6 @@ func TestPeerTargetSnapshotDescribesTheWorkspace(t *testing.T) {
 }
 
 func TestPeerTargetJoinsTheSessionBeingViewed(t *testing.T) {
-	t.Parallel()
 	app := newTestAppWithPeers(t)
 	app.ReportCurrentSession("session-a")
 
@@ -67,7 +64,6 @@ func TestPeerTargetJoinsTheSessionBeingViewed(t *testing.T) {
 }
 
 func TestPeerTargetStartsASessionTitledAfterTheSender(t *testing.T) {
-	t.Parallel()
 	app := newTestAppWithPeers(t)
 
 	sessionID, err := (&appPeerTarget{app: app}).Session(t.Context(), "api-worker")
@@ -80,7 +76,6 @@ func TestPeerTargetStartsASessionTitledAfterTheSender(t *testing.T) {
 }
 
 func TestPeerTargetSendNeedsAnAgent(t *testing.T) {
-	t.Parallel()
 	app := newTestAppWithPeers(t)
 
 	err := (&appPeerTarget{app: app}).Send(t.Context(), "session-a", "hello")

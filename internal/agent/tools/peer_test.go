@@ -95,8 +95,7 @@ func runPeerTool(t *testing.T, params PeerParams) string {
 
 func TestPeerToolListsHarnessInstancesAndOtherAgents(t *testing.T) {
 	sessionsDir, socket := peerFixture(t)
-	ln := listenPeer(t, socket)
-	defer func() { _ = ln }()
+	listenPeer(t, socket)
 	publishPeer(t, sessionsDir, socket, "harness-api", claudesession.RecordVersion)
 
 	out := runPeerTool(t, PeerParams{Action: "list"})
