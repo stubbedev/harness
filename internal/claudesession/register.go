@@ -115,6 +115,10 @@ type Registry struct {
 	stopOnce sync.Once
 	stop     chan struct{}
 	done     chan struct{}
+
+	// budget bounds what peers may push at this process, and how many of
+	// them are served at once.
+	budget *deliveryBudget
 }
 
 // Supported reports whether this platform carries the process identity a
@@ -195,6 +199,7 @@ func Register(ctx context.Context, opts RegisterOptions) (*Registry, error) {
 		heartbeat: heartbeatOrDefault(opts.Heartbeat),
 		stop:      make(chan struct{}),
 		done:      make(chan struct{}),
+		budget:    newDeliveryBudget(),
 	}
 
 	if err := r.write(); err != nil {
@@ -256,12 +261,24 @@ func (r *Registry) Accept(ctx context.Context, handle func(context.Context, Inbo
 			}
 			return fmt.Errorf("failed to accept a peer connection: %w", err)
 		}
+		if !r.budget.enter() {
+			slog.Warn("Dropping a peer connection: the inbox is already serving its maximum", "max", maxInFlight)
+			_ = conn.Close()
+			continue
+		}
 		go r.serveConn(ctx, conn, handle)
 	}
 }
 
 func (r *Registry) serveConn(ctx context.Context, conn net.Conn, handle func(context.Context, Inbound)) {
+	defer r.budget.leave()
 	defer conn.Close()
+
+	identity, identified := identifyPeer(conn)
+	if identified && !identity.sameUser() {
+		slog.Warn("Dropping a peer connection from another user", "uid", identity.uid)
+		return
+	}
 	// A peer opens the connection only once the message is ready and
 	// closes its write side after the last byte, so a bounded read
 	// collects exactly one frame.
@@ -282,6 +299,11 @@ func (r *Registry) serveConn(ctx context.Context, conn net.Conn, handle func(con
 		in, ok := parseInbound(raw)
 		if !ok {
 			slog.Debug("Dropping a frame this process does not act on")
+			continue
+		}
+		if !r.budget.allow(budgetKey(identity, identified, in.From)) {
+			slog.Warn("Dropping a peer message: the sender is over its burst budget",
+				"from", in.Name, "messages", burstMessages, "window", burstWindow)
 			continue
 		}
 		handle(ctx, in)
