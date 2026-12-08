@@ -16,14 +16,24 @@ import (
 	"github.com/stubbedev/harness/internal/claudesession"
 )
 
+// maxSocketPath is the shortest sun_path a platform this binds sockets on
+// allows, terminator included: 104 bytes on macOS, 108 on Linux.
+const maxSocketPath = 104
+
+// shortTempDir returns a directory short enough to hold a unix socket on
+// every platform: the sun_path a socket binds is 104 bytes on macOS, and
+// t.TempDir embeds the test name, which alone can leave no room for it.
+func shortTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "peers")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
+}
+
 func claudeSessions(t *testing.T) (sessionsDir string, socket string) {
 	t.Helper()
-	// A short directory rather than t.TempDir: the latter embeds the test
-	// name, which on macOS leaves no room in the 104-byte sun_path these
-	// fixtures bind a socket at.
-	configDir, err := os.MkdirTemp("", "peers")
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = os.RemoveAll(configDir) })
+	configDir := shortTempDir(t)
 	t.Setenv(configDirEnvForTest, configDir)
 
 	sessionsDir = filepath.Join(configDir, "sessions")
@@ -58,6 +68,11 @@ func touchSocket(t *testing.T, socket string) {
 
 func listenInbox(t *testing.T, socket string) net.Listener {
 	t.Helper()
+	// 104 bytes is the shortest sun_path a platform this binds on allows,
+	// terminator included. A longer path fails as "invalid argument", which
+	// names neither the reason nor the limit.
+	require.LessOrEqual(t, len(socket), maxSocketPath,
+		"the socket path %s is %d bytes, over the %d a unix socket allows", socket, len(socket), maxSocketPath)
 	var lc net.ListenConfig
 	ln, err := lc.Listen(t.Context(), "unix", socket)
 	require.NoError(t, err)
@@ -173,7 +188,7 @@ func TestPeersSendSelfNeedsTheEnvironmentSocket(t *testing.T) {
 }
 
 func TestPeersSendSelfDeliversToTheExportingSession(t *testing.T) {
-	socket := filepath.Join(t.TempDir(), "self.sock")
+	socket := filepath.Join(shortTempDir(t), "self.sock")
 	ln := listenInbox(t, socket)
 	t.Setenv(claudesession.SelfSocketEnv, socket)
 
