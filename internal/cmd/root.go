@@ -387,6 +387,11 @@ func setupLocalWorkspace(cmd *cobra.Command) (workspace.Workspace, func(), error
 	}
 
 	ws := workspace.NewAppWorkspace(appInstance, store)
+	// An interactive instance is addressable from the moment it opens,
+	// not only once it has chatted: the record and the inbox exist as
+	// soon as the app does, so another agent session can message a
+	// harness that is sitting idle.
+	appInstance.StartPeerInbox(ctx)
 	cleanup := func() { appInstance.Shutdown() }
 	return ws, cleanup, nil
 }

@@ -16,8 +16,8 @@ import (
 	"time"
 
 	"github.com/stubbedev/harness/internal/backend"
-	"github.com/stubbedev/harness/internal/claudesession"
 	"github.com/stubbedev/harness/internal/config"
+	"github.com/stubbedev/harness/internal/peer"
 	_ "github.com/stubbedev/harness/internal/swagger"
 	httpswagger "github.com/swaggo/http-swagger/v2"
 )
@@ -105,11 +105,11 @@ type Server struct {
 	// [eventWriteTimeout].
 	eventWriteTimeout time.Duration
 
-	// peers is this process's advertisement to the Claude Code sessions
-	// on the machine, and the inbox socket they deliver messages to.
-	// Nil while the feature is off.
+	// peers is this process's advertisement to the agent sessions on
+	// the machine, and the inbox socket they deliver messages to. Nil
+	// while the feature is off.
 	peersMu sync.Mutex
-	peers   *claudesession.Registry
+	peers   *peer.Inbox
 
 	// peerOptions configures that advertisement.
 	peerOptions peerOptions

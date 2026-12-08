@@ -35,6 +35,7 @@ import (
 	"github.com/stubbedev/harness/internal/lsp"
 	"github.com/stubbedev/harness/internal/memory"
 	"github.com/stubbedev/harness/internal/message"
+	"github.com/stubbedev/harness/internal/peer"
 	"github.com/stubbedev/harness/internal/presence"
 	"github.com/stubbedev/harness/internal/pubsub"
 	"github.com/stubbedev/harness/internal/question"
@@ -95,6 +96,14 @@ type App struct {
 	// Nil outside their environments.
 	herdrClient *herdr.Client
 	tmuxClient  *tmux.Client
+
+	// peerInbox advertises this process to the other agent sessions on
+	// the machine. Nil while the feature is off.
+	peerInbox *peer.Inbox
+
+	// sessionMu guards currentSession, the session a peer message joins.
+	sessionMu      sync.RWMutex
+	currentSession string
 }
 
 // newPresence creates and starts the workspace presence registry. A
@@ -274,13 +283,26 @@ func (app *App) RunCompletions() *pubsub.Broker[notify.RunComplete] {
 }
 
 // ReportCurrentSession tells herdr which session the user is now
-// viewing so it can persist a resumable reference for the pane. Safe
-// to call when not running inside a herdr pane; the underlying client
+// viewing so it can persist a resumable reference for the pane, and
+// records it as the session a message from another agent session joins.
+// Safe to call when not running inside a herdr pane; the underlying client
 // is nil-safe. Call this whenever the active session changes (load,
 // new, or select).
 func (app *App) ReportCurrentSession(sessionID string) {
+	app.sessionMu.Lock()
+	app.currentSession = sessionID
+	app.sessionMu.Unlock()
+
 	app.herdrClient.SetSessionID(sessionID)
 	app.tmuxClient.SetSessionID(sessionID)
+}
+
+// CurrentSession is the session the user is viewing, and the one a message
+// from another agent session lands in when one is open.
+func (app *App) CurrentSession() string {
+	app.sessionMu.RLock()
+	defer app.sessionMu.RUnlock()
+	return app.currentSession
 }
 
 // resolveSession resolves which session to use for a non-interactive run
@@ -895,6 +917,11 @@ func (app *App) Shutdown() {
 	// running anymore, and peers should see this instance leave. The
 	// call is nil-safe; a failed registry retires nothing.
 	app.Presence.Stop()
+
+	// Withdraw the peer advertisement before the workspace goes away, so
+	// a message another agent session sends this process fails as
+	// departed rather than landing nowhere.
+	app.stopPeerInbox()
 
 	// First, cancel all agents and wait for them to finish. This must complete
 	// before closing the DB so agents can finish writing their state.

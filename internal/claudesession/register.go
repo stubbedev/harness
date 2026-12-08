@@ -46,10 +46,10 @@ const (
 	// sockets a harness process that died left behind.
 	socketPrefix = "harness-"
 
-	// recordVersion is what this implementation stamps into a record's
+	// RecordVersion is what this implementation stamps into a record's
 	// version field, which is how its own leftovers are told apart from
 	// the records Claude Code sessions publish there.
-	recordVersion = "harness"
+	RecordVersion = "harness"
 )
 
 // Snapshot is the part of a registration that changes while it lives.
@@ -213,6 +213,14 @@ func (r *Registry) SocketPath() string { return r.socket }
 // RecordPath returns the record published for this registry.
 func (r *Registry) RecordPath() string { return r.record }
 
+// Name is the peer name this registry answers to: the one its snapshots
+// last published, and the one it registered with before the first beat.
+func (r *Registry) Name() string {
+	r.nameMu.Lock()
+	defer r.nameMu.Unlock()
+	return cmp.Or(r.lastName, r.name)
+}
+
 // Accept delivers every message a peer writes to the inbox socket to
 // handle, until ctx is done or the registry is closed. Malformed lines are
 // dropped: the sender is another agent, so its bugs are not this
@@ -287,15 +295,17 @@ func (r *Registry) Close() error {
 	r.stopOnce.Do(func() {
 		close(r.stop)
 		<-r.done
-		closeErr := r.listener.Close()
+		// Accept closes the listener itself when the context ends, so an
+		// already closed socket is the state this call wants, not a
+		// failure.
+		if closeErr := r.listener.Close(); closeErr != nil && !errors.Is(closeErr, net.ErrClosed) {
+			err = closeErr
+		}
 		if removeErr := os.Remove(r.record); removeErr != nil && !errors.Is(removeErr, fs.ErrNotExist) {
 			err = fmt.Errorf("failed to remove the peer record %s: %w", r.record, removeErr)
 		}
 		if removeErr := os.Remove(r.socket); removeErr != nil && !errors.Is(removeErr, fs.ErrNotExist) && err == nil {
 			err = fmt.Errorf("failed to remove the peer socket %s: %w", r.socket, removeErr)
-		}
-		if closeErr != nil && err == nil {
-			err = closeErr
 		}
 	})
 	return err
@@ -343,7 +353,7 @@ func pruneLeftovers(sessionsDir, socketDir string) {
 			continue
 		}
 		rec, err := decodeRecord(raw)
-		if err != nil || rec.Version != recordVersion {
+		if err != nil || rec.Version != RecordVersion {
 			continue
 		}
 		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -416,7 +426,7 @@ func (r *Registry) write() error {
 		SessionID:    snapshot.Session,
 		CWD:          snapshot.CWD,
 		StartedAt:    r.startedAt.UnixMilli(),
-		Version:      recordVersion,
+		Version:      RecordVersion,
 		Kind:         recordKind,
 		PIDDomain:    r.pidDomain,
 		ProcStart:    r.procStart,

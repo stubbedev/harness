@@ -86,8 +86,6 @@ func TestStartPeersHonorsTheDisableFlag(t *testing.T) {
 	srv, sessionsDir, socketDir := peerServerFor(t)
 	srv.peerOptions.Disabled = true
 
-	require.Equal(t, "peer registration is disabled in the configuration", srv.peerOffReason())
-
 	srv.startPeers(t.Context())
 
 	srv.peersMu.Lock()
@@ -97,10 +95,4 @@ func TestStartPeersHonorsTheDisableFlag(t *testing.T) {
 	require.ErrorIs(t, err, os.ErrNotExist, "nothing is published, not even a directory")
 	_, err = os.Stat(socketDir)
 	require.ErrorIs(t, err, os.ErrNotExist, "no socket directory is created either")
-}
-
-func TestPeerOffReasonReportsAnUnsupportedPlatform(t *testing.T) {
-	t.Parallel()
-	srv := &Server{}
-	require.Empty(t, srv.peerOffReason())
 }
