@@ -120,5 +120,5 @@ func TestSendReportsAnUnreachableInbox(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	err := Send(t.Context(), dir+"/absent.sock", Message{Text: "hi"})
-	require.ErrorContains(t, err, "failed to connect to Claude Code inbox")
+	require.ErrorContains(t, err, "failed to connect to the peer inbox")
 }

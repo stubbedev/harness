@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/require"
 	"github.com/stubbedev/harness/internal/claudesession"
 )
@@ -46,6 +47,8 @@ func claudeSessions(t *testing.T) (sessionsDir string, socket string) {
 // variable; the package under test reads it unchanged.
 const configDirEnvForTest = "CLAUDE_CONFIG_DIR"
 
+// writeClaudeSession publishes a record the way another agent does: the
+// same fields, and a version that is not this implementation's.
 func writeClaudeSession(t *testing.T, sessionsDir, socket, name string) {
 	t.Helper()
 	rec := map[string]any{
@@ -54,11 +57,31 @@ func writeClaudeSession(t *testing.T, sessionsDir, socket, name string) {
 		"name":                name,
 		"cwd":                 "/work/api",
 		"status":              "idle",
+		"version":             "1.0.6",
 		"messagingSocketPath": socket,
 	}
 	raw, err := json.Marshal(rec)
 	require.NoError(t, err)
+	require.NoError(t, os.MkdirAll(sessionsDir, 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(sessionsDir, "1234.json"), raw, 0o644))
+}
+
+// writeHarnessSession publishes the record a harness instance leaves behind.
+func writeHarnessSession(t *testing.T, sessionsDir, socket, name string) {
+	t.Helper()
+	rec := map[string]any{
+		"pid":                 os.Getpid(),
+		"sessionId":           "22222222-3333-4444-5555-666666666666",
+		"name":                name,
+		"cwd":                 "/work/kontainer",
+		"status":              "busy",
+		"version":             claudesession.RecordVersion,
+		"messagingSocketPath": socket,
+	}
+	raw, err := json.Marshal(rec)
+	require.NoError(t, err)
+	require.NoError(t, os.MkdirAll(sessionsDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(sessionsDir, "5678.json"), raw, 0o644))
 }
 
 func touchSocket(t *testing.T, socket string) {
@@ -99,6 +122,47 @@ func TestPeersListJSON(t *testing.T) {
 	require.Len(t, got, 1)
 	require.Equal(t, "api-worker", got[0].Name)
 	require.Equal(t, socket, got[0].Socket)
+}
+
+// TestPeersListShowsHarnessAndOtherAgentsInOneOutput pins the listing as one
+// table over one transport: a harness instance and another agent that
+// publishes the same record are shown together, each labelled for what it is.
+func TestPeersListShowsHarnessAndOtherAgentsInOneOutput(t *testing.T) {
+	sessionsDir, socket := claudeSessions(t)
+	touchSocket(t, socket)
+	writeClaudeSession(t, sessionsDir, socket, "api-worker")
+	writeHarnessSession(t, sessionsDir, socket, "harness-kontainer")
+
+	var out bytes.Buffer
+	peersListCmd.SetOut(&out)
+	peersListCmd.SetErr(&out)
+	peersListCmd.SetContext(t.Context())
+
+	require.NoError(t, peersListCmd.RunE(peersListCmd, nil))
+
+	printed := ansi.Strip(out.String())
+	require.Contains(t, printed, "api-worker")
+	require.Contains(t, printed, "harness-kontainer")
+	require.Contains(t, printed, "agent", "the other agent says what it is")
+	require.Contains(t, printed, "harness", "and so does the harness instance")
+}
+
+// TestPeersSendToADepartedInstanceNamesTheReason covers the failure a peer
+// has to be able to report: the record is still there, the process is not, and
+// the send says so instead of appearing to succeed.
+func TestPeersSendToADepartedInstanceNamesTheReason(t *testing.T) {
+	sessionsDir, socket := claudeSessions(t)
+	touchSocket(t, socket)
+	writeHarnessSession(t, sessionsDir, socket, "harness-gone")
+
+	var out bytes.Buffer
+	peersSendCmd.SetOut(&out)
+	peersSendCmd.SetErr(&out)
+	peersSendCmd.SetContext(t.Context())
+
+	err := peersSendCmd.RunE(peersSendCmd, []string{"harness-gone", "anyone there?"})
+	require.ErrorContains(t, err, "failed to connect to the peer inbox")
+	require.ErrorContains(t, err, socket, "the failure names the inbox")
 }
 
 func TestPeersListWithoutSessions(t *testing.T) {

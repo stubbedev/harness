@@ -105,6 +105,7 @@ func runPeersList(cmd *cobra.Command, _ []string) error {
 	out := cmd.OutOrStdout()
 	nameStyle := lipgloss.NewStyle().Foreground(charmtone.Malibu)
 	statusStyle := lipgloss.NewStyle().Foreground(charmtone.Damson)
+	kindStyle := lipgloss.NewStyle().Foreground(charmtone.Salt)
 	cwdStyle := lipgloss.NewStyle().Foreground(charmtone.Squid)
 
 	for _, s := range sessions {
@@ -116,15 +117,26 @@ func runPeersList(cmd *cobra.Command, _ []string) error {
 		if status == "" {
 			status = "unknown"
 		}
-		if _, err := fmt.Fprintf(out, "%s %s %s\n",
+		if _, err := fmt.Fprintf(out, "%s %s %s %s\n",
 			nameStyle.Render(name),
 			statusStyle.Render(ansi.Truncate(status, 10, "…")),
+			kindStyle.Render(peerKindLabel(s)),
 			cwdStyle.Render(ansi.Truncate(s.CWD, peerCWDWidth, "…")),
 		); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// peerKindLabel says which implementation a record belongs to, so one
+// listing reads as one table: harness instances and the other agents that
+// publish a record on the same transport.
+func peerKindLabel(s claudesession.Session) string {
+	if s.IsHarness() {
+		return "harness"
+	}
+	return "agent"
 }
 
 func runPeersSend(cmd *cobra.Command, args []string) error {

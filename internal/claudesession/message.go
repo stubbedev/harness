@@ -88,7 +88,7 @@ func Send(ctx context.Context, socket string, msg Message) error {
 
 	conn, err := dial(ctx, socket)
 	if err != nil {
-		return fmt.Errorf("failed to connect to Claude Code inbox %s: %w", socket, err)
+		return fmt.Errorf("failed to connect to the peer inbox %s: %w", socket, err)
 	}
 	defer conn.Close()
 
