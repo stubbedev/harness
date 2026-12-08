@@ -21,7 +21,8 @@ func TestIdentifyPeerReadsThisProcess(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { _ = listener.Close() }()
 
-	client, err := net.Dial("unix", socket)
+	var dialer net.Dialer
+	client, err := dialer.DialContext(t.Context(), "unix", socket)
 	require.NoError(t, err)
 	defer client.Close()
 

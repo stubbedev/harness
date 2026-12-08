@@ -1211,7 +1211,7 @@ func TestConfig_setupAgentsWithDisabledTools(t *testing.T) {
 	coderAgent, ok := cfg.Agents[AgentCoder]
 	require.True(t, ok)
 
-	assert.Equal(t, []string{"agent", "shell", "harness", "lsp", "research", "memory", "question", "web_search", "send_message", "view", "verify", "write", "mcp_resource"}, coderAgent.AllowedTools)
+	assert.Equal(t, []string{"agent", "shell", "harness", "lsp", "research", "memory", "peer", "question", "web_search", "send_message", "view", "verify", "write", "mcp_resource"}, coderAgent.AllowedTools)
 
 	taskAgent, ok := cfg.Agents[AgentTask]
 	require.True(t, ok)
@@ -1236,7 +1236,7 @@ func TestConfig_setupAgentsWithEveryReadOnlyToolDisabled(t *testing.T) {
 	cfg.SetupAgents()
 	coderAgent, ok := cfg.Agents[AgentCoder]
 	require.True(t, ok)
-	assert.Equal(t, []string{"agent", "harness", "edit", "research", "memory", "question", "verify", "write", "mcp_resource"}, coderAgent.AllowedTools)
+	assert.Equal(t, []string{"agent", "harness", "edit", "research", "memory", "peer", "question", "verify", "write", "mcp_resource"}, coderAgent.AllowedTools)
 
 	taskAgent, ok := cfg.Agents[AgentTask]
 	require.True(t, ok)

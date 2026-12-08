@@ -90,6 +90,10 @@ var toolSpecs = map[string]toolSpec{
 		summary:    timerLengthSummary,
 		copyParams: copyTimerParams,
 	},
+	tools.PeerToolName: {
+		label:   "Peer",
+		summary: peerSummary,
+	},
 	agent.AgentToolName: {
 		copyParams: copyAgentParams,
 		copyResult: copyMarkdownResult,

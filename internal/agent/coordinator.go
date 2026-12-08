@@ -1248,14 +1248,8 @@ func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubA
 		tools.NewWebSearchTool(nil),
 		tools.NewViewTool(manager, c.filetracker, c.skillTracker, store.WorkingDir(), store.Config().Options.SkillsPaths...),
 		tools.NewWriteTool(manager, c.history, c.filetracker, c.presence, store.WorkingDir()),
+		tools.NewPeerTool(),
 	)
-
-	// One process speaks for one workspace, so the peer surface belongs to
-	// the top-level agent: a sub-agent reports to its dispatcher, which
-	// decides what the machine is told.
-	if !isSubAgent {
-		allTools = append(allTools, tools.NewPeerTool())
-	}
 
 	if len(c.cfg.Config().Verification.Rules) > 0 {
 		verifier, err := c.verificationToolFor(store)
