@@ -6,8 +6,18 @@ import (
 	"fmt"
 	"log/slog"
 
+	"charm.land/fantasy"
+	"github.com/stubbedev/harness/internal/message"
 	"github.com/stubbedev/harness/internal/peer"
 )
+
+// promptRunner is the part of the agent coordinator a peer message needs:
+// whether a turn is running, and the same dispatch a typed prompt takes.
+// agent.Coordinator satisfies it; a test supplies its own.
+type promptRunner interface {
+	IsBusy() bool
+	Run(ctx context.Context, sessionID, prompt string, attachments ...message.Attachment) (*fantasy.AgentResult, error)
+}
 
 // StartPeerInbox advertises this process to the other agent sessions on
 // the machine, so they can message it, and serves the messages they send
@@ -22,7 +32,7 @@ func (app *App) StartPeerInbox(ctx context.Context) {
 	if app.peerInbox != nil {
 		return
 	}
-	inbox, err := peer.Advertise(ctx, &appPeerTarget{app: app}, peer.Options{
+	inbox, err := peer.Advertise(ctx, newPeerTarget(app, app.AgentCoordinator), peer.Options{
 		Disabled: app.config.Config().Options.DisablePeerRegistration,
 	})
 	if err != nil {
@@ -45,15 +55,23 @@ func (app *App) stopPeerInbox() {
 	app.peerInbox = nil
 }
 
-// appPeerTarget is where messages other agent sessions send this process
-// land: the session the user is viewing, and otherwise a new one.
+// newPeerTarget is where messages other agent sessions send this process
+// land: the session the user is viewing, and otherwise a new one. The
+// runner is passed rather than read off the app so a test can drive the
+// delivery without a provider.
+func newPeerTarget(app *App, runner promptRunner) peer.Target {
+	return &appPeerTarget{app: app, runner: runner}
+}
+
+// appPeerTarget is the peer.Target of one workspace.
 type appPeerTarget struct {
-	app *App
+	app    *App
+	runner promptRunner
 }
 
 func (t *appPeerTarget) Snapshot() peer.Snapshot {
 	status := "idle"
-	if t.app.AgentCoordinator != nil && t.app.AgentCoordinator.IsBusy() {
+	if t.runner != nil && t.runner.IsBusy() {
 		status = "busy"
 	}
 	cwd := t.app.config.WorkingDir()
@@ -77,10 +95,9 @@ func (t *appPeerTarget) Session(ctx context.Context, sender string) (string, err
 }
 
 func (t *appPeerTarget) Send(ctx context.Context, sessionID, prompt string) error {
-	coordinator := t.app.AgentCoordinator
-	if coordinator == nil {
+	if t.runner == nil {
 		return errors.New("the agent is not initialized")
 	}
-	_, err := coordinator.Run(ctx, sessionID, prompt)
+	_, err := t.runner.Run(ctx, sessionID, prompt)
 	return err
 }
