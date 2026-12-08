@@ -414,6 +414,7 @@ options:
   disable_update_check: false
   disable_provider_auto_update: false # stop refreshing the provider catalog
   disable_default_providers: false # only use providers defined here
+  disable_peer_registration: false # stop Claude Code sessions messaging this process
 
   context_paths: [.cursorrules] # extra per-project context files
   global_context_paths: [~/.config/harness/AGENTS.md]
@@ -737,6 +738,7 @@ These configure Harness from the environment. Boolean variables take `1`,
 | `HARNESS_SKIP_DATADIR_LOCK` | Skips the lock that keeps two instances off one data directory. |
 | `HARNESS_DISABLE_PROVIDER_AUTO_UPDATE` | Same as `options.disable_provider_auto_update`. |
 | `HARNESS_DISABLE_DEFAULT_PROVIDERS` | Same as `options.disable_default_providers`. |
+| `HARNESS_DISABLE_PEER_REGISTRATION` | Same as `options.disable_peer_registration`. |
 | `HARNESS_DISABLE_ANTHROPIC_CACHE` | Stops marking Anthropic prompt-cache breakpoints. |
 | `HARNESS_DISABLE_PROMPT_CACHE_KEY` | Stops sending the per-session `prompt_cache_key` to OpenAI-style APIs. |
 | `HARNESS_CORE_UTILS` | Forces the built-in Go coreutils on or off (on by default on Windows only). |

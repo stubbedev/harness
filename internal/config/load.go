@@ -765,6 +765,10 @@ func (c *Config) setDefaults(workingDir, dataDir string) {
 		c.Options.DisableDefaultProviders, _ = strconv.ParseBool(str)
 	}
 
+	if str, ok := os.LookupEnv(envvars.DisablePeerRegistration); ok {
+		c.Options.DisablePeerRegistration, _ = strconv.ParseBool(str)
+	}
+
 	c.Options.InitializeAs = cmp.Or(c.Options.InitializeAs, defaultInitializeAs)
 
 	// A ratio of 1 or more would summarize on every step and negative values

@@ -41,14 +41,17 @@ type peerInbox struct {
 // record cannot be published, leaves the feature off: it must never stop
 // the server from serving.
 func (s *Server) startPeers(ctx context.Context) {
-	if !claudesession.Supported() {
+	if reason := s.peerOffReason(); reason != "" {
+		slog.Info("Not advertising this process to Claude Code sessions", "reason", reason)
 		return
 	}
 
 	inbox := &peerInbox{deliver: s.backend}
 	registry, err := claudesession.Register(ctx, claudesession.RegisterOptions{
-		Name:     inbox.name(),
-		Snapshot: inbox.snapshot,
+		Name:        inbox.name(),
+		Snapshot:    inbox.snapshot,
+		SessionsDir: s.peerOptions.SessionsDir,
+		SocketDir:   s.peerOptions.SocketDir,
 	})
 	if err != nil {
 		slog.Debug("Not advertising this process to Claude Code sessions", "error", err)
@@ -65,6 +68,18 @@ func (s *Server) startPeers(ctx context.Context) {
 	s.peersMu.Lock()
 	s.peers = registry
 	s.peersMu.Unlock()
+}
+
+// peerOffReason reports why this process does not advertise itself, and is
+// empty when it does.
+func (s *Server) peerOffReason() string {
+	if s.peerOptions.Disabled {
+		return "peer registration is disabled in the configuration"
+	}
+	if reason := claudesession.SupportReason(); reason != "" {
+		return reason
+	}
+	return ""
 }
 
 // stopPeers withdraws the advertisement and releases the inbox socket. A
@@ -87,7 +102,11 @@ func (s *Server) stopPeers() {
 // because a machine usually runs several harness workspaces, and a peer
 // needs to tell them apart.
 func (p *peerInbox) name() string {
-	if ws := p.target(); ws.Path != "" {
+	return p.nameOf(p.target())
+}
+
+func (p *peerInbox) nameOf(ws proto.Workspace) string {
+	if ws.Path != "" {
 		return "harness-" + filepath.Base(ws.Path)
 	}
 	return "harness"
@@ -126,7 +145,12 @@ func (p *peerInbox) snapshot() claudesession.Snapshot {
 	if busy, err := p.deliver.AgentBusy(ws.ID); err == nil && busy {
 		status = "busy"
 	}
-	return claudesession.Snapshot{CWD: ws.Path, Session: sessionID, Status: status}
+	return claudesession.Snapshot{
+		Name:    p.nameOf(ws),
+		CWD:     ws.Path,
+		Session: sessionID,
+		Status:  status,
+	}
 }
 
 // handle delivers one peer message. The target is resolved at delivery

@@ -110,6 +110,23 @@ type Server struct {
 	// Nil while the feature is off.
 	peersMu sync.Mutex
 	peers   *claudesession.Registry
+
+	// peerOptions configures that advertisement.
+	peerOptions peerOptions
+}
+
+// peerOptions configures this process's advertisement to the Claude Code
+// sessions on the machine.
+type peerOptions struct {
+	// Disabled turns the advertisement off, from
+	// options.disable_peer_registration.
+	Disabled bool
+
+	// SessionsDir and SocketDir override where the record and the inbox
+	// socket are published. Empty means the directories a live Claude
+	// Code session uses.
+	SessionsDir string
+	SocketDir   string
 }
 
 // SetLogger sets the logger for the server.
@@ -129,6 +146,9 @@ func NewServer(cfg *config.ConfigStore, network, address string) *Server {
 	s := new(Server)
 	s.Addr = address
 	s.network = network
+	if cfg != nil {
+		s.peerOptions.Disabled = cfg.Config().Options.DisablePeerRegistration
+	}
 
 	// The backend is created with a shutdown callback that triggers
 	// a graceful server shutdown (e.g. when the last workspace is

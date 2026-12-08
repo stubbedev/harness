@@ -13,6 +13,10 @@ func processIdentity() (pidDomain, procStart string, ok bool) {
 	return "", "", false
 }
 
+func unsupportedIdentityReason() string {
+	return "peer registration needs the process identity a peer validates, which this implementation reads only from /proc (Linux)"
+}
+
 func socketDirCandidates() []string { return nil }
 
 func listen(socket string) (net.Listener, error) {

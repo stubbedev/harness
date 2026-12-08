@@ -109,6 +109,7 @@ func TestPeerInboxSnapshot(t *testing.T) {
 	inbox := &peerInbox{deliver: f}
 
 	require.Equal(t, claudesession.Snapshot{
+		Name:    "harness-a",
 		CWD:     "/work/a",
 		Session: "session-a",
 		Status:  "busy",

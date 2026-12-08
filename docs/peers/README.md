@@ -93,11 +93,25 @@ rather than treating it as the user's consent. The agent can answer with
 `harness peers send <address> "<text>"`, which the prompt spells out.
 
 The advertisement is per process, so a machine running several workspaces
-advertises the one a client is viewing. Registration is on Linux only: a
-Claude Code session validates a peer record against a process start time and
-pid domain read from `/proc`, and a record it cannot validate is dropped.
-Where registration is unavailable the server simply does not appear in a
-Claude Code listing, and `harness peers` still works in the other direction.
+advertises the one a client is viewing: the name follows the workspace, and
+a switch renames the listing (Claude Code reports the rename to its sessions
+as a name change, so they do not address a name it no longer answers to).
+
+Registration is Linux only: a Claude Code session validates a peer record
+against a process start time and pid domain read from `/proc`, and a record
+it cannot validate is dropped. Elsewhere the server logs why it does not
+advertise itself, `harness peers` still works in the other direction, and
+nothing is written to the machine.
+
+`options.disable_peer_registration` (or `HARNESS_DISABLE_PEER_REGISTRATION`)
+turns the advertisement off entirely: the process publishes no record and
+binds no socket, so no Claude Code session can message it, while `harness
+peers` keeps working outwards.
+
+A harness process that dies without shutting down leaves a record and a
+socket behind. The next one to advertise removes any of its own artifacts
+whose process is gone, and never touches a record a Claude Code session
+wrote.
 
 ### What a session does with a message
 

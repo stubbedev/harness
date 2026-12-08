@@ -65,6 +65,10 @@ func processStart(pid int) (string, bool) {
 	return start, true
 }
 
+// unsupportedIdentityReason explains why registration is unavailable. On
+// Linux it never is, so this is empty.
+func unsupportedIdentityReason() string { return "" }
+
 // socketDirCandidates lists the directories a Claude Code session accepts
 // for an inbox socket, most preferred first.
 func socketDirCandidates() []string {

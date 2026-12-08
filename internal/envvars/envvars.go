@@ -32,6 +32,9 @@ const (
 	// SkipDataDirLock bypasses the lock that keeps two instances off one
 	// data directory.
 	SkipDataDirLock = "HARNESS_SKIP_DATADIR_LOCK"
+	// DisablePeerRegistration is the environment form of
+	// options.disable_peer_registration.
+	DisablePeerRegistration = "HARNESS_DISABLE_PEER_REGISTRATION"
 )
 
 // Providers and requests.

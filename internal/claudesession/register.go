@@ -2,6 +2,7 @@ package claudesession
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,8 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -38,10 +41,23 @@ const (
 	// user, matching what a Claude Code session does.
 	socketDirPerm = 0o700
 	recordPerm    = 0o600
+
+	// socketPrefix names this process's inbox socket, and identifies the
+	// sockets a harness process that died left behind.
+	socketPrefix = "harness-"
+
+	// recordVersion is what this implementation stamps into a record's
+	// version field, which is how its own leftovers are told apart from
+	// the records Claude Code sessions publish there.
+	recordVersion = "harness"
 )
 
 // Snapshot is the part of a registration that changes while it lives.
 type Snapshot struct {
+	// Name renames the registration when set, so a server that switches
+	// workspaces is listed under the workspace it now serves. Empty keeps
+	// the name it registered with.
+	Name    string
 	CWD     string
 	Session string
 	Status  string
@@ -90,6 +106,12 @@ type Registry struct {
 	started   time.Time
 	heartbeat time.Duration
 
+	// nameMu guards the values write reads from the snapshot, because the
+	// heartbeat writes them while a caller may close the registry.
+	nameMu    sync.Mutex
+	lastName  string
+	nameSince time.Time
+
 	stopOnce sync.Once
 	stop     chan struct{}
 	done     chan struct{}
@@ -103,11 +125,25 @@ func Supported() bool {
 	return ok
 }
 
+// SupportReason explains why [Supported] is false, and is empty where
+// registration works. A caller reports it, so a machine without peer
+// registration says so instead of looking merely quiet.
+func SupportReason() string {
+	if Supported() {
+		return ""
+	}
+	reason := unsupportedIdentityReason()
+	if reason == "" {
+		reason = "this platform does not expose a process identity a peer accepts"
+	}
+	return reason
+}
+
 // Register binds an inbox socket and publishes the record that points at
 // it. The returned Registry answers peers until [Registry.Close].
 func Register(ctx context.Context, opts RegisterOptions) (*Registry, error) {
 	if !Supported() {
-		return nil, errors.New("cross-session registration needs a platform that exposes a stable process identity")
+		return nil, errors.New("cross-session registration is unavailable: " + SupportReason())
 	}
 
 	sessionsDir := opts.SessionsDir
@@ -127,7 +163,9 @@ func Register(ctx context.Context, opts RegisterOptions) (*Registry, error) {
 		return nil, err
 	}
 
-	socket := filepath.Join(socketDir, fmt.Sprintf("harness-%d.sock", os.Getpid()))
+	pruneLeftovers(sessionsDir, socketDir)
+
+	socket := filepath.Join(socketDir, socketPrefix+strconv.Itoa(os.Getpid())+".sock")
 	if err := removeStaleSocket(socket); err != nil {
 		return nil, err
 	}
@@ -147,7 +185,7 @@ func Register(ctx context.Context, opts RegisterOptions) (*Registry, error) {
 	r := &Registry{
 		name:      normalizeSender(opts.Name),
 		socket:    socket,
-		record:    filepath.Join(sessionsDir, fmt.Sprintf("%d.json", os.Getpid())),
+		record:    filepath.Join(sessionsDir, strconv.Itoa(os.Getpid())+".json"),
 		listener:  ln,
 		snapshot:  opts.Snapshot,
 		startedAt: time.Now(),
@@ -270,6 +308,75 @@ func heartbeatOrDefault(interval time.Duration) time.Duration {
 	return heartbeatInterval
 }
 
+// pruneLeftovers removes what a harness process that died left behind: an
+// inbox socket named after a pid that is gone, and a record this
+// implementation published for such a pid. Records written by anyone else
+// are left alone, since this process does not own them.
+func pruneLeftovers(sessionsDir, socketDir string) {
+	entries, err := os.ReadDir(socketDir)
+	if err != nil {
+		slog.Debug("Failed to list the peer socket directory", "dir", socketDir, "error", err)
+	}
+	for _, entry := range entries {
+		pid, ok := socketOwnerPID(entry.Name())
+		if !ok || processAlive(pid) {
+			continue
+		}
+		path := filepath.Join(socketDir, entry.Name())
+		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			slog.Debug("Failed to remove a stale peer socket", "path", path, "error", err)
+		}
+	}
+
+	records, err := os.ReadDir(sessionsDir)
+	if err != nil {
+		slog.Debug("Failed to list the peer session directory", "dir", sessionsDir, "error", err)
+	}
+	for _, entry := range records {
+		pid, ok := recordOwnerPID(entry.Name())
+		if !ok || processAlive(pid) {
+			continue
+		}
+		path := filepath.Join(sessionsDir, entry.Name())
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			continue
+		}
+		rec, err := decodeRecord(raw)
+		if err != nil || rec.Version != recordVersion {
+			continue
+		}
+		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			slog.Debug("Failed to remove a stale peer record", "path", path, "error", err)
+		}
+	}
+}
+
+// socketOwnerPID parses the pid out of a harness inbox socket name.
+func socketOwnerPID(name string) (int, bool) {
+	rest, ok := strings.CutPrefix(name, socketPrefix)
+	if !ok {
+		return 0, false
+	}
+	digits, ok := strings.CutSuffix(rest, ".sock")
+	if !ok {
+		return 0, false
+	}
+	pid, err := strconv.Atoi(digits)
+	return pid, err == nil
+}
+
+// recordOwnerPID parses the pid out of a peer record file name, which a
+// peer requires to be the pid itself.
+func recordOwnerPID(name string) (int, bool) {
+	digits, ok := strings.CutSuffix(name, ".json")
+	if !ok {
+		return 0, false
+	}
+	pid, err := strconv.Atoi(digits)
+	return pid, err == nil
+}
+
 func (r *Registry) beat() {
 	defer close(r.done)
 	ticker := time.NewTicker(r.heartbeat)
@@ -291,19 +398,32 @@ func (r *Registry) write() error {
 	if r.snapshot != nil {
 		snapshot = r.snapshot()
 	}
+	if snapshot.Name != "" {
+		snapshot.Name = normalizeSender(snapshot.Name)
+	}
+
+	r.nameMu.Lock()
+	name := cmp.Or(snapshot.Name, r.name)
+	if name != r.lastName {
+		r.lastName = name
+		r.nameSince = time.Now()
+	}
+	nameSince := r.nameSince
+	r.nameMu.Unlock()
+
 	rec := record{
 		PID:          os.Getpid(),
 		SessionID:    snapshot.Session,
 		CWD:          snapshot.CWD,
 		StartedAt:    r.startedAt.UnixMilli(),
-		Version:      "harness",
+		Version:      recordVersion,
 		Kind:         recordKind,
 		PIDDomain:    r.pidDomain,
 		ProcStart:    r.procStart,
 		Socket:       r.socket,
-		Name:         r.name,
+		Name:         name,
 		NameSource:   "derived",
-		NameSince:    r.started.UnixMilli(),
+		NameSince:    nameSince.UnixMilli(),
 		Status:       normalizeStatus(snapshot.Status),
 		PeerProtocol: peerProtocol,
 		PeerFeatures: []string{},
