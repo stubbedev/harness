@@ -600,6 +600,11 @@
           "description": "Ignore all default/embedded providers. When enabled, providers must be fully specified in the config file with base_url, models, and api_key - no merging with defaults occurs",
           "default": false
         },
+        "disable_peer_registration": {
+          "type": "boolean",
+          "description": "Stop advertising this process to the Claude Code sessions on the machine so they cannot message it; the peers command still lists and messages them",
+          "default": false
+        },
         "disable_metrics": {
           "type": "boolean",
           "description": "Disable sending metrics",
