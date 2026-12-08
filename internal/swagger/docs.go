@@ -4368,6 +4368,9 @@ const docTemplate = `{
                 "disable_metrics": {
                     "type": "boolean"
                 },
+                "disable_peer_registration": {
+                    "type": "boolean"
+                },
                 "disable_provider_auto_update": {
                     "type": "boolean"
                 },
