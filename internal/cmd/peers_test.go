@@ -18,7 +18,12 @@ import (
 
 func claudeSessions(t *testing.T) (sessionsDir string, socket string) {
 	t.Helper()
-	configDir := t.TempDir()
+	// A short directory rather than t.TempDir: the latter embeds the test
+	// name, which on macOS leaves no room in the 104-byte sun_path these
+	// fixtures bind a socket at.
+	configDir, err := os.MkdirTemp("", "peers")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(configDir) })
 	t.Setenv(configDirEnvForTest, configDir)
 
 	sessionsDir = filepath.Join(configDir, "sessions")
