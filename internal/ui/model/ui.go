@@ -1470,6 +1470,13 @@ func (m *UI) handleSessionMsg(msg tea.Msg) []tea.Cmd {
 		m.promptHistory.messages = msg.messages
 		m.historyReset()
 	case pubsub.Event[session.Session]:
+		// A session can appear or vanish without a key press: a message
+		// from another agent session starts one, and a rewind removes
+		// one. Refresh the landing list so it never disagrees with the
+		// workspace about what exists.
+		if msg.Type == pubsub.CreatedEvent || msg.Type == pubsub.DeletedEvent {
+			cmds = append(cmds, m.loadRecentSessions())
+		}
 		if msg.Type == pubsub.DeletedEvent {
 			if m.session != nil && m.session.ID == msg.Payload.ID {
 				if cmd := m.newSession(); cmd != nil {
