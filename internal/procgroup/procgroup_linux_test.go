@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"github.com/stubbedev/harness/internal/procstart"
 )
 
 func TestParentPid(t *testing.T) {
@@ -45,13 +46,25 @@ func TestPinnedStrayOnlyKillsItsOwnProcess(t *testing.T) {
 	require.NoError(t, live.Start())
 	s := pin(live.Process.Pid)
 	defer s.release()
-	start, ok := startTime(live.Process.Pid)
-	require.True(t, ok)
-	require.NotZero(t, start)
 
 	s.kill()
 	err := live.Wait()
 	require.Error(t, err, "the pinned process is killed")
 
 	s.kill() // Its pid is free now; this must not signal anything.
+}
+
+func TestStartTimePinnedStrayOnlyKillsItsOwnProcess(t *testing.T) {
+	t.Parallel()
+
+	live := exec.CommandContext(t.Context(), "sleep", "30")
+	require.NoError(t, live.Start())
+	start, err := procstart.Read(live.Process.Pid)
+	require.NoError(t, err)
+	s := stray{pid: live.Process.Pid, fd: -1, start: start, known: true}
+
+	s.kill()
+	require.Error(t, live.Wait(), "the pinned process is killed")
+
+	s.kill()
 }

@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/stubbedev/harness/internal/procstart"
 	"golang.org/x/sys/unix"
 )
 
@@ -142,15 +143,16 @@ func holdsDevice(pid int, device string) bool {
 type stray struct {
 	pid   int
 	fd    int
-	start uint64
+	start procstart.Time
+	known bool
 }
 
 func pin(pid int) stray {
 	if fd, err := unix.PidfdOpen(pid, 0); err == nil {
 		return stray{pid: pid, fd: fd}
 	}
-	start, _ := startTime(pid)
-	return stray{pid: pid, fd: -1, start: start}
+	start, err := procstart.Read(pid)
+	return stray{pid: pid, fd: -1, start: start, known: err == nil}
 }
 
 func (s stray) kill() {
@@ -158,7 +160,7 @@ func (s stray) kill() {
 		_ = unix.PidfdSendSignal(s.fd, unix.SIGKILL, nil, 0)
 		return
 	}
-	if start, ok := startTime(s.pid); ok && start == s.start {
+	if start, err := procstart.Read(s.pid); err == nil && s.known && start == s.start {
 		_ = syscall.Kill(s.pid, syscall.SIGKILL)
 	}
 }
@@ -167,26 +169,4 @@ func (s stray) release() {
 	if s.fd >= 0 {
 		_ = unix.Close(s.fd)
 	}
-}
-
-// startTime reads when a process started, in clock ticks since boot, from
-// field 22 of /proc/<pid>/stat. Two processes that share a pid never share
-// a start time.
-func startTime(pid int) (uint64, bool) {
-	data, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
-	if err != nil {
-		return 0, false
-	}
-	_, rest, found := bytes.CutLast(data, []byte(")"))
-	if !found {
-		return 0, false
-	}
-	// Fields after the comm start at field 3 (state); starttime is 22.
-	fields := strings.Fields(string(rest))
-	const startTimeField = 22 - 3
-	if len(fields) <= startTimeField {
-		return 0, false
-	}
-	start, err := strconv.ParseUint(fields[startTimeField], 10, 64)
-	return start, err == nil
 }

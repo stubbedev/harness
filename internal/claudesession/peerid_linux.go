@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/stubbedev/harness/internal/procstart"
 )
 
 // processIdentity reports the two values a peer validates a record
@@ -18,11 +20,14 @@ import (
 // the peer compares the strings it computed with the ones written here.
 func processIdentity() (domain, start string, ok bool) {
 	domain, domainOK := readPIDDomain()
-	start, startOK := processStart(os.Getpid())
-	if !domainOK || !startOK {
+	if !domainOK {
 		return "", "", false
 	}
-	return domain, start, true
+	started, err := procstart.Read(os.Getpid())
+	if err != nil {
+		return "", "", false
+	}
+	return domain, started.String(), true
 }
 
 // pidDomain identifies the pid namespace this process lives in, so two
@@ -39,30 +44,6 @@ func readPIDDomain() (string, bool) {
 		return "", false
 	}
 	return fmt.Sprintf("linux:%s:%s", strings.TrimSpace(string(machineID)), ns), true
-}
-
-// processStart reads the process start time from /proc/<pid>/stat: the
-// twenty-second field, in clock ticks since boot.
-func processStart(pid int) (string, bool) {
-	raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
-	if err != nil {
-		return "", false
-	}
-	// The command name is parenthesised and may itself contain spaces or
-	// parentheses, so fields are counted from after the last ')'.
-	close := strings.LastIndexByte(string(raw), ')')
-	if close < 0 || close+2 >= len(raw) {
-		return "", false
-	}
-	fields := strings.Fields(string(raw[close+2:]))
-	if len(fields) < 20 {
-		return "", false
-	}
-	start := fields[19]
-	if _, err := strconv.ParseUint(start, 10, 64); err != nil {
-		return "", false
-	}
-	return start, true
 }
 
 // unsupportedIdentityReason explains why registration is unavailable. On

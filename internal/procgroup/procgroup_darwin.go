@@ -10,6 +10,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/stubbedev/harness/internal/procstart"
 	"golang.org/x/sys/unix"
 )
 
@@ -75,27 +76,19 @@ func killHolders(device string) {
 // the kernel reused for another process has a different one.
 type stray struct {
 	pid   int
-	start unix.Timeval
+	start procstart.Time
 	known bool
 }
 
 func pin(pid int) stray {
-	start, ok := startTime(pid)
-	return stray{pid: pid, start: start, known: ok}
+	start, err := procstart.Read(pid)
+	return stray{pid: pid, start: start, known: err == nil}
 }
 
 func (s stray) kill() {
-	if start, ok := startTime(s.pid); ok && s.known && start == s.start {
+	if start, err := procstart.Read(s.pid); err == nil && s.known && start == s.start {
 		_ = syscall.Kill(s.pid, syscall.SIGKILL)
 	}
 }
 
 func (stray) release() {}
-
-func startTime(pid int) (unix.Timeval, bool) {
-	proc, err := unix.SysctlKinfoProc("kern.proc.pid", pid)
-	if err != nil || int(proc.Proc.P_pid) != pid {
-		return unix.Timeval{}, false
-	}
-	return proc.Proc.P_starttime, true
-}
