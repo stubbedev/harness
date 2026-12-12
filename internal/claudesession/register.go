@@ -20,6 +20,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/stubbedev/harness/internal/procalive"
 	"github.com/stubbedev/harness/internal/unixsock"
 )
 
@@ -357,7 +358,7 @@ func pruneLeftovers(sessionsDir, socketDir string) {
 	}
 	for _, entry := range entries {
 		pid, ok := socketOwnerPID(entry.Name())
-		if !ok || processAlive(pid) {
+		if !ok || procalive.Alive(pid) {
 			continue
 		}
 		path := filepath.Join(socketDir, entry.Name())
@@ -372,7 +373,7 @@ func pruneLeftovers(sessionsDir, socketDir string) {
 	}
 	for _, entry := range records {
 		pid, ok := recordOwnerPID(entry.Name())
-		if !ok || processAlive(pid) {
+		if !ok || procalive.Alive(pid) {
 			continue
 		}
 		path := filepath.Join(sessionsDir, entry.Name())

@@ -4,12 +4,15 @@ package claudesession
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/stubbedev/harness/internal/procalive"
 )
 
 func TestNameSinceTracksTheLastRename(t *testing.T) {
@@ -120,7 +123,10 @@ func TestRecordOwnerPID(t *testing.T) {
 // pretend its artifacts outlived it.
 func exitedPID(t *testing.T) int {
 	t.Helper()
-	pid := reapedPID(t)
-	require.False(t, processAlive(pid))
+	cmd := exec.CommandContext(t.Context(), "sh", "-c", "exit 0")
+	require.NoError(t, cmd.Start())
+	pid := cmd.Process.Pid
+	require.NoError(t, cmd.Wait())
+	require.False(t, procalive.Alive(pid))
 	return pid
 }

@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/stubbedev/harness/internal/procalive"
 )
 
 // A panic nobody recovers - in a goroutine started without Go, or a
@@ -93,12 +95,12 @@ func Collect() {
 			continue
 		}
 		if info.Size() == 0 {
-			if !processAlive(pid) {
+			if !procalive.Alive(pid) {
 				_ = os.Remove(path)
 			}
 			continue
 		}
-		if time.Since(info.ModTime()) < pendingSettle && processAlive(pid) {
+		if time.Since(info.ModTime()) < pendingSettle && procalive.Alive(pid) {
 			continue
 		}
 		data, err := os.ReadFile(path)

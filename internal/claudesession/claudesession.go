@@ -21,6 +21,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/stubbedev/harness/internal/procalive"
 )
 
 const (
@@ -123,7 +125,7 @@ func readRecord(path string) (Session, bool) {
 		slog.Debug("Skipping unparsable Claude Code session record", "path", path, "error", err)
 		return Session{}, false
 	}
-	if rec.PID == 0 || rec.Socket == "" || !processAlive(rec.PID) {
+	if rec.PID == 0 || rec.Socket == "" || !procalive.Alive(rec.PID) {
 		return Session{}, false
 	}
 	if _, err := os.Stat(rec.Socket); err != nil {
