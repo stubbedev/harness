@@ -750,7 +750,7 @@ These configure Harness from the environment. Boolean variables take `1`,
 | `HARNESS_CLIENT_SERVER` | Runs the TUI against a Harness server process. |
 | `HARNESS_SERVER_IDLE_TIMEOUT` | Seconds a server with no clients lingers before exiting; `0` exits at once. |
 | `HARNESS_SERVER_DETACH_GRACE` | Seconds a workspace outlives its last client detaching. |
-| `HARNESS_SERVER_READY_TIMEOUT` | How long to wait for a started server to answer, as a Go duration (`10s`). |
+| `HARNESS_SERVER_READY_TIMEOUT` | How long to wait for a started server to answer, as a positive Go duration (`10s`); any other value is an error. |
 | `HARNESS_PROFILE` | Serves pprof on `localhost:6060`. |
 | `HARNESS_UI_DEBUG` | Paints a changing block on every TUI redraw. |
 

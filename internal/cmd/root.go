@@ -37,8 +37,10 @@ import (
 	"github.com/stubbedev/harness/internal/crash"
 	"github.com/stubbedev/harness/internal/db"
 	"github.com/stubbedev/harness/internal/filepathext"
+	"github.com/stubbedev/harness/internal/fsext"
 	"github.com/stubbedev/harness/internal/lock"
 	harnesslog "github.com/stubbedev/harness/internal/log"
+	"github.com/stubbedev/harness/internal/procalive"
 	"github.com/stubbedev/harness/internal/projects"
 	"github.com/stubbedev/harness/internal/proto"
 	"github.com/stubbedev/harness/internal/server"
@@ -426,7 +428,12 @@ func connectToServer(cmd *cobra.Command) (*client.Client, *proto.Workspace, func
 		return nil, nil, nil, fmt.Errorf("invalid host URL: %w", err)
 	}
 
-	if err := ensureServer(cmd, hostURL); err != nil {
+	readyTimeout, err := serverReadyTimeout()
+	if err != nil {
+		return nil, nil, nil, err
+	}
+
+	if err := ensureServer(cmd, hostURL, readyTimeout); err != nil {
 		return nil, nil, nil, err
 	}
 
@@ -461,7 +468,7 @@ func connectToServer(cmd *cobra.Command) (*client.Client, *proto.Workspace, func
 	}
 
 	ws, err := createWorkspaceOnLiveServer(cmd.Context(), c, wsReq, func() error {
-		return replaceExitingServer(cmd, hostURL)
+		return replaceExitingServer(cmd, hostURL, readyTimeout)
 	})
 	if err != nil {
 		return nil, nil, nil, err
@@ -519,13 +526,13 @@ func createWorkspaceOnLiveServer(
 
 // replaceExitingServer waits out the socket of a server that has committed
 // to exiting, then brings up a fresh one.
-func replaceExitingServer(cmd *cobra.Command, hostURL *url.URL) error {
+func replaceExitingServer(cmd *cobra.Command, hostURL *url.URL, readyTimeout time.Duration) error {
 	if hostURL.Scheme == "unix" {
 		if err := awaitSocketGone(cmd.Context(), hostURL); err != nil {
 			return err
 		}
 	}
-	if err := spawnAndWaitReady(cmd, hostURL); err != nil {
+	if err := spawnAndWaitReady(cmd, hostURL, readyTimeout); err != nil {
 		return fmt.Errorf("failed to initialize harness server: %w", err)
 	}
 	return nil
@@ -534,8 +541,8 @@ func replaceExitingServer(cmd *cobra.Command, hostURL *url.URL) error {
 // ensureServer auto-starts a detached server if the socket file does not
 // exist. When the socket exists, it verifies that the running server
 // version matches the client; on mismatch it shuts down the old server
-// and starts a fresh one.
-func ensureServer(cmd *cobra.Command, hostURL *url.URL) error {
+// and starts a fresh one. Every readiness wait is bounded by readyTimeout.
+func ensureServer(cmd *cobra.Command, hostURL *url.URL, readyTimeout time.Duration) error {
 	// Initialize the persistent log here so stale-socket diagnostics
 	// emitted before connectToServer runs are captured in the per-host
 	// server log file. harnesslog.Setup uses sync.Once internally, so the
@@ -589,13 +596,13 @@ func ensureServer(cmd *cobra.Command, hostURL *url.URL) error {
 		}
 
 		if needsStart {
-			if err := spawnAndWaitReady(cmd, hostURL); err != nil {
+			if err := spawnAndWaitReady(cmd, hostURL, readyTimeout); err != nil {
 				return fmt.Errorf("failed to initialize harness server: %w", err)
 			}
 			return nil
 		}
 
-		if err := waitForServerReady(cmd.Context(), hostURL); err != nil {
+		if err := waitForServerReady(cmd.Context(), hostURL, readyTimeout); err != nil {
 			return fmt.Errorf("failed to initialize harness server: %w", err)
 		}
 	}
@@ -605,44 +612,106 @@ func ensureServer(cmd *cobra.Command, hostURL *url.URL) error {
 
 // spawnAndWaitReady serializes the spawn-and-wait-for-readiness sequence
 // across concurrent clients via an exclusive flock on
-// $XDG_CACHE_HOME/harness/server-<safeHost>/start.lock.
-//
-// After acquiring the lock it re-probes readiness so that a client that
-// blocked while another client was spawning can skip its own spawn and
-// just use the now-running server. The lock is held only for the
-// duration of "spawn + readiness probe" and released before the caller
-// resumes its normal lifetime.
-func spawnAndWaitReady(cmd *cobra.Command, hostURL *url.URL) error {
+// $XDG_CACHE_HOME/harness/server-<safeHost>/start.lock. See
+// [startServerOnce].
+func spawnAndWaitReady(cmd *cobra.Command, hostURL *url.URL, readyTimeout time.Duration) error {
 	chDir, err := perHostServerDir(hostURL)
 	if err != nil {
 		return err
 	}
-	release, err := lock.File(cmd.Context(), filepath.Join(chDir, "start.lock"))
+	return startServerOnce(cmd.Context(), chDir, hostURL, readyTimeout, func() (int, error) {
+		return startDetachedServer(hostURL)
+	})
+}
+
+// startServerOnce starts a server with start and waits for it to answer,
+// holding the start lock in dir so concurrent clients start at most one.
+//
+// After acquiring the lock it re-probes readiness so that a client that
+// blocked while another client was spawning can skip its own spawn and
+// just use the now-running server. A server still starting when its
+// client gave up waiting is not raced either: the pid of every server
+// spawned here stays in the start marker until a client sees it answer,
+// and while that process lives the next client waits for it instead of
+// spawning another. The lock is held only for the duration of "spawn +
+// readiness probe" and released before the caller resumes its normal
+// lifetime.
+func startServerOnce(
+	ctx context.Context, dir string, hostURL *url.URL, readyTimeout time.Duration, start func() (int, error),
+) error {
+	release, err := lock.File(ctx, filepath.Join(dir, "start.lock"))
 	if err != nil {
 		// If the lock itself is unavailable, fall back to the
 		// unsynchronized path rather than blocking the user.
 		slog.Warn("Failed to acquire spawn lock, proceeding without single-flight", "error", err)
-		if err := startDetachedServer(hostURL); err != nil {
+		if _, err := start(); err != nil {
 			return err
 		}
-		return waitForServerReady(cmd.Context(), hostURL)
+		return waitForServerReady(ctx, hostURL, readyTimeout)
 	}
 	defer release()
+
+	marker := filepath.Join(dir, "start.pid")
 
 	// Another client may have just finished spawning while we were
 	// waiting on the lock; if the server is already responsive, skip
 	// the spawn entirely.
-	probeCtx, cancel := context.WithTimeout(cmd.Context(), 200*time.Millisecond)
+	probeCtx, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
 	probeErr := quickHealthProbe(probeCtx, hostURL)
 	cancel()
 	if probeErr == nil {
-		return nil
+		return removeStartMarker(marker)
 	}
 
-	if err := startDetachedServer(hostURL); err != nil {
+	pid, err := readStartMarker(marker)
+	if err != nil {
 		return err
 	}
-	return waitForServerReady(cmd.Context(), hostURL)
+	if pid != 0 && procalive.Alive(pid) {
+		slog.Info("Waiting for the server an earlier client started", "pid", pid)
+		if err := waitForServerReady(ctx, hostURL, readyTimeout); err != nil {
+			return fmt.Errorf("server process %d, started by an earlier client, is running but not ready: %w", pid, err)
+		}
+		return removeStartMarker(marker)
+	}
+
+	pid, err = start()
+	if err != nil {
+		return err
+	}
+	if err := fsext.WriteFileAtomic(marker, []byte(strconv.Itoa(pid)), 0o600); err != nil {
+		return fmt.Errorf("failed to record server start in %s: %w", marker, err)
+	}
+	if err := waitForServerReady(ctx, hostURL, readyTimeout); err != nil {
+		return err
+	}
+	return removeStartMarker(marker)
+}
+
+// readStartMarker returns the pid recorded in the start marker at path,
+// or 0 when there is none.
+func readStartMarker(path string) (int, error) {
+	b, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, fmt.Errorf("failed to read server start marker %s: %w", path, err)
+	}
+	pid, err := strconv.Atoi(string(b))
+	if err != nil || pid <= 0 {
+		return 0, fmt.Errorf("server start marker %s holds %q, not a pid", path, b)
+	}
+	return pid, nil
+}
+
+// removeStartMarker deletes the start marker at path once the server it
+// names has answered.
+func removeStartMarker(path string) error {
+	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("failed to remove server start marker %s: %w", path, err)
+	}
+	return nil
 }
 
 // quickHealthProbe issues a single readiness request with the caller's
@@ -676,58 +745,61 @@ func safeHostName(hostURL *url.URL) string {
 	)
 }
 
-// serverReadyTimeout returns the total budget for the readiness probe.
-// Overridable via HARNESS_SERVER_READY_TIMEOUT (parsed as a Go duration).
-func serverReadyTimeout() time.Duration {
-	const def = 10 * time.Second
+// defaultServerReadyTimeout is the readiness budget when
+// HARNESS_SERVER_READY_TIMEOUT is unset.
+const defaultServerReadyTimeout = 10 * time.Second
+
+// serverReadyTimeout returns the total budget for the readiness probe:
+// HARNESS_SERVER_READY_TIMEOUT parsed as a positive Go duration, or
+// [defaultServerReadyTimeout] when it is unset.
+func serverReadyTimeout() (time.Duration, error) {
 	v := os.Getenv(envvars.ServerReadyTimeout)
 	if v == "" {
-		return def
+		return defaultServerReadyTimeout, nil
 	}
 	d, err := time.ParseDuration(v)
-	if err != nil || d <= 0 {
-		return def
+	if err != nil {
+		return 0, fmt.Errorf("%s=%q is not a Go duration: %w", envvars.ServerReadyTimeout, v, err)
 	}
-	return d
+	if d <= 0 {
+		return 0, fmt.Errorf("%s=%q must be a positive duration", envvars.ServerReadyTimeout, v)
+	}
+	return d, nil
 }
 
+// errServerNotReady is the cause of the readiness deadline elapsing, as
+// opposed to the caller's own context ending.
+var errServerNotReady = errors.New("server did not become ready")
+
 // waitForServerReady polls GET /v1/health until the server responds with
-// any 2xx status or the total timeout elapses. Each attempt uses a short
+// any 2xx status or timeout elapses. Each attempt uses a short
 // per-attempt timeout so a hung listener doesn't burn the whole budget.
 //
 // The HTTP transport is built to mirror how *client.Client dials so the
 // same unix socket / npipe / tcp setups all work uniformly here.
-func waitForServerReady(ctx context.Context, hostURL *url.URL) error {
+func waitForServerReady(ctx context.Context, hostURL *url.URL, timeout time.Duration) error {
 	httpClient, reqURL, err := readinessHTTPClient(hostURL)
 	if err != nil {
 		return err
 	}
 
+	ctx, cancel := context.WithTimeoutCause(ctx, timeout, errServerNotReady)
+	defer cancel()
+
 	const perAttempt = 100 * time.Millisecond
-	deadline := time.Now().Add(serverReadyTimeout())
-
-	var lastErr error
 	for {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if time.Now().After(deadline) {
-			if lastErr != nil {
-				return lastErr
-			}
-			return fmt.Errorf("timed out waiting for server readiness")
-		}
-
-		attemptCtx, cancel := context.WithTimeout(ctx, perAttempt)
+		attemptCtx, cancelAttempt := context.WithTimeout(ctx, perAttempt)
 		err := probeHealth(attemptCtx, httpClient, reqURL, hostURL)
-		cancel()
+		cancelAttempt()
 		if err == nil {
 			return nil
 		}
-		lastErr = err
 
 		select {
 		case <-ctx.Done():
+			if cause := context.Cause(ctx); errors.Is(cause, errServerNotReady) {
+				return fmt.Errorf("%w at %s within %s: %w", cause, hostURL.Redacted(), timeout, err)
+			}
 			return ctx.Err()
 		case <-time.After(perAttempt):
 		}
@@ -888,15 +960,17 @@ func awaitSocketGone(ctx context.Context, hostURL *url.URL) error {
 
 var safeNameRegexp = regexp.MustCompile(`[^a-zA-Z0-9._-]`)
 
-func startDetachedServer(hostURL *url.URL) error {
+// startDetachedServer starts a server process detached from this one and
+// returns its pid.
+func startDetachedServer(hostURL *url.URL) (int, error) {
 	exe, err := os.Executable()
 	if err != nil {
-		return fmt.Errorf("failed to get executable path: %w", err)
+		return 0, fmt.Errorf("failed to get executable path: %w", err)
 	}
 
 	chDir, err := perHostServerDir(hostURL)
 	if err != nil {
-		return err
+		return 0, err
 	}
 
 	cmdArgs := []string{"server"}
@@ -921,27 +995,29 @@ func startDetachedServer(hostURL *url.URL) error {
 
 	stdout, err := os.Create(stdoutPath)
 	if err != nil {
-		return fmt.Errorf("failed to create stdout log file: %w", err)
+		return 0, fmt.Errorf("failed to create stdout log file: %w", err)
 	}
 	defer stdout.Close()
 	c.Stdout = stdout
 
 	stderr, err := os.Create(stderrPath)
 	if err != nil {
-		return fmt.Errorf("failed to create stderr log file: %w", err)
+		return 0, fmt.Errorf("failed to create stderr log file: %w", err)
 	}
 	defer stderr.Close()
 	c.Stderr = stderr
 
 	if err := c.Start(); err != nil {
-		return fmt.Errorf("failed to start harness server: %w", err)
+		return 0, fmt.Errorf("failed to start harness server: %w", err)
 	}
 
-	if err := c.Process.Release(); err != nil {
-		return fmt.Errorf("failed to detach harness server process: %w", err)
-	}
-
-	return nil
+	pid := c.Process.Pid
+	go func() {
+		if err := c.Wait(); err != nil {
+			slog.Warn("Detached harness server exited", "pid", pid, "error", err)
+		}
+	}()
+	return pid, nil
 }
 
 func MaybePrependStdin(prompt string) (string, error) {
