@@ -13,6 +13,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -144,7 +145,7 @@ func Register(ctx context.Context, opts RegisterOptions) (*Registry, error) {
 		return nil, fmt.Errorf("failed to create the peer session directory %s: %w", sessionsDir, err)
 	}
 
-	socketDir, err := resolveSocketDir(opts.SocketDir)
+	socketDir, err := resolveSocketDir(opts.SocketDir, sessionsDir)
 	if err != nil {
 		return nil, err
 	}
@@ -485,7 +486,7 @@ func normalizeStatus(status string) string {
 
 // resolveSocketDir picks the directory a Claude Code session keeps its
 // inbox sockets in, so a peer's namespace check accepts this one.
-func resolveSocketDir(override string) (string, error) {
+func resolveSocketDir(override, sessionsDir string) (string, error) {
 	if override != "" {
 		if err := os.MkdirAll(override, socketDirPerm); err != nil {
 			return "", fmt.Errorf("failed to create the peer socket directory %s: %w", override, err)
@@ -493,30 +494,47 @@ func resolveSocketDir(override string) (string, error) {
 		return override, nil
 	}
 
-	if dir := liveSocketDir(); dir != "" {
+	dir, err := liveSocketDir(sessionsDir)
+	if err != nil {
+		return "", err
+	}
+	if dir != "" {
 		return dir, nil
 	}
-	for _, candidate := range socketDirCandidates() {
-		if err := os.MkdirAll(candidate, socketDirPerm); err == nil {
-			return candidate, nil
-		}
-	}
-	return "", errors.New("no directory is available for a peer inbox socket")
+	return firstCreatableDir(socketDirCandidates())
 }
 
 // liveSocketDir returns the directory of a live Claude Code session's
-// inbox socket, which is by definition one a peer accepts.
-func liveSocketDir() string {
-	sessions, err := Discover()
+// inbox socket, which is by definition one a peer accepts, or "" when no
+// live session is recorded in sessionsDir.
+func liveSocketDir(sessionsDir string) (string, error) {
+	sessions, err := DiscoverIn(sessionsDir)
 	if err != nil {
-		return ""
+		return "", fmt.Errorf("failed to find the socket directory of a live peer in %s: %w", sessionsDir, err)
 	}
 	for _, s := range sessions {
 		if dir := filepath.Dir(s.Socket); dir != "" && dir != "." {
-			return dir
+			return dir, nil
 		}
 	}
-	return ""
+	return "", nil
+}
+
+// firstCreatableDir creates the first of candidates it can, and otherwise
+// reports every candidate tried with the reason it failed.
+func firstCreatableDir(candidates []string) (string, error) {
+	if len(candidates) == 0 {
+		return "", fmt.Errorf("no directory is available for a peer inbox socket: %s has no candidate directories", runtime.GOOS)
+	}
+	errs := make([]error, 0, len(candidates))
+	for _, candidate := range candidates {
+		err := os.MkdirAll(candidate, socketDirPerm)
+		if err == nil {
+			return candidate, nil
+		}
+		errs = append(errs, fmt.Errorf("creating %s: %w", candidate, err))
+	}
+	return "", fmt.Errorf("no directory is available for a peer inbox socket, tried %s: %w", strings.Join(candidates, ", "), errors.Join(errs...))
 }
 
 func removeStaleSocket(socket string) error {

@@ -20,5 +20,5 @@ func processIdentity() (pidDomain, procStart string, err error) {
 func socketDirCandidates() []string { return nil }
 
 func listen(socket string) (net.Listener, error) {
-	return nil, errUnsupportedPlatform
+	return nil, fmt.Errorf("binding the peer inbox socket %s on %s: %w", socket, runtime.GOOS, errors.ErrUnsupported)
 }
