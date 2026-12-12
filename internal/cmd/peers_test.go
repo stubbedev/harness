@@ -36,6 +36,8 @@ func claudeSessions(t *testing.T) (sessionsDir string, socket string) {
 	t.Helper()
 	configDir := shortTempDir(t)
 	t.Setenv(configDirEnvForTest, configDir)
+	t.Setenv(claudesession.SelfSocketEnv, "")
+	t.Setenv(claudesession.SelfTokenEnv, "")
 
 	sessionsDir = filepath.Join(configDir, "sessions")
 	require.NoError(t, os.MkdirAll(sessionsDir, 0o755))
