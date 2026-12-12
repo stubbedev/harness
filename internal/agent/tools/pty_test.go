@@ -975,11 +975,13 @@ func TestPtyRunner_PromptStateFileRemoved(t *testing.T) {
 	t.Setenv(envvars.ScratchDir, scratchRootForTest(t))
 	r := &ptyRunner{}
 
-	require.NotEmpty(t, r.openPromptState())
+	_, err := r.openPromptState()
+	require.NoError(t, err)
 	first := r.promptFile
 	require.FileExists(t, first)
 
-	require.NotEmpty(t, r.openPromptState())
+	_, err = r.openPromptState()
+	require.NoError(t, err)
 	second := r.promptFile
 	require.NotEqual(t, first, second, "each shell generation gets a fresh file")
 	require.NoFileExists(t, first)
@@ -987,6 +989,22 @@ func TestPtyRunner_PromptStateFileRemoved(t *testing.T) {
 
 	r.Close()
 	require.NoFileExists(t, second)
+	require.Empty(t, r.promptFile)
+}
+
+// A shell opened without its prompt-state file would run with every
+// reconciliation silently answering no, so a file that cannot be
+// created fails the open and says where.
+func TestPtyRunner_PromptStateFileFailureIsReported(t *testing.T) {
+	blocker := filepath.Join(t.TempDir(), "not-a-dir")
+	require.NoError(t, os.WriteFile(blocker, nil, 0o600))
+	t.Setenv(envvars.ScratchDir, blocker)
+	r := &ptyRunner{}
+
+	env, err := r.openPromptState()
+	require.ErrorContains(t, err, "prompt-state")
+	require.ErrorContains(t, err, blocker)
+	require.Empty(t, env)
 	require.Empty(t, r.promptFile)
 }
 

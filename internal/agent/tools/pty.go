@@ -1089,7 +1089,11 @@ func (r *ptyRunner) ensureSessionLocked(ctx context.Context) (ptyTerminal, error
 	if !r.typedSetup {
 		launch, native = launchFor(r.shell, dialect)
 	}
-	launch.env = append(slices.Clone(launch.env), r.openPromptState()...)
+	promptStateEnv, err := r.openPromptState()
+	if err != nil {
+		return nil, err
+	}
+	launch.env = append(slices.Clone(launch.env), promptStateEnv)
 	s, err := startShell(r.shell, r.cwd, launch.args, append(slices.Clone(ptySessionEnv), launch.env...)...)
 	if err != nil {
 		return nil, err
@@ -2312,26 +2316,26 @@ type promptState struct {
 // openPromptState prepares the side channel for a shell this runner is
 // about to open: a fresh file per generation, so a replaced shell
 // starts its ordinal count clean and no two Harness processes ever
-// share one, named in the environment the hook reads. The nil return
-// means this session runs without a side channel - a shell whose
-// dialect has no hook - and every reconciliation that would read it
-// answers no instead. The previous generation's file is deleted.
-// Callers hold the state lock.
-func (r *ptyRunner) openPromptState() []string {
+// share one. It returns the environment entry that names the file to
+// the hook. The previous generation's file is deleted. Callers hold
+// the state lock.
+func (r *ptyRunner) openPromptState() (string, error) {
 	removeRunnerFile(&r.promptFile)
 	r.sentSeq = 0
 	dir, err := ScratchDir(runnerScratchKey(r.key), "prompt-state")
 	if err != nil {
-		return nil
+		return "", fmt.Errorf("failed to prepare the shell prompt-state directory: %w", err)
 	}
 	f, err := os.CreateTemp(dir, "state-*")
 	if err != nil {
-		return nil
+		return "", fmt.Errorf("failed to create the shell prompt-state file in %s: %w", dir, err)
 	}
 	path := f.Name()
-	_ = f.Close()
+	if err := f.Close(); err != nil {
+		return "", fmt.Errorf("failed to close the shell prompt-state file %s: %w", path, err)
+	}
 	r.promptFile = path
-	return []string{envvars.PromptStateFile + "=" + path}
+	return envvars.PromptStateFile + "=" + path, nil
 }
 
 // readPromptState reads the shell's account. The hook rewrites the
