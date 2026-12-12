@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"github.com/stubbedev/harness/internal/unixsock"
 )
 
 // fakeTimeoutErr is a minimal net.Error implementation whose Timeout()
@@ -70,13 +71,13 @@ func TestDefaultHost_XDGRuntimeDir(t *testing.T) {
 		"DefaultHost should return a unix:// URL, got %q", host)
 	path := strings.TrimPrefix(host, "unix://")
 
-	// The composed path may exceed maxUnixSocketPathLen and fall back
-	// to /tmp; only assert containment when it did not. Recompose the
+	// The composed path may exceed unixsock.MaxPath and fall back to
+	// /tmp; only assert containment when it did not. Recompose the
 	// path under dir (rather than checking the returned path length,
 	// which is short again after a /tmp fallback) to decide whether a
 	// fallback happened. The socket is named harness-<uid>.sock.
 	composed := filepath.Join(dir, filepath.Base(path))
-	if len(composed) <= maxUnixSocketPathLen {
+	if unixsock.CheckPath(composed) == nil {
 		require.True(t, strings.HasPrefix(path, dir),
 			"socket path %q should live under %q", path, dir)
 	}
@@ -84,6 +85,23 @@ func TestDefaultHost_XDGRuntimeDir(t *testing.T) {
 		"socket path %q should end in .sock", path)
 	require.Contains(t, filepath.Base(path), "harness",
 		"socket filename should contain 'harness'")
+}
+
+func TestUnixSocketPath(t *testing.T) {
+	t.Parallel()
+	const sock = "harness-1000.sock"
+	dirOfLen := func(total int) string {
+		return "/" + strings.Repeat("d", total-len(sock)-2)
+	}
+
+	atLimit := dirOfLen(unixsock.MaxPath)
+	require.Len(t, filepath.Join(atLimit, sock), unixsock.MaxPath)
+	require.Equal(t, filepath.Join(atLimit, sock), unixSocketPath(atLimit, sock),
+		"a path of exactly MaxPath bytes binds, so it is kept")
+
+	overLimit := dirOfLen(unixsock.MaxPath + 1)
+	require.Equal(t, filepath.Join("/tmp", sock), unixSocketPath(overLimit, sock),
+		"a path one byte over MaxPath does not bind, so it falls back to /tmp")
 }
 
 func TestDefaultHost_FallbackTemp(t *testing.T) {

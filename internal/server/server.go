@@ -19,13 +19,9 @@ import (
 	"github.com/stubbedev/harness/internal/config"
 	"github.com/stubbedev/harness/internal/peer"
 	_ "github.com/stubbedev/harness/internal/swagger"
+	"github.com/stubbedev/harness/internal/unixsock"
 	httpswagger "github.com/swaggo/http-swagger/v2"
 )
-
-// maxUnixSocketPathLen is the maximum length of a Unix domain socket
-// path. The macOS sun_path field is 104 bytes; Linux allows 108. We
-// use 104 so the resulting path is portable across both platforms.
-const maxUnixSocketPathLen = 104
 
 // socketDir returns the directory used for the Harness Unix socket.
 // It prefers $XDG_RUNTIME_DIR when set (systemd's per-user runtime
@@ -70,10 +66,8 @@ func ParseHostURL(host string) (*url.URL, error) {
 // On Windows the address is a named pipe under \\.\pipe\. On Unix
 // platforms the socket lives in the per-user runtime directory
 // returned by [socketDir] and is named harness-<uid>.sock, falling
-// back to harness.sock when the current uid cannot be determined. If
-// the composed path would exceed [maxUnixSocketPathLen] bytes (the
-// macOS sun_path limit), we fall back to /tmp/harness-<uid>.sock so
-// the socket remains bindable.
+// back to harness.sock when the current uid cannot be determined. The
+// path is placed by [unixSocketPath].
 func DefaultHost() string {
 	sock := "harness.sock"
 	usr, err := user.Current()
@@ -83,11 +77,17 @@ func DefaultHost() string {
 	if runtime.GOOS == "windows" {
 		return fmt.Sprintf("npipe:////./pipe/%s", sock)
 	}
-	path := filepath.Join(socketDir(), sock)
-	if len(path) > maxUnixSocketPathLen {
-		path = filepath.Join("/tmp", sock)
+	return "unix://" + unixSocketPath(socketDir(), sock)
+}
+
+// unixSocketPath joins dir and sock, falling back to /tmp when the
+// joined path is too long for a unix socket to bind at.
+func unixSocketPath(dir, sock string) string {
+	path := filepath.Join(dir, sock)
+	if unixsock.CheckPath(path) != nil {
+		return filepath.Join("/tmp", sock)
 	}
-	return "unix://" + path
+	return path
 }
 
 // Server represents a Harness server bound to a specific address.
