@@ -47,7 +47,11 @@ var serverCmd = &cobra.Command{
 			return fmt.Errorf("invalid server host: %w", err)
 		}
 
-		logFile := filepath.Join(config.GlobalCacheDir(), "server-"+safeHostName(hostURL), "harness.log")
+		dir, err := perHostServerDir(hostURL)
+		if err != nil {
+			return err
+		}
+		logFile := filepath.Join(dir, "harness.log")
 
 		if term.IsTerminal(os.Stderr.Fd()) {
 			harnesslog.Setup(logFile, debug, os.Stderr)
@@ -59,6 +63,11 @@ var serverCmd = &cobra.Command{
 		srv.SetLogger(slog.Default())
 		slog.Info("Starting Harness server...", "addr", serverHost)
 
+		ln, err := listenStarting(cmd.Context(), dir, srv.Listen)
+		if err != nil {
+			return err
+		}
+
 		errch := make(chan error, 1)
 		sigch := make(chan os.Signal, 1)
 		sigs := []os.Signal{os.Interrupt}
@@ -66,7 +75,7 @@ var serverCmd = &cobra.Command{
 		signal.Notify(sigch, sigs...)
 
 		go func() {
-			errch <- srv.ListenAndServe()
+			errch <- srv.Serve(ln)
 		}()
 
 		select {

@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"sync/atomic"
@@ -16,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/stubbedev/harness/internal/envvars"
+	"github.com/stubbedev/harness/internal/lock"
 )
 
 func TestServerReadyTimeout(t *testing.T) {
@@ -78,56 +78,101 @@ func TestWaitForServerReadyDeadline(t *testing.T) {
 	require.NoError(t, waitForServerReady(t.Context(), slowServer(t, 200*time.Millisecond), 5*time.Second))
 }
 
-// A client whose readiness wait ran out leaves its server starting; the
-// next client to take the start lock must wait for that server instead
-// of spawning a second one beside it.
+// holdStartingLock takes the starting lock in dir the way a server
+// that is alive but not yet listening holds it.
+func holdStartingLock(t *testing.T, dir string) func() {
+	t.Helper()
+	release, err := lock.TryFile(filepath.Join(dir, startingLockName))
+	require.NoError(t, err)
+	t.Cleanup(release)
+	return release
+}
+
+// A server still starting when its client gave up waiting holds the
+// starting lock; the next client to take the start lock must wait for
+// that server instead of spawning a second one beside it.
 func TestStartServerOnceWaitsForSlowStart(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	hostURL := slowServer(t, 1500*time.Millisecond)
+	holdStartingLock(t, dir)
 
 	var starts atomic.Int32
-	start := func() (int, error) {
+	start := func() error {
 		starts.Add(1)
-		return os.Getpid(), nil
+		return nil
 	}
 
 	err := startServerOnce(t.Context(), dir, hostURL, 300*time.Millisecond, start)
 	require.ErrorIs(t, err, errServerNotReady)
-	require.FileExists(t, filepath.Join(dir, "start.pid"), "a server still starting stays recorded")
-
 	require.NoError(t, startServerOnce(t.Context(), dir, hostURL, 10*time.Second, start))
-	require.Equal(t, int32(1), starts.Load(), "a second server was spawned while the first was starting")
-	require.NoFileExists(t, filepath.Join(dir, "start.pid"), "a server that answered is no longer starting")
+	require.Zero(t, starts.Load(), "a server was spawned while another was starting")
 }
 
-// A recorded start whose process is gone is not waited for: the client
-// spawns a replacement.
+// A server that died before listening released the starting lock with
+// its process, so whatever now holds its pid cannot keep the next client
+// from spawning a replacement.
 func TestStartServerOnceReplacesDeadStart(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	marker := filepath.Join(dir, "start.pid")
-	require.NoError(t, os.WriteFile(marker, []byte(strconv.Itoa(reapedPID(t))), 0o600))
+	holdStartingLock(t, dir)()
 	hostURL := slowServer(t, 200*time.Millisecond)
 
 	var starts atomic.Int32
-	start := func() (int, error) {
+	start := func() error {
 		starts.Add(1)
-		return os.Getpid(), nil
+		return nil
 	}
 	require.NoError(t, startServerOnce(t.Context(), dir, hostURL, 5*time.Second, start))
 	require.Equal(t, int32(1), starts.Load())
-	require.NoFileExists(t, marker)
 }
 
-// reapedPID starts a process, waits for it, and returns the pid it held.
-func reapedPID(t *testing.T) int {
-	t.Helper()
-	exe, err := os.Executable()
+// Without the start lock concurrent clients would each spawn a server,
+// so a lock that cannot be taken fails the start and names the lock.
+func TestStartServerOnceFailsWithoutStartLock(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	startLock := filepath.Join(dir, startLockName)
+	require.NoError(t, os.Mkdir(startLock, 0o700))
+
+	start := func() error {
+		t.Fatal("a server was spawned without the start lock")
+		return nil
+	}
+	err := startServerOnce(t.Context(), dir, slowServer(t, time.Hour), time.Second, start)
+	require.ErrorContains(t, err, startLock)
+}
+
+// A server holds the starting lock until it listens, and only then.
+func TestListenStartingHoldsLockUntilListening(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	release := holdStartingLock(t, dir)
+	listen := func() (net.Listener, error) {
+		var lc net.ListenConfig
+		return lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
+	}
+
+	type result struct {
+		ln  net.Listener
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		ln, err := listenStarting(t.Context(), dir, listen)
+		done <- result{ln, err}
+	}()
+	select {
+	case <-done:
+		t.Fatal("the server listened while another server was starting")
+	case <-time.After(300 * time.Millisecond):
+	}
+	release()
+
+	res := <-done
+	require.NoError(t, res.err)
+	t.Cleanup(func() { _ = res.ln.Close() })
+	starting, err := serverStarting(dir)
 	require.NoError(t, err)
-	cmd := exec.CommandContext(t.Context(), exe, "-test.run=^$")
-	require.NoError(t, cmd.Start())
-	pid := cmd.Process.Pid
-	require.NoError(t, cmd.Wait())
-	return pid
+	require.False(t, starting, "a listening server no longer holds the starting lock")
 }

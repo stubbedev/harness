@@ -273,17 +273,18 @@ func (s *Server) Serve(ln net.Listener) error {
 	return s.h.Serve(ln)
 }
 
-// ListenAndServe starts the server and begins accepting connections.
-func (s *Server) ListenAndServe() error {
+// Listen binds the server's listener and starts its peers; Serve then
+// accepts connections on the listener.
+func (s *Server) Listen() (net.Listener, error) {
 	ln, removedStale, err := listen(s.network, s.Addr)
 	if err != nil {
-		return fmt.Errorf("failed to listen on %s: %w", s.Addr, err)
+		return nil, fmt.Errorf("failed to listen on %s: %w", s.Addr, err)
 	}
 	if removedStale && s.logger != nil {
 		s.logger.Warn("Removed stale socket before binding", "address", s.Addr)
 	}
 	s.startPeers(context.Background())
-	return s.Serve(ln)
+	return ln, nil
 }
 
 // Close force closes all listeners and connections.
