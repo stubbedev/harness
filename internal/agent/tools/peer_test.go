@@ -30,6 +30,8 @@ func peerFixture(t *testing.T) (sessionsDir, socket string) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 	t.Setenv(configDirEnv, dir)
+	t.Setenv(claudesession.SelfSocketEnv, "")
+	t.Setenv(claudesession.SelfTokenEnv, "")
 	return filepath.Join(dir, "sessions"), filepath.Join(dir, "inbox.sock")
 }
 

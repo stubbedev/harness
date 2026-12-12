@@ -53,7 +53,7 @@ func decode(t *testing.T, line string) map[string]any {
 }
 
 func TestSendDeliversOneUserFrame(t *testing.T) {
-	t.Parallel()
+	t.Setenv(SelfTokenEnv, "")
 	ln, socket := listenInbox(t)
 	lines := receive(t, ln)
 
@@ -94,7 +94,7 @@ func TestSendAuthenticatesWhenTheEnvironmentCarriesAToken(t *testing.T) {
 }
 
 func TestSendSanitizesTheSenderName(t *testing.T) {
-	t.Parallel()
+	t.Setenv(SelfTokenEnv, "")
 	ln, socket := listenInbox(t)
 	lines := receive(t, ln)
 
