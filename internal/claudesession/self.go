@@ -25,3 +25,8 @@ func SelfAddress() string {
 	}
 	return "uds:" + rec.Socket
 }
+
+// SelfToken is the peer token of the Claude Code session that started this
+// process, and empty outside one. A message carrying it authenticates as
+// that session's own hook or command.
+func SelfToken() string { return os.Getenv(SelfTokenEnv) }

@@ -124,6 +124,7 @@ func sendToPeer(ctx context.Context, params PeerParams) (fantasy.ToolResponse, e
 		From:      cmp.Or(claudesession.SelfAddress(), "harness"),
 		Text:      text,
 		SessionID: session.SessionID,
+		Token:     claudesession.SelfToken(),
 	}); err != nil {
 		return fantasy.NewTextErrorResponse(err.Error()), nil
 	}

@@ -12,7 +12,7 @@ import (
 
 func TestSelfAddressNamesThisProcessInbox(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv(configDirEnv, dir)
+	t.Setenv(ConfigDirEnv, dir)
 	require.Empty(t, SelfAddress(), "a process that publishes no record has no address")
 
 	sessions := filepath.Join(dir, "sessions")
@@ -31,7 +31,7 @@ func TestSelfAddressNamesThisProcessInbox(t *testing.T) {
 
 func TestSelfAddressIsEmptyForAnUnreadableRecord(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv(configDirEnv, dir)
+	t.Setenv(ConfigDirEnv, dir)
 	sessions := filepath.Join(dir, "sessions")
 	require.NoError(t, os.MkdirAll(sessions, 0o755))
 	record := filepath.Join(sessions, strconv.Itoa(os.Getpid())+".json")

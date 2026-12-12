@@ -16,22 +16,14 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/stubbedev/harness/internal/claudesession"
+	"github.com/stubbedev/harness/internal/claudesession/claudesessiontest"
 )
-
-// configDirEnv is Claude Code's own configuration directory variable, which
-// relocates the records the peers live in. The tool reads it unchanged.
-const configDirEnv = "CLAUDE_CONFIG_DIR"
 
 // peerFixture points discovery at a temporary record directory and returns
 // it with a socket path a fixture peer listens on.
 func peerFixture(t *testing.T) (sessionsDir, socket string) {
 	t.Helper()
-	dir, err := os.MkdirTemp("", "peers")
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	t.Setenv(configDirEnv, dir)
-	t.Setenv(claudesession.SelfSocketEnv, "")
-	t.Setenv(claudesession.SelfTokenEnv, "")
+	dir := claudesessiontest.Isolate(t)
 	return filepath.Join(dir, "sessions"), filepath.Join(dir, "inbox.sock")
 }
 
@@ -114,6 +106,23 @@ func TestPeerToolListsNothingWhenNoPeerIsLive(t *testing.T) {
 	out := runPeerTool(t, PeerParams{Action: "list"})
 
 	require.Equal(t, "No other agent sessions are live on this machine.", out)
+}
+
+func TestPeerToolAuthenticatesAsTheSessionThatStartedIt(t *testing.T) {
+	sessionsDir, socket := peerFixture(t)
+	t.Setenv(claudesession.SelfTokenEnv, "0123456789abcdef0123456789abcdef")
+	frames := listenPeer(t, socket)
+	publishPeer(t, sessionsDir, socket, "api-worker", "1.0.6")
+
+	out := runPeerTool(t, PeerParams{Action: "send", Address: "api-worker", Message: "hello"})
+
+	require.Contains(t, out, "Delivered to api-worker")
+	select {
+	case frame := <-frames:
+		require.Equal(t, map[string]any{"type": "auth", "token": "0123456789abcdef0123456789abcdef"}, frame)
+	case <-time.After(10 * time.Second):
+		t.Fatal("no frame arrived at the peer's inbox")
+	}
 }
 
 func TestPeerToolSendsToANamedPeer(t *testing.T) {

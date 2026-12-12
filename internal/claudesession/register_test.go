@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"github.com/stubbedev/harness/internal/sockettest"
 )
 
 func registerFixture(t *testing.T, opts RegisterOptions) *Registry {
@@ -21,7 +22,7 @@ func registerFixture(t *testing.T, opts RegisterOptions) *Registry {
 		opts.SessionsDir = t.TempDir()
 	}
 	if opts.SocketDir == "" {
-		opts.SocketDir = shortSocketDir(t)
+		opts.SocketDir = sockettest.Dir(t)
 	}
 	if opts.Name == "" {
 		opts.Name = "harness-test"
@@ -162,7 +163,7 @@ func TestCloseRemovesTheRecordAndTheSocket(t *testing.T) {
 	t.Parallel()
 	registry, err := Register(t.Context(), RegisterOptions{
 		SessionsDir: t.TempDir(),
-		SocketDir:   shortSocketDir(t),
+		SocketDir:   sockettest.Dir(t),
 		Name:        "harness-test",
 	})
 	require.NoError(t, err)
@@ -178,7 +179,7 @@ func TestCloseRemovesTheRecordAndTheSocket(t *testing.T) {
 
 func TestRegisterReplacesAStaleSocketFile(t *testing.T) {
 	t.Parallel()
-	socketDir := shortSocketDir(t)
+	socketDir := sockettest.Dir(t)
 	stale := filepath.Join(socketDir, "harness-"+strconv.Itoa(os.Getpid())+".sock")
 	require.NoError(t, os.WriteFile(stale, nil, 0o600))
 

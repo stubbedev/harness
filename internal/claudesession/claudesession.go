@@ -23,11 +23,11 @@ import (
 	"time"
 )
 
-// configDirEnv relocates Claude Code's configuration directory, which
-// holds the session records.
-const configDirEnv = "CLAUDE_CONFIG_DIR"
-
 const (
+	// ConfigDirEnv relocates Claude Code's configuration directory, which
+	// holds the session records.
+	ConfigDirEnv = "CLAUDE_CONFIG_DIR"
+
 	// SelfSocketEnv carries the inbox socket of the session whose
 	// process exported it, set for hooks and Bash commands.
 	SelfSocketEnv = "CLAUDE_CODE_MESSAGING_SOCKET"
@@ -56,7 +56,7 @@ func (s Session) IsHarness() bool { return s.Version == RecordVersion }
 
 // SessionsDir returns the directory holding the session records.
 func SessionsDir() (string, error) {
-	if dir := os.Getenv(configDirEnv); dir != "" {
+	if dir := os.Getenv(ConfigDirEnv); dir != "" {
 		return filepath.Join(dir, "sessions"), nil
 	}
 	home, err := os.UserHomeDir()

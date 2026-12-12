@@ -9,45 +9,26 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/require"
 	"github.com/stubbedev/harness/internal/claudesession"
+	"github.com/stubbedev/harness/internal/claudesession/claudesessiontest"
+	"github.com/stubbedev/harness/internal/sockettest"
 )
-
-// maxSocketPath is the shortest sun_path a platform this binds sockets on
-// allows, terminator included: 104 bytes on macOS, 108 on Linux.
-const maxSocketPath = 104
-
-// shortTempDir returns a directory short enough to hold a unix socket on
-// every platform: the sun_path a socket binds is 104 bytes on macOS, and
-// t.TempDir embeds the test name, which alone can leave no room for it.
-func shortTempDir(t *testing.T) string {
-	t.Helper()
-	dir, err := os.MkdirTemp("", "peers")
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	return dir
-}
 
 func claudeSessions(t *testing.T) (sessionsDir string, socket string) {
 	t.Helper()
-	configDir := shortTempDir(t)
-	t.Setenv(configDirEnvForTest, configDir)
-	t.Setenv(claudesession.SelfSocketEnv, "")
-	t.Setenv(claudesession.SelfTokenEnv, "")
+	configDir := claudesessiontest.Isolate(t)
 
 	sessionsDir = filepath.Join(configDir, "sessions")
 	require.NoError(t, os.MkdirAll(sessionsDir, 0o755))
 	socket = filepath.Join(configDir, "inbox.sock")
 	return sessionsDir, socket
 }
-
-// configDirEnvForTest is Claude Code's own configuration directory
-// variable; the package under test reads it unchanged.
-const configDirEnvForTest = "CLAUDE_CONFIG_DIR"
 
 // writeClaudeSession publishes a record the way another agent does: the
 // same fields, and a version that is not this implementation's.
@@ -93,11 +74,7 @@ func touchSocket(t *testing.T, socket string) {
 
 func listenInbox(t *testing.T, socket string) net.Listener {
 	t.Helper()
-	// 104 bytes is the shortest sun_path a platform this binds on allows,
-	// terminator included. A longer path fails as "invalid argument", which
-	// names neither the reason nor the limit.
-	require.LessOrEqual(t, len(socket), maxSocketPath,
-		"the socket path %s is %d bytes, over the %d a unix socket allows", socket, len(socket), maxSocketPath)
+	sockettest.RequireFits(t, socket)
 	var lc net.ListenConfig
 	ln, err := lc.Listen(t.Context(), "unix", socket)
 	require.NoError(t, err)
@@ -240,7 +217,7 @@ func TestPeersSendUnknownSessionFails(t *testing.T) {
 }
 
 func TestPeersSendSelfNeedsTheEnvironmentSocket(t *testing.T) {
-	t.Setenv(claudesession.SelfSocketEnv, "")
+	claudeSessions(t)
 
 	var out bytes.Buffer
 	peersSendCmd.SetOut(&out)
@@ -254,9 +231,11 @@ func TestPeersSendSelfNeedsTheEnvironmentSocket(t *testing.T) {
 }
 
 func TestPeersSendSelfDeliversToTheExportingSession(t *testing.T) {
-	socket := filepath.Join(shortTempDir(t), "self.sock")
+	claudeSessions(t)
+	socket := sockettest.Path(t, "self.sock")
 	ln := listenInbox(t, socket)
 	t.Setenv(claudesession.SelfSocketEnv, socket)
+	t.Setenv(claudesession.SelfTokenEnv, "0123456789abcdef0123456789abcdef")
 
 	received := make(chan []byte, 1)
 	go func() {
@@ -280,7 +259,11 @@ func TestPeersSendSelfDeliversToTheExportingSession(t *testing.T) {
 
 	select {
 	case raw := <-received:
-		require.Contains(t, string(raw), "reply text")
+		auth, frame, ok := strings.Cut(string(raw), "\n")
+		require.True(t, ok, "the auth line precedes the message")
+		require.JSONEq(t, `{"type":"auth","token":"0123456789abcdef0123456789abcdef"}`, auth,
+			"a message to the exporting session authenticates with the token it exported")
+		require.Contains(t, frame, "reply text")
 	case <-time.After(10 * time.Second):
 		t.Fatal("the session never received a message")
 	}

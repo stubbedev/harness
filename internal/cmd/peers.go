@@ -148,7 +148,7 @@ func runPeersSend(cmd *cobra.Command, args []string) error {
 	ctx, cancel := context.WithTimeout(cmd.Context(), peerSendTimeout)
 	defer cancel()
 
-	msg := claudesession.Message{From: senderAddress(), Text: text}
+	msg := claudesession.Message{From: senderAddress(), Text: text, Token: claudesession.SelfToken()}
 	target := args[0]
 
 	if peersSendSelf {

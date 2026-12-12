@@ -19,6 +19,7 @@ import (
 	"github.com/stubbedev/harness/internal/message"
 	"github.com/stubbedev/harness/internal/peer"
 	"github.com/stubbedev/harness/internal/session"
+	"github.com/stubbedev/harness/internal/sockettest"
 )
 
 // peerApp is one running instance in a two-instance test: a workspace with
@@ -122,10 +123,7 @@ func twoInstances(t *testing.T) (*peerApp, *peerApp) {
 	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
 
-	dir, err := os.MkdirTemp("", "peers")
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-
+	dir := sockettest.Dir(t)
 	return newPeerApp(t, ctx, dir, "asker"), newPeerApp(t, ctx, dir, "replier")
 }
 

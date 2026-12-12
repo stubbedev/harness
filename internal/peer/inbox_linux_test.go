@@ -14,15 +14,14 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/stubbedev/harness/internal/claudesession"
+	"github.com/stubbedev/harness/internal/sockettest"
 )
 
 // peerDirs returns the record and socket directories of a fixture: short
 // ones, since a unix socket path is bounded by the platform.
 func peerDirs(t *testing.T) (sessions, sockets string) {
 	t.Helper()
-	dir, err := os.MkdirTemp("", "peer")
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	dir := sockettest.Dir(t)
 	return filepath.Join(dir, "sessions"), filepath.Join(dir, "cc-socks")
 }
 

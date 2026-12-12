@@ -13,6 +13,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/stubbedev/harness/internal/backend"
+	"github.com/stubbedev/harness/internal/sockettest"
 )
 
 // peerServerFor builds a bare Server whose peer advertisement writes into
@@ -20,8 +21,9 @@ import (
 // state.
 func peerServerFor(t *testing.T) (*Server, string, string) {
 	t.Helper()
-	sessionsDir := filepath.Join(t.TempDir(), "sessions")
-	socketDir := filepath.Join(t.TempDir(), "cc-socks")
+	dir := sockettest.Dir(t)
+	sessionsDir := filepath.Join(dir, "sessions")
+	socketDir := filepath.Join(dir, "cc-socks")
 
 	srv := &Server{}
 	srv.backend = backend.New(context.Background(), nil, func() {})

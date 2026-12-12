@@ -53,7 +53,7 @@ func decode(t *testing.T, line string) map[string]any {
 }
 
 func TestSendDeliversOneUserFrame(t *testing.T) {
-	t.Setenv(SelfTokenEnv, "")
+	t.Parallel()
 	ln, socket := listenInbox(t)
 	lines := receive(t, ln)
 
@@ -77,12 +77,12 @@ func TestSendDeliversOneUserFrame(t *testing.T) {
 	require.NotNil(t, id)
 }
 
-func TestSendAuthenticatesWhenTheEnvironmentCarriesAToken(t *testing.T) {
-	t.Setenv(SelfTokenEnv, "0123456789abcdef0123456789abcdef")
+func TestSendAuthenticatesWhenTheMessageCarriesAToken(t *testing.T) {
+	t.Parallel()
 	ln, socket := listenInbox(t)
 	lines := receive(t, ln)
 
-	require.NoError(t, Send(t.Context(), socket, Message{From: "harness", Text: "hello"}))
+	require.NoError(t, Send(t.Context(), socket, Message{From: "harness", Text: "hello", Token: "0123456789abcdef0123456789abcdef"}))
 
 	got := waitFor(t, lines)
 	require.Len(t, got, 2)
@@ -94,7 +94,7 @@ func TestSendAuthenticatesWhenTheEnvironmentCarriesAToken(t *testing.T) {
 }
 
 func TestSendSanitizesTheSenderName(t *testing.T) {
-	t.Setenv(SelfTokenEnv, "")
+	t.Parallel()
 	ln, socket := listenInbox(t)
 	lines := receive(t, ln)
 

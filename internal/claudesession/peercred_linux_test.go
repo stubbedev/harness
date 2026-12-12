@@ -6,16 +6,16 @@ import (
 	"context"
 	"net"
 	"os"
-	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"github.com/stubbedev/harness/internal/sockettest"
 )
 
 func TestIdentifyPeerReadsThisProcess(t *testing.T) {
 	t.Parallel()
-	socket := filepath.Join(shortSocketDir(t), "peer.sock")
+	socket := sockettest.Path(t, "peer.sock")
 	var lc net.ListenConfig
 	listener, err := lc.Listen(t.Context(), "unix", socket)
 	require.NoError(t, err)

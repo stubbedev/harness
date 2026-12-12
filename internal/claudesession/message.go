@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 	"time"
 
@@ -31,6 +30,11 @@ type Message struct {
 	From      string
 	Text      string
 	SessionID string
+
+	// Token authenticates the sender to the inbox, which a Claude Code
+	// session hands its hooks and Bash commands as [SelfTokenEnv]. Empty
+	// sends no auth line.
+	Token string
 }
 
 type frame struct {
@@ -54,8 +58,7 @@ type authFrame struct {
 //
 // The connection opens only once every byte of the message is ready,
 // because a Claude Code inbox closes a connection that has not sent a
-// complete line within 30 seconds. When the environment carries a peer
-// token, as it does for hooks and Bash commands run by a session, the
+// complete line within 30 seconds. When msg carries a peer token, the
 // auth line goes first.
 func Send(ctx context.Context, socket string, msg Message) error {
 	if strings.TrimSpace(msg.Text) == "" {
@@ -78,8 +81,8 @@ func Send(ctx context.Context, socket string, msg Message) error {
 	if err != nil {
 		return err
 	}
-	if token := os.Getenv(SelfTokenEnv); token != "" {
-		auth, err := encode(authFrame{Type: authFrameType, Token: token})
+	if msg.Token != "" {
+		auth, err := encode(authFrame{Type: authFrameType, Token: msg.Token})
 		if err != nil {
 			return err
 		}
