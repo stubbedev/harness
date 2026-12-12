@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"context"
 	"os/exec"
 	"strings"
 	"testing"
@@ -16,18 +17,40 @@ func requireProgram(t *testing.T, name string) {
 	}
 }
 
+// editorCommand starts nvim detached from the user's own state: no
+// config, no ShaDa file and no swap file. Editors that share the user's
+// ShaDa file race to rewrite it on quit, and the loser stops at "Press
+// ENTER" instead of exiting.
+const editorCommand = "nvim -u NONE -i NONE -n"
+
+// openEditor starts the editor in r and returns its first screen.
+func openEditor(t *testing.T, r *ptyRunner) PTYResult {
+	t.Helper()
+	requireProgram(t, "nvim")
+	res, err := r.Type(t.Context(), editorCommand, 15)
+	require.NoError(t, err)
+	require.True(t, res.AltScreen, "editor should own the screen")
+	return res
+}
+
 // requireLeftAltScreen asserts that the full-screen program res came from
-// quits. A call returns once the screen settles, and a loaded machine can
-// leave the program quiet on screen past that window before it exits, so
-// the session is polled until it does rather than judged on res alone.
+// quits. A call returns once the screen settles, which can be before the
+// program exits, so the session is polled until the runner reports the
+// shell back or the deadline passes.
 func requireLeftAltScreen(t *testing.T, r *ptyRunner, res PTYResult) {
 	t.Helper()
-	for deadline := time.Now().Add(15 * time.Second); res.AltScreen && time.Now().Before(deadline); {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	screen := res.Output
+	for res.AltScreen && ctx.Err() == nil {
 		var err error
-		res, err = r.PollFor(t.Context(), 1)
+		res, err = r.PollFor(ctx, 1)
 		require.NoError(t, err)
+		if res.Output != "" {
+			screen = res.Output
+		}
 	}
-	require.False(t, res.AltScreen, "the full-screen program should have quit")
+	require.False(t, res.AltScreen, "the full-screen program should have quit; its screen:\n%s", screen)
 }
 
 // A full-screen program must be reported as running with its screen
@@ -36,16 +59,13 @@ func requireLeftAltScreen(t *testing.T, r *ptyRunner, res PTYResult) {
 // heuristic read as "the shell is back", so the exit-code sentinel was
 // typed into the editor and the call sat there until it timed out.
 func TestPtyRunner_EditorIsDrivenNotMistakenForAPrompt(t *testing.T) {
-	requireProgram(t, "nvim")
 	r := newTestRunner(t)
 
-	res, err := r.Type(t.Context(), "nvim -u NONE", 15)
-	require.NoError(t, err)
-	require.True(t, res.AltScreen, "editor should own the screen")
+	res := openEditor(t, r)
 	require.True(t, res.Running)
 	require.Nil(t, res.ExitCode, "a running editor has no exit code")
 
-	res, err = r.Type(t.Context(), "ihello from the harness", 10)
+	res, err := r.Type(t.Context(), "ihello from the harness", 10)
 	require.NoError(t, err)
 	require.Contains(t, res.Output, "hello from the harness", "typed text should appear on the rendered screen")
 
@@ -231,15 +251,11 @@ func TestTruncateOutputKeepsMoreTailThanHead(t *testing.T) {
 // shell is back the moment the editor is gone. The caller never says
 // which of the two it means.
 func TestPtyRunner_TypingGoesToWhateverIsRunning(t *testing.T) {
-	requireProgram(t, "nvim")
 	r := newTestRunner(t)
-
-	res, err := r.Type(t.Context(), "nvim -u NONE", 15)
-	require.NoError(t, err)
-	require.True(t, res.AltScreen)
+	openEditor(t, r)
 
 	// Looks like a command; is keystrokes for the editor.
-	res, err = r.Type(t.Context(), "iecho beside", 10)
+	res, err := r.Type(t.Context(), "iecho beside", 10)
 	require.NoError(t, err)
 	require.True(t, res.AltScreen, "the editor still has the terminal")
 	require.Contains(t, res.Output, "echo beside", "the text went into the buffer")
