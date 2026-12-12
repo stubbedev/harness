@@ -9,11 +9,13 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 	"github.com/stubbedev/harness/internal/sockettest"
+	"github.com/stubbedev/harness/internal/unixsock"
 )
 
 func registerFixture(t *testing.T, opts RegisterOptions) *Registry {
@@ -175,6 +177,23 @@ func TestCloseRemovesTheRecordAndTheSocket(t *testing.T) {
 	require.NoFileExists(t, registry.RecordPath())
 	require.NoFileExists(t, socket)
 	require.NoError(t, registry.Close(), "closing twice is safe")
+}
+
+func TestRegisterRejectsASocketDirTooLongToBind(t *testing.T) {
+	t.Parallel()
+	base := sockettest.Dir(t)
+	socketDir := filepath.Join(base, strings.Repeat("d", unixsock.MaxPath-len(base)))
+
+	_, err := Register(t.Context(), RegisterOptions{
+		SessionsDir: t.TempDir(),
+		SocketDir:   socketDir,
+		Name:        "harness-test",
+	})
+	require.Error(t, err)
+	socket := filepath.Join(socketDir, socketPrefix+strconv.Itoa(os.Getpid())+".sock")
+	require.ErrorContains(t, err, socket)
+	require.ErrorContains(t, err, strconv.Itoa(len(socket))+" bytes")
+	require.ErrorContains(t, err, "over the "+strconv.Itoa(unixsock.MaxPath))
 }
 
 func TestRegisterReplacesAStaleSocketFile(t *testing.T) {

@@ -1,7 +1,6 @@
 // Package sockettest provides directories a unix socket fixture can bind
 // in. t.TempDir embeds the test name, which alone can leave no room for a
-// socket path under the platform's sun_path limit, and an over-long path
-// fails with a bare "invalid argument" from the kernel.
+// socket path under the platform's limit ([unixsock.MaxPath]).
 package sockettest
 
 import (
@@ -10,11 +9,9 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-)
 
-// MaxPath is the shortest sun_path a platform this binds sockets on allows,
-// terminator included: 104 bytes on macOS and the BSDs, 108 on Linux.
-const MaxPath = 104
+	"github.com/stubbedev/harness/internal/unixsock"
+)
 
 // Dir returns a fresh directory directly under the system temp root,
 // removed when the test ends.
@@ -27,7 +24,7 @@ func Dir(tb testing.TB) string {
 }
 
 // Path returns the path of a socket called name in a fresh [Dir], and
-// fails the test when it does not fit under [MaxPath].
+// fails the test when it does not fit under [unixsock.MaxPath].
 func Path(tb testing.TB, name string) string {
 	tb.Helper()
 	socket := filepath.Join(Dir(tb), name)
@@ -40,6 +37,5 @@ func Path(tb testing.TB, name string) string {
 // report "invalid argument".
 func RequireFits(tb testing.TB, socket string) {
 	tb.Helper()
-	require.LessOrEqual(tb, len(socket), MaxPath,
-		"the socket path %s is %d bytes, over the %d a unix socket allows", socket, len(socket), MaxPath)
+	require.NoError(tb, unixsock.CheckPath(socket))
 }

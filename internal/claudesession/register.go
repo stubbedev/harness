@@ -19,6 +19,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/stubbedev/harness/internal/unixsock"
 )
 
 const (
@@ -167,9 +169,13 @@ func Register(ctx context.Context, opts RegisterOptions) (*Registry, error) {
 		return nil, err
 	}
 
+	socket := filepath.Join(socketDir, socketPrefix+strconv.Itoa(os.Getpid())+".sock")
+	if err := unixsock.CheckPath(socket); err != nil {
+		return nil, fmt.Errorf("failed to place the peer inbox socket in %s: %w", socketDir, err)
+	}
+
 	pruneLeftovers(sessionsDir, socketDir)
 
-	socket := filepath.Join(socketDir, socketPrefix+strconv.Itoa(os.Getpid())+".sock")
 	if err := removeStaleSocket(socket); err != nil {
 		return nil, err
 	}
