@@ -43,10 +43,11 @@ type shellDialect struct {
 	// there, which delivers them byte for byte at any size. Empty means
 	// the dialect has no answer and the block goes in as keystrokes.
 	sourceCmd string
-	// scriptName is the file name a command block is written as. The
-	// extension is part of how the shell chooses to run it, so it
-	// belongs to the dialect rather than the delivery.
-	scriptName string
+	// scriptPattern is the os.CreateTemp pattern a runner's command
+	// file is named from. The extension is part of how the shell
+	// chooses to run it, so it belongs to the dialect rather than the
+	// delivery.
+	scriptPattern string
 }
 
 // The exit marker and fence patterns are the same text in every dialect;
@@ -150,9 +151,9 @@ var posixDialect = shellDialect{
 		`HISTFILE=/dev/null; SAVEHIST=0; shopt -u histappend 2>/dev/null; ` +
 		`unsetopt share_history inc_append_history inc_append_history_time append_history 2>/dev/null; ` +
 		`PROMPT_COMMAND=""; RPS1=""; RPROMPT=""; PS2=""; PS1="$(printf '\033]133;A\007')"`,
-	promptHook: posixPromptHook,
-	sourceCmd:  `. '%s'`,
-	scriptName: "cmd.sh",
+	promptHook:    posixPromptHook,
+	sourceCmd:     `. '%s'`,
+	scriptPattern: "cmd-*.sh",
 }
 
 // powershellDialect drives Windows PowerShell and PowerShell Core.
@@ -186,8 +187,8 @@ var powershellDialect = shellDialect{
 		`$__n = 1; if ($null -ne $global:__harness_seq) { $__n = $global:__harness_seq + 1 }; $global:__harness_seq = $__n; ` +
 		`[IO.File]::WriteAllText($env:HARNESS_PROMPT_STATE, (@($__n, $__hc, "$($PWD.Path)") -join [char]9)) } catch { } }; ` +
 		`"$([char]27)]133;A$([char]7)" }`,
-	sourceCmd:  `. '%s'`,
-	scriptName: "cmd.ps1",
+	sourceCmd:     `. '%s'`,
+	scriptPattern: "cmd-*.ps1",
 }
 
 // cmdDialect drives cmd.exe. It is the thinnest of the three: cmd keeps
@@ -203,7 +204,7 @@ var cmdDialect = shellDialect{
 	historyOffCmd: "",
 	setupCmd:      `prompt $E]133;A$E\`,
 	sourceCmd:     `call "%s"`,
-	scriptName:    "cmd.bat",
+	scriptPattern: "cmd-*.bat",
 }
 
 // setupLines is the dialect's startup script as the lines to deliver:

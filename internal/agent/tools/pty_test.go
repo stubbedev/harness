@@ -16,6 +16,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/stubbedev/harness/internal/envvars"
 	"github.com/stubbedev/harness/internal/pubsub"
 	"github.com/stubbedev/harness/internal/question"
 	"github.com/stubbedev/harness/internal/term"
@@ -943,6 +944,30 @@ func TestPtyRunner_ZshUserShell(t *testing.T) {
 	require.Equal(t, "partial-zsh", res.Output)
 }
 
+// Command blocks are sourced from a file per runner: two runners under
+// the same registry key - every runner a test opens has the empty one,
+// and two test binaries share the scratch root - must not source each
+// other's commands, and closing a runner takes its file away.
+func TestPtyRunner_CommandFilePerRunner(t *testing.T) {
+	t.Setenv(envvars.ScratchDir, scratchRootForTest(t))
+	a, b := &ptyRunner{}, &ptyRunner{}
+
+	pathA, err := a.ensureCommandFile(posixDialect)
+	require.NoError(t, err)
+	pathB, err := b.ensureCommandFile(posixDialect)
+	require.NoError(t, err)
+	require.NotEqual(t, pathA, pathB, "runners under one key share a command file")
+	require.Equal(t, ".sh", filepath.Ext(pathA))
+
+	again, err := a.ensureCommandFile(posixDialect)
+	require.NoError(t, err)
+	require.Equal(t, pathA, again, "a runner keeps its command file across commands")
+
+	a.Close()
+	require.NoFileExists(t, pathA)
+	require.FileExists(t, pathB)
+}
+
 // A multiline command written straight into a line editor is mangled:
 // zle echoes each line as it arrives, then redisplays it, toggling
 // bracketed paste around every prompt - raw echo debris (blank lines,
@@ -954,6 +979,7 @@ func TestPtyRunner_ZshUserShellHeredoc(t *testing.T) {
 	if _, err := exec.LookPath("zsh"); err != nil {
 		t.Skip("zsh not installed")
 	}
+	t.Setenv("ZDOTDIR", t.TempDir())
 	r := newRunnerWithShell(t, "zsh")
 	requireSessionShell(t, r, "zsh")
 

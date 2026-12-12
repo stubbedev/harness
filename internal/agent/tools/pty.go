@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -559,6 +560,9 @@ type ptyRunner struct {
 	// reconciliation for the command rather than guessing it.
 	promptFile string
 	sentSeq    int
+	// commandFile is the file command blocks are sourced from (see
+	// sendSourced), created on first use.
+	commandFile string
 }
 
 var (
@@ -2671,22 +2675,48 @@ func runnerScratchKey(key string) string {
 // the block in the session's shell, so cd, environment and functions
 // set inside it persist exactly as if it had been typed.
 func (r *ptyRunner) sendSourced(s ptyTerminal, body string) ([]string, error) {
-	dir, err := ScratchDir(runnerScratchKey(r.key), "commands")
+	d := r.sourcing()
+	path, err := r.ensureCommandFile(d)
 	if err != nil {
 		return nil, err
 	}
-	d := r.sourcing()
-	path := filepath.Join(dir, d.scriptName)
-	if strings.ContainsAny(path, "'\"") {
-		return nil, fmt.Errorf("command file path %q cannot be quoted for the shell", path)
-	}
 	if err := os.WriteFile(path, []byte(body+"\n"), 0o600); err != nil {
-		return nil, fmt.Errorf("failed to write command file: %w", err)
+		return nil, fmt.Errorf("failed to write command file %s: %w", path, err)
 	}
 	line := fmt.Sprintf(d.sourceCmd, path)
 	echo := []string{line}
 	r.setState(func() { r.lastEcho = echo })
 	return echo, r.send(s, []byte(keystrokes(line)+term.Enter))
+}
+
+// ensureCommandFile returns the file this runner sources command blocks
+// from, creating it on first use. The name is unique to the runner, so
+// two runners - in this process or another Harness process, under the
+// same registry key or none - never write each other's commands.
+func (r *ptyRunner) ensureCommandFile(d shellDialect) (string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.commandFile != "" {
+		return r.commandFile, nil
+	}
+	dir, err := ScratchDir(runnerScratchKey(r.key), "commands")
+	if err != nil {
+		return "", err
+	}
+	f, err := os.CreateTemp(dir, d.scriptPattern)
+	if err != nil {
+		return "", fmt.Errorf("failed to create command file in %s: %w", dir, err)
+	}
+	path := f.Name()
+	if err := f.Close(); err != nil {
+		return "", fmt.Errorf("failed to create command file %s: %w", path, err)
+	}
+	if strings.ContainsAny(path, "'\"") {
+		_ = os.Remove(path)
+		return "", fmt.Errorf("command file path %q cannot be quoted for the shell", path)
+	}
+	r.commandFile = path
+	return path, nil
 }
 
 // sourcing is the dialect that says how to run a command block held in
@@ -3127,6 +3157,12 @@ func (r *ptyRunner) Close() {
 		r.session.Close()
 		r.session = nil
 		r.reflectSessionLocked()
+	}
+	if r.commandFile != "" {
+		if err := os.Remove(r.commandFile); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			slog.Warn("Failed to remove command file", "path", r.commandFile, "error", err)
+		}
+		r.commandFile = ""
 	}
 }
 
