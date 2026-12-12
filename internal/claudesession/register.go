@@ -307,13 +307,13 @@ func (r *Registry) Close() error {
 		// already closed socket is the state this call wants, not a
 		// failure.
 		if closeErr := r.listener.Close(); closeErr != nil && !errors.Is(closeErr, net.ErrClosed) {
-			err = closeErr
+			err = errors.Join(err, fmt.Errorf("failed to close the peer inbox %s: %w", r.socket, closeErr))
 		}
 		if removeErr := os.Remove(r.record); removeErr != nil && !errors.Is(removeErr, fs.ErrNotExist) {
-			err = fmt.Errorf("failed to remove the peer record %s: %w", r.record, removeErr)
+			err = errors.Join(err, fmt.Errorf("failed to remove the peer record %s: %w", r.record, removeErr))
 		}
-		if removeErr := os.Remove(r.socket); removeErr != nil && !errors.Is(removeErr, fs.ErrNotExist) && err == nil {
-			err = fmt.Errorf("failed to remove the peer socket %s: %w", r.socket, removeErr)
+		if removeErr := os.Remove(r.socket); removeErr != nil && !errors.Is(removeErr, fs.ErrNotExist) {
+			err = errors.Join(err, fmt.Errorf("failed to remove the peer socket %s: %w", r.socket, removeErr))
 		}
 	})
 	return err
@@ -333,7 +333,7 @@ func heartbeatOrDefault(interval time.Duration) time.Duration {
 func pruneLeftovers(sessionsDir, socketDir string) {
 	entries, err := os.ReadDir(socketDir)
 	if err != nil {
-		slog.Debug("Failed to list the peer socket directory", "dir", socketDir, "error", err)
+		slog.Warn("Failed to list the peer socket directory", "dir", socketDir, "error", err)
 	}
 	for _, entry := range entries {
 		pid, ok := socketOwnerPID(entry.Name())
@@ -342,13 +342,13 @@ func pruneLeftovers(sessionsDir, socketDir string) {
 		}
 		path := filepath.Join(socketDir, entry.Name())
 		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			slog.Debug("Failed to remove a stale peer socket", "path", path, "error", err)
+			slog.Warn("Failed to remove a stale peer socket", "path", path, "error", err)
 		}
 	}
 
 	records, err := os.ReadDir(sessionsDir)
 	if err != nil {
-		slog.Debug("Failed to list the peer session directory", "dir", sessionsDir, "error", err)
+		slog.Warn("Failed to list the peer session directory", "dir", sessionsDir, "error", err)
 	}
 	for _, entry := range records {
 		pid, ok := recordOwnerPID(entry.Name())
@@ -365,7 +365,7 @@ func pruneLeftovers(sessionsDir, socketDir string) {
 			continue
 		}
 		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			slog.Debug("Failed to remove a stale peer record", "path", path, "error", err)
+			slog.Warn("Failed to remove a stale peer record", "path", path, "error", err)
 		}
 	}
 }
@@ -405,7 +405,7 @@ func (r *Registry) beat() {
 			return
 		case <-ticker.C:
 			if err := r.write(); err != nil {
-				slog.Debug("Failed to refresh the peer record", "error", err)
+				slog.Warn("Failed to refresh the peer record", "error", err)
 			}
 		}
 	}
