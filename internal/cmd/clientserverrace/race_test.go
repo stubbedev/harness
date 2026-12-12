@@ -20,6 +20,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/stubbedev/harness/internal/envvars"
 )
 
 // readinessErrSubstr is the user-visible error string emitted by
@@ -36,6 +38,10 @@ const connectedSubstr = "no providers configured"
 const numClients = 8
 
 const cleanupGrace = 30 * time.Second
+
+// budgetWithoutDeadline bounds the run when go test sets no deadline
+// (-timeout 0), so a server that never comes up still fails the test.
+const budgetWithoutDeadline = 5 * time.Minute
 
 func TestClientServerSpawnRace(t *testing.T) {
 	if testing.Short() {
@@ -78,14 +84,33 @@ func TestClientServerSpawnRace(t *testing.T) {
 		}
 	}
 
+	// The race is in the spawn lock and the readiness probe, not in
+	// how fast a server starts: under a loaded machine a fresh server
+	// can take longer than the clients' default readiness budget. The
+	// clients wait on the server's readiness for as long as the test's
+	// own deadline allows, so the deadline is the only clock.
+	deadline, ok := t.Deadline()
+	if ok {
+		deadline = deadline.Add(-cleanupGrace)
+	} else {
+		deadline = time.Now().Add(budgetWithoutDeadline)
+	}
+	readyBudget := time.Until(deadline)
+	if readyBudget <= 0 {
+		t.Fatalf("no time left before the test deadline %s to wait for the server", deadline)
+	}
+	ctx, cancel := context.WithDeadline(t.Context(), deadline)
+	defer cancel()
+
 	env := []string{
 		"PATH=" + os.Getenv("PATH"),
-		"HARNESS_CLIENT_SERVER=1",
+		envvars.ClientServer + "=1",
+		envvars.ServerReadyTimeout + "=" + readyBudget.String(),
 		"XDG_CACHE_HOME=" + cacheHome,
 		"XDG_DATA_HOME=" + dataHome,
 		"XDG_CONFIG_HOME=" + configHome,
 		"HOME=" + homeDir,
-		"HARNESS_DISABLE_PROVIDER_AUTO_UPDATE=1",
+		envvars.DisableProviderAutoUpdate + "=1",
 	}
 
 	// Make sure no server is up before we start.
@@ -96,13 +121,6 @@ func TestClientServerSpawnRace(t *testing.T) {
 	// Always try to shut down any server we spawned, regardless of
 	// outcome.
 	t.Cleanup(func() { shutdownServer(t, socketPath) })
-
-	ctx := t.Context()
-	if deadline, ok := t.Deadline(); ok {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithDeadline(ctx, deadline.Add(-cleanupGrace))
-		defer cancel()
-	}
 
 	type result struct {
 		idx    int
