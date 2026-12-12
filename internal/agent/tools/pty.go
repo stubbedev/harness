@@ -2315,9 +2315,10 @@ type promptState struct {
 // share one, named in the environment the hook reads. The nil return
 // means this session runs without a side channel - a shell whose
 // dialect has no hook - and every reconciliation that would read it
-// answers no instead. Callers hold the state lock.
+// answers no instead. The previous generation's file is deleted.
+// Callers hold the state lock.
 func (r *ptyRunner) openPromptState() []string {
-	r.promptFile = ""
+	removeRunnerFile(&r.promptFile)
 	r.sentSeq = 0
 	dir, err := ScratchDir(runnerScratchKey(r.key), "prompt-state")
 	if err != nil {
@@ -3158,12 +3159,20 @@ func (r *ptyRunner) Close() {
 		r.session = nil
 		r.reflectSessionLocked()
 	}
-	if r.commandFile != "" {
-		if err := os.Remove(r.commandFile); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			slog.Warn("Failed to remove command file", "path", r.commandFile, "error", err)
-		}
-		r.commandFile = ""
+	removeRunnerFile(&r.commandFile)
+	removeRunnerFile(&r.promptFile)
+}
+
+// removeRunnerFile deletes the scratch file *path names, if any, and
+// clears *path so the runner no longer refers to it.
+func removeRunnerFile(path *string) {
+	if *path == "" {
+		return
 	}
+	if err := os.Remove(*path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		slog.Warn("Failed to remove runner scratch file", "path", *path, "error", err)
+	}
+	*path = ""
 }
 
 // cwdIfMoved returns cwd when it differs from the directory the model was

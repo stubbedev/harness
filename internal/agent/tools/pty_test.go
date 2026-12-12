@@ -968,6 +968,28 @@ func TestPtyRunner_CommandFilePerRunner(t *testing.T) {
 	require.FileExists(t, pathB)
 }
 
+// Each shell generation gets its own prompt-state file: opening the
+// next one deletes the last, and closing the runner deletes the current
+// one, so a long-lived process does not accumulate a file per shell.
+func TestPtyRunner_PromptStateFileRemoved(t *testing.T) {
+	t.Setenv(envvars.ScratchDir, scratchRootForTest(t))
+	r := &ptyRunner{}
+
+	require.NotEmpty(t, r.openPromptState())
+	first := r.promptFile
+	require.FileExists(t, first)
+
+	require.NotEmpty(t, r.openPromptState())
+	second := r.promptFile
+	require.NotEqual(t, first, second, "each shell generation gets a fresh file")
+	require.NoFileExists(t, first)
+	require.FileExists(t, second)
+
+	r.Close()
+	require.NoFileExists(t, second)
+	require.Empty(t, r.promptFile)
+}
+
 // A multiline command written straight into a line editor is mangled:
 // zle echoes each line as it arrives, then redisplays it, toggling
 // bracketed paste around every prompt - raw echo debris (blank lines,
