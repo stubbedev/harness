@@ -76,8 +76,8 @@ func TestRegisterPublishesALiveRecord(t *testing.T) {
 
 	// The identity a peer validates the record against must be the one it
 	// computes for this pid, or the record is dropped as a leftover.
-	domain, start, ok := processIdentity()
-	require.True(t, ok)
+	domain, start, err := processIdentity()
+	require.NoError(t, err)
 	require.Equal(t, start, rec["procStart"])
 	require.Equal(t, domain, rec["pidDomain"])
 

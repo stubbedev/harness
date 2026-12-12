@@ -124,33 +124,12 @@ type Registry struct {
 	budget *deliveryBudget
 }
 
-// Supported reports whether this platform carries the process identity a
-// peer validates a record against. Registration is a no-op where it does
-// not, rather than writing a record every peer would ignore.
-func Supported() bool {
-	_, _, ok := processIdentity()
-	return ok
-}
-
-// SupportReason explains why [Supported] is false, and is empty where
-// registration works. A caller reports it, so a machine without peer
-// registration says so instead of looking merely quiet.
-func SupportReason() string {
-	if Supported() {
-		return ""
-	}
-	reason := unsupportedIdentityReason()
-	if reason == "" {
-		reason = "this platform does not expose a process identity a peer accepts"
-	}
-	return reason
-}
-
 // Register binds an inbox socket and publishes the record that points at
 // it. The returned Registry answers peers until [Registry.Close].
 func Register(ctx context.Context, opts RegisterOptions) (*Registry, error) {
-	if !Supported() {
-		return nil, errors.New("cross-session registration is unavailable: " + SupportReason())
+	pidDomain, procStart, err := processIdentity()
+	if err != nil {
+		return nil, fmt.Errorf("cross-session registration is unavailable: %w", err)
 	}
 
 	sessionsDir := opts.SessionsDir
@@ -192,7 +171,6 @@ func Register(ctx context.Context, opts RegisterOptions) (*Registry, error) {
 		return nil, fmt.Errorf("failed to restrict the peer inbox socket %s: %w", socket, chmodErr)
 	}
 
-	pidDomain, procStart, _ := processIdentity()
 	r := &Registry{
 		name:      normalizeSender(opts.Name),
 		socket:    socket,

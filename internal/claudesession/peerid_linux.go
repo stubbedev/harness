@@ -4,6 +4,7 @@ package claudesession
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -14,41 +15,56 @@ import (
 	"github.com/stubbedev/harness/internal/procstart"
 )
 
+// machineIDPaths are where the machine id is read from, most preferred
+// first, the order a Claude Code session tries them in.
+var machineIDPaths = []string{"/etc/machine-id", "/var/lib/dbus/machine-id"}
+
 // processIdentity reports the two values a peer validates a record
 // against: the pid domain the process belongs to, and the process start
 // time. Both are read the way a Claude Code session reads them, because
 // the peer compares the strings it computed with the ones written here.
-func processIdentity() (domain, start string, ok bool) {
-	domain, domainOK := readPIDDomain()
-	if !domainOK {
-		return "", "", false
-	}
-	started, err := procstart.Read(os.Getpid())
-	if err != nil {
-		return "", "", false
-	}
-	return domain, started.String(), true
+func processIdentity() (pidDomain, procStart string, err error) {
+	return readIdentity(machineIDPaths, "/proc/self/ns/pid", os.Getpid())
 }
 
-// pidDomain identifies the pid namespace this process lives in, so two
-// machines sharing a socket directory cannot mistake each other's pids.
-func readPIDDomain() (string, bool) {
-	machineID, err := os.ReadFile("/etc/machine-id")
+func readIdentity(machineIDPaths []string, pidNamespaceLink string, pid int) (pidDomain, procStart string, err error) {
+	pidDomain, err = readPIDDomain(machineIDPaths, pidNamespaceLink)
 	if err != nil {
-		if machineID, err = os.ReadFile("/var/lib/dbus/machine-id"); err != nil {
-			return "", false
+		return "", "", err
+	}
+	started, err := procstart.Read(pid)
+	if err != nil {
+		return "", "", err
+	}
+	return pidDomain, started.String(), nil
+}
+
+// readPIDDomain identifies the pid namespace this process lives in, so
+// two machines sharing a socket directory cannot mistake each other's
+// pids.
+func readPIDDomain(machineIDPaths []string, pidNamespaceLink string) (string, error) {
+	machineID, err := readMachineID(machineIDPaths)
+	if err != nil {
+		return "", err
+	}
+	ns, err := os.Readlink(pidNamespaceLink)
+	if err != nil {
+		return "", fmt.Errorf("reading the pid namespace: %w", err)
+	}
+	return fmt.Sprintf("linux:%s:%s", machineID, ns), nil
+}
+
+func readMachineID(paths []string) (string, error) {
+	errs := make([]error, 0, len(paths))
+	for _, path := range paths {
+		machineID, err := os.ReadFile(path)
+		if err == nil {
+			return strings.TrimSpace(string(machineID)), nil
 		}
+		errs = append(errs, err)
 	}
-	ns, err := os.Readlink("/proc/self/ns/pid")
-	if err != nil {
-		return "", false
-	}
-	return fmt.Sprintf("linux:%s:%s", strings.TrimSpace(string(machineID)), ns), true
+	return "", fmt.Errorf("reading the machine id: %w", errors.Join(errs...))
 }
-
-// unsupportedIdentityReason explains why registration is unavailable. On
-// Linux it never is, so this is empty.
-func unsupportedIdentityReason() string { return "" }
 
 // socketDirCandidates lists the directories a Claude Code session accepts
 // for an inbox socket, most preferred first.

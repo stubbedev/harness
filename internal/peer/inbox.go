@@ -78,10 +78,6 @@ func Advertise(ctx context.Context, target Target, opts Options) (*Inbox, error)
 	if opts.Disabled {
 		return nil, errors.New("peer registration is disabled in the configuration")
 	}
-	if reason := claudesession.SupportReason(); reason != "" {
-		return nil, errors.New(reason)
-	}
-
 	snapshot := target.Snapshot()
 	registry, err := claudesession.Register(ctx, claudesession.RegisterOptions{
 		Name:        snapshot.Name,
@@ -90,7 +86,7 @@ func Advertise(ctx context.Context, target Target, opts Options) (*Inbox, error)
 		SocketDir:   opts.SocketDir,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("failed to publish the peer record: %w", err)
+		return nil, fmt.Errorf("failed to register as a peer: %w", err)
 	}
 
 	inbox := &Inbox{target: target, registry: registry}
