@@ -116,7 +116,7 @@ func TestStartServerOnceReplacesDeadStart(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	holdStartingLock(t, dir)()
-	hostURL := slowServer(t, 200*time.Millisecond)
+	hostURL := slowServer(t, time.Second)
 
 	var starts atomic.Int32
 	start := func() error {
