@@ -4509,8 +4509,10 @@ func (m *UI) sendReadyMessage(content string, attachments ...message.Attachment)
 	if willQueue {
 		m.appendQueuedPrompt(content)
 	}
-	// A new turn supersedes any lingering retry notice.
+	// A new turn supersedes any lingering retry notice, and the last
+	// turn's error is stale once the user acts on it.
 	m.clearRetryNotice()
+	m.status.ClearError()
 	stopDone := m.stopDone
 	cmds = append(cmds, func() tea.Msg {
 		awaitStop(stopDone)

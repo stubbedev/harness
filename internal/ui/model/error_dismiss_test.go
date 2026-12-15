@@ -52,3 +52,37 @@ func TestDismissKeyFallsThroughWithNoError(t *testing.T) {
 	typeText(m, "x")
 	require.Equal(t, "x", m.textarea.Value(), "with nothing to dismiss the key is typed")
 }
+
+// TestNewPromptClearsPinnedError pins #268: once the user sends the next
+// prompt the last turn's error is stale, so the lane is empty while the
+// new turn runs, and a failure of that turn pins its own error again.
+func TestNewPromptClearsPinnedError(t *testing.T) {
+	pinTTLs(t)
+	m, ws := newErrorLaneUI(t)
+	ws.agentBusy = true
+
+	m.textarea.SetValue("continue")
+	pressKey(t, m, tea.KeyEnter)
+
+	require.Len(t, ws.runs, 1, "the prompt starts a new turn")
+	require.True(t, m.isAgentBusy(), "the new turn is running")
+	require.False(t, m.status.HasError(), "the new turn must not show the last turn's error")
+
+	reportFailure(t, m)
+}
+
+// TestQueuedPromptClearsPinnedError pins the queued half of #268: a
+// prompt sent behind a running turn acts on the error just the same.
+func TestQueuedPromptClearsPinnedError(t *testing.T) {
+	pinTTLs(t)
+	m, ws := newErrorLaneUI(t)
+	ws.agentBusy = true
+	warmCaches(m, true)
+
+	m.textarea.SetValue("continue")
+	pressKey(t, m, tea.KeyEnter)
+
+	require.Len(t, ws.runs, 1, "the prompt is handed to the agent")
+	require.True(t, m.isAgentBusy(), "the prompt waits behind the running turn")
+	require.False(t, m.status.HasError(), "a queued prompt must clear the last turn's error")
+}

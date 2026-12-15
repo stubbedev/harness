@@ -184,8 +184,9 @@ func (s *Status) ExpireInfoMsg(generation uint64) {
 }
 
 // SetError pins an error in the sticky lane. It carries no TTL and no
-// generation: only DismissError or the next successful turn removes it,
-// which is what makes the last failure recoverable instead of lost.
+// generation: only DismissError, the next prompt or the next successful
+// turn removes it, which is what makes the last failure recoverable
+// instead of lost.
 func (s *Status) SetError(msg util.InfoMsg) {
 	msg.Type = util.InfoTypeError
 	msg.TTL = 0
