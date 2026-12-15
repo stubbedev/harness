@@ -82,10 +82,22 @@ func Discover() ([]Session, error) {
 // still exists, so records left behind by a session that exited
 // uncleanly are skipped rather than reported.
 func DiscoverIn(dir string) ([]Session, error) {
-	entries, err := os.ReadDir(dir)
+	f, err := os.Open(dir)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to read Claude Code session directory %s: %w", dir, err)
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("failed to read Claude Code session directory %s: %w", dir, err)
+	}
+	if !info.IsDir() {
+		return nil, fmt.Errorf("failed to read Claude Code session directory %s: %s is not a directory", dir, dir)
+	}
+	entries, err := f.ReadDir(-1)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read Claude Code session directory %s: %w", dir, err)
 	}

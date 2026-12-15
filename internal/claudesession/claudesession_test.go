@@ -71,6 +71,15 @@ func TestDiscoverInMissingDirectoryIsEmpty(t *testing.T) {
 	require.Empty(t, sessions)
 }
 
+func TestDiscoverInRejectsAPathThatIsNotADirectory(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "sessions")
+	require.NoError(t, os.WriteFile(path, nil, 0o600))
+
+	_, err := DiscoverIn(path)
+	require.ErrorContains(t, err, path+" is not a directory")
+}
+
 func TestDiscoverInSkipsRecordsWithoutLiveSocket(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
