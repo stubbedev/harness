@@ -2530,6 +2530,12 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 		return m.handleDialogMsg(msg)
 	}
 
+	// The dismiss key drops a pinned error wherever focus is; with no
+	// error showing it falls through to whatever else the key means.
+	if key.Matches(msg, m.keyMap.DismissError) && m.status.DismissError() {
+		return nil
+	}
+
 	// Tab always toggles focus between editor and chat, even when
 	// an inline editor is active. This lets users collapse the
 	// question form to view chat.
