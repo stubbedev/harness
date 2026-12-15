@@ -88,11 +88,16 @@ func reportDraftCosts() {
 
 	// bytesPerOp reports the bytes one call allocates. A benchmark
 	// inserts into the draft it measured, so each measurement starts
-	// from its own editor.
+	// from its own editor. Building that editor is not part of the
+	// measurement: the benchmark runs a fast closure hundreds of times
+	// and a slow one a handful, and dividing the fixture's allocations
+	// by those counts charged the slower measurement more, which made
+	// the editor side read as whole-draft copies on a slow runner.
 	bytesPerOp := func(name string, fn func(*UI)) {
 		result := testing.Benchmark(func(b *testing.B) {
 			b.ReportAllocs()
 			u := newUI()
+			b.ResetTimer()
 			for range b.N {
 				fn(u)
 			}
