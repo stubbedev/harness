@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -223,16 +224,21 @@ func TestRequestTimeoutErrorMessages(t *testing.T) {
 
 	err := &requestTimeoutError{timeout: time.Second}
 	require.Equal(t, "LLM request timed out after 1s", err.Error())
+	require.True(t, err.IsRetryable())
 	require.Contains(t, err.userMessage(), "1s")
-	require.Contains(t, err.userMessage(), "request-timeout")
+	require.Contains(t, err.userMessage(), "provider or network stopped responding")
+	require.NotContains(t, err.userMessage(), "request-timeout")
 
 	err.cause = context.DeadlineExceeded
 	require.Equal(t, "LLM request timed out after 1s: context deadline exceeded", err.Error())
 
 	idle := &requestTimeoutError{timeout: 2 * time.Second, idle: true}
 	require.Equal(t, "LLM stream received no data for 2s", idle.Error())
-	require.Contains(t, idle.userMessage(), "stopped sending data for 2s")
-	require.Contains(t, idle.userMessage(), "request-timeout")
+	require.True(t, idle.IsRetryable())
+	require.Contains(t, idle.userMessage(), "provider or network stopped responding")
+	require.Contains(t, idle.userMessage(), "2s")
+	require.NotContains(t, idle.userMessage(), "stopped sending data")
+	require.NotContains(t, idle.userMessage(), "request-timeout")
 }
 
 // timeoutOnlyModel streams a single error part shaped exactly like the one
@@ -249,8 +255,9 @@ func (m *timeoutOnlyModel) Stream(context.Context, fantasy.Call) (fantasy.Stream
 }
 
 // TestRequestTimeoutRunFinishMessage pins what the user sees when a request
-// exhausts its timeout: a "Request timed out" finish that names the elapsed
-// budget and how to change it, instead of a bare provider error.
+// exhausts its timeout: a "Request timed out" finish that reports the
+// provider or network stopped responding, without blaming the model or
+// advertising a longer request_timeout as the fix.
 func TestRequestTimeoutRunFinishMessage(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("skipping on windows for now")
@@ -286,8 +293,10 @@ func TestRequestTimeoutRunFinishMessage(t *testing.T) {
 	require.NotNil(t, finish, "the assistant message should carry a finish part")
 	require.Equal(t, message.FinishReasonError, finish.Reason)
 	require.Equal(t, "Request timed out", finish.Message)
-	require.Contains(t, finish.Details, "stopped sending data for 1s")
-	require.Contains(t, finish.Details, "request-timeout")
+	require.Contains(t, finish.Details, "provider or network stopped responding")
+	require.Contains(t, finish.Details, "1s")
+	require.NotContains(t, finish.Details, "stopped sending data")
+	require.NotContains(t, finish.Details, "request-timeout")
 }
 
 // TestRequestTimeoutModel_PingsKeepToolCallAlive reproduces the stall of
@@ -559,6 +568,168 @@ func TestIdleTimer_BudgetPausesAcrossSuspend(t *testing.T) {
 
 	clock.advanceAwake(time.Second)
 	require.Equal(t, 1, fired)
+}
+
+// timeoutThenAnswerModel stalls each stream until its request timeout
+// cancels the context, like a silent network loss, for the first failures
+// attempts, then answers. retryHint wraps the timeout in a transient
+// ProviderError with a short retry-after so agent-level tests exercise the
+// full retry loop without waiting the default five-second backoff.
+type timeoutThenAnswerModel struct {
+	fakeLanguageModel
+	failures  int
+	retryHint bool
+	calls     atomic.Int32
+}
+
+func (m *timeoutThenAnswerModel) Stream(ctx context.Context, _ fantasy.Call) (fantasy.StreamResponse, error) {
+	attempt := int(m.calls.Add(1))
+	if attempt <= m.failures {
+		return func(yield func(fantasy.StreamPart) bool) {
+			<-ctx.Done()
+			err := ctx.Err()
+			if m.retryHint {
+				err = &fantasy.ProviderError{
+					Title:           "request timeout",
+					Message:         "provider stopped responding",
+					TransientError:  true,
+					ResponseHeaders: map[string]string{"retry-after-ms": "1"},
+					Cause:           context.Cause(ctx),
+				}
+			}
+			yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeError, Error: err})
+		}, nil
+	}
+	return func(yield func(fantasy.StreamPart) bool) {
+		if !yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeTextStart, ID: "1"}) {
+			return
+		}
+		if !yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeTextDelta, ID: "1", Delta: "recovered"}) {
+			return
+		}
+		if !yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeTextEnd, ID: "1"}) {
+			return
+		}
+		yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeFinish, FinishReason: fantasy.FinishReasonStop})
+	}, nil
+}
+
+// TestRequestTimeoutModel_RetriesOwnTimeout proves a timeout harness imposed
+// while the parent context is alive is retried through the normal retry loop,
+// with a fresh attempt completing the stream.
+func TestRequestTimeoutModel_RetriesOwnTimeout(t *testing.T) {
+	t.Parallel()
+
+	inner := &timeoutThenAnswerModel{failures: 2}
+	model := newRequestTimeoutModel(inner, 15*time.Millisecond)
+	var retries int
+	retry := fantasy.RetryWithExponentialBackoffRespectingRetryHeaders[string](fantasy.RetryOptions{
+		MaxRetries:     2,
+		InitialDelayIn: time.Millisecond,
+		BackoffFactor:  1,
+		OnRetry: func(*fantasy.ProviderError, time.Duration) {
+			retries++
+		},
+	})
+
+	got, err := retry(t.Context(), func() (string, error) {
+		stream, err := model.Stream(t.Context(), fantasy.Call{})
+		if err != nil {
+			return "", err
+		}
+		var text string
+		for part := range stream {
+			if part.Error != nil {
+				return "", part.Error
+			}
+			text += part.Delta
+		}
+		return text, nil
+	})
+	require.NoError(t, err)
+	require.Equal(t, "recovered", got)
+	require.Equal(t, 3, int(inner.calls.Load()), "Stream must be called max_retries+1 times")
+	require.Equal(t, 2, retries, "OnRetry must fire for each retry")
+}
+
+// TestRequestTimeoutModel_ParentCancelIsNotRetried proves a user stop still
+// aborts immediately instead of triggering a retry.
+func TestRequestTimeoutModel_ParentCancelIsNotRetried(t *testing.T) {
+	t.Parallel()
+
+	inner := &timeoutThenAnswerModel{failures: 10}
+	model := newRequestTimeoutModel(inner, time.Minute)
+	var retries int
+	retry := fantasy.RetryWithExponentialBackoffRespectingRetryHeaders[struct{}](fantasy.RetryOptions{
+		MaxRetries:     3,
+		InitialDelayIn: time.Millisecond,
+		BackoffFactor:  1,
+		OnRetry: func(*fantasy.ProviderError, time.Duration) {
+			retries++
+		},
+	})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go func() {
+		time.Sleep(10 * time.Millisecond)
+		cancel()
+	}()
+
+	_, err := retry(ctx, func() (struct{}, error) {
+		stream, err := model.Stream(ctx, fantasy.Call{})
+		if err != nil {
+			return struct{}{}, err
+		}
+		for part := range stream {
+			if part.Error != nil {
+				return struct{}{}, part.Error
+			}
+		}
+		return struct{}{}, nil
+	})
+	require.ErrorIs(t, err, context.Canceled)
+	var timeoutErr *requestTimeoutError
+	require.NotErrorAs(t, err, &timeoutErr)
+	require.Equal(t, 1, int(inner.calls.Load()), "user cancellation must make one call")
+	require.Zero(t, retries, "user cancellation must not fire OnRetry")
+}
+
+// TestRequestTimeoutModel_ParentDeadlineIsNotRetried proves only the harness's
+// own request timeout is retryable; an outer deadline still aborts at once.
+func TestRequestTimeoutModel_ParentDeadlineIsNotRetried(t *testing.T) {
+	t.Parallel()
+
+	inner := &timeoutThenAnswerModel{failures: 10}
+	model := newRequestTimeoutModel(inner, time.Minute)
+	var retries int
+	retry := fantasy.RetryWithExponentialBackoffRespectingRetryHeaders[struct{}](fantasy.RetryOptions{
+		MaxRetries:     3,
+		InitialDelayIn: time.Millisecond,
+		BackoffFactor:  1,
+		OnRetry: func(*fantasy.ProviderError, time.Duration) {
+			retries++
+		},
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond)
+	defer cancel()
+
+	_, err := retry(ctx, func() (struct{}, error) {
+		stream, err := model.Stream(ctx, fantasy.Call{})
+		if err != nil {
+			return struct{}{}, err
+		}
+		for part := range stream {
+			if part.Error != nil {
+				return struct{}{}, part.Error
+			}
+		}
+		return struct{}{}, nil
+	})
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	var timeoutErr *requestTimeoutError
+	require.NotErrorAs(t, err, &timeoutErr)
+	require.Equal(t, 1, int(inner.calls.Load()), "parent deadline must make one call")
+	require.Zero(t, retries, "parent deadline must not fire OnRetry")
 }
 
 func TestRequestTimeoutModel_StreamSurvivesSuspend(t *testing.T) {

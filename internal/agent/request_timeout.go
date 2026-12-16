@@ -36,14 +36,20 @@ func (e *requestTimeoutError) Error() string {
 
 func (e *requestTimeoutError) Unwrap() error { return e.cause }
 
-// userMessage explains the timeout in the UI, including how long the request
-// ran before giving up and how to change the limit.
+// IsRetryable reports that a timeout harness imposed while the parent
+// context was still alive is a transient failure worth retrying on a fresh
+// connection. A parent cancellation never produces this error type.
+func (e *requestTimeoutError) IsRetryable() bool { return true }
+
+// userMessage explains the timeout in the UI. A timeout only fires after
+// retries are exhausted (or disabled), so it reports the provider or network
+// failing to respond rather than blaming the model or suggesting a longer
+// limit.
 func (e *requestTimeoutError) userMessage() string {
-	hint := "Increase the limit with \"option request-timeout SECONDS\" or set it to 0 to disable the timeout."
 	if e.idle {
-		return fmt.Sprintf("The model stopped sending data for %s. %s", e.timeout, hint)
+		return fmt.Sprintf("The provider or network stopped responding: no data was received for %s.", e.timeout)
 	}
-	return fmt.Sprintf("The model did not respond within %s. %s", e.timeout, hint)
+	return fmt.Sprintf("The provider or network stopped responding within %s.", e.timeout)
 }
 
 // requestTimeoutModel wraps a [fantasy.LanguageModel] so requests are

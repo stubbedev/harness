@@ -176,7 +176,10 @@ func isAuthError(err *ProviderError) bool {
 }
 
 // RetryableError is an error that decides for itself whether its request is
-// worth retrying. An error that wraps a context error is never retried.
+// worth retrying. A [context.Canceled] in the chain is always an abort, but
+// an error that explicitly reports itself retryable is retried even when it
+// wraps [context.DeadlineExceeded] (for example a harness request timeout
+// that is worth retrying on a fresh connection).
 type RetryableError interface {
 	error
 	IsRetryable() bool
@@ -201,7 +204,17 @@ func isRetryableError(err error) bool {
 	return IsTransportError(err)
 }
 
-// isAbortError checks if the error is a context cancellation error.
+// isAbortError checks if the error is a context cancellation error. A
+// cancellation is always an abort, but an error that explicitly reports
+// itself retryable overrides a wrapped deadline: a request timeout imposed
+// by the caller of the model (rather than the request's parent context) is
+// a transient failure worth retrying.
 func isAbortError(err error) bool {
-	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+	if errors.Is(err, context.Canceled) {
+		return true
+	}
+	if retryableErr, ok := errors.AsType[RetryableError](err); ok && retryableErr.IsRetryable() {
+		return false
+	}
+	return errors.Is(err, context.DeadlineExceeded)
 }

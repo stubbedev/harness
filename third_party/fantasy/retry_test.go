@@ -67,6 +67,28 @@ func TestIsRetryableError(t *testing.T) {
 		if isRetryableError(err) {
 			t.Error("expected context.DeadlineExceeded to not be retryable")
 		}
+		if !isAbortError(err) {
+			t.Error("expected context.DeadlineExceeded to be an abort")
+		}
+	})
+
+	t.Run("retryable error wrapping context.DeadlineExceeded is not an abort", func(t *testing.T) {
+		t.Parallel()
+		err := selfRetryableError{retry: true, cause: context.DeadlineExceeded}
+		if !isRetryableError(err) {
+			t.Error("expected explicitly retryable timeout to be retryable")
+		}
+		if isAbortError(err) {
+			t.Error("expected explicitly retryable timeout not to abort")
+		}
+	})
+
+	t.Run("retryable error wrapping context.Canceled is still an abort", func(t *testing.T) {
+		t.Parallel()
+		err := selfRetryableError{retry: true, cause: context.Canceled}
+		if !isAbortError(err) {
+			t.Error("expected a wrapped user cancellation to abort")
+		}
 	})
 
 	t.Run("generic error is not retryable", func(t *testing.T) {
@@ -160,6 +182,41 @@ func TestRetryWithExponentialBackoff_ConnectionErrors(t *testing.T) {
 		}
 		if attempts != 1 {
 			t.Fatalf("expected 1 attempt (no retry), got %d", attempts)
+		}
+	})
+
+	t.Run("retries explicitly retryable deadline error", func(t *testing.T) {
+		t.Parallel()
+		attempts := 0
+		retries := 0
+		opts := RetryOptions{
+			MaxRetries:     2,
+			InitialDelayIn: 1 * time.Millisecond,
+			BackoffFactor:  2.0,
+			OnRetry: func(_ *ProviderError, _ time.Duration) {
+				retries++
+			},
+		}
+
+		retryFn := RetryWithExponentialBackoffRespectingRetryHeaders[int](opts)
+		result, err := retryFn(context.Background(), func() (int, error) {
+			attempts++
+			if attempts < 2 {
+				return 0, selfRetryableError{retry: true, cause: context.DeadlineExceeded}
+			}
+			return 42, nil
+		})
+		if err != nil {
+			t.Fatalf("expected no error, got %v", err)
+		}
+		if result != 42 {
+			t.Fatalf("expected result 42, got %d", result)
+		}
+		if attempts != 2 {
+			t.Fatalf("expected 2 attempts, got %d", attempts)
+		}
+		if retries != 1 {
+			t.Fatalf("expected 1 retry callback, got %d", retries)
 		}
 	})
 

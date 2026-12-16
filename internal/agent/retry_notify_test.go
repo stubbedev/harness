@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -250,4 +251,89 @@ func TestSessionAgentRun_ExhaustedRetriesToastOnce(t *testing.T) {
 		"exactly one per-attempt notice followed by one terminal error toast signal")
 	require.Equal(t, sess.ID, errNotice.SessionID)
 	require.Contains(t, errNotice.Message, "failed after 1 retry")
+}
+
+// TestSessionAgentRun_RequestTimeoutRetriesSeamlessly proves a silent
+// request timeout recovers on its own: the turn retries on fresh attempts
+// and completes without the user sending another prompt.
+func TestSessionAgentRun_RequestTimeoutRetriesSeamlessly(t *testing.T) {
+	t.Parallel()
+
+	env := testEnv(t)
+	broker := pubsub.NewBroker[notify.Notification]()
+	t.Cleanup(broker.Shutdown)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	sub := broker.Subscribe(ctx)
+
+	inner := &timeoutThenAnswerModel{failures: 2, retryHint: true}
+	sa := retryNotifyAgent(env, newRequestTimeoutModel(inner, 15*time.Millisecond), broker, 2)
+
+	sess, err := env.sessions.Create(t.Context(), "timeout-recover")
+	require.NoError(t, err)
+
+	result, err := sa.Run(t.Context(), SessionAgentCall{SessionID: sess.ID, Prompt: "go"})
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	require.Equal(t, "recovered", result.Response.Content.Text())
+	require.Equal(t, 3, int(inner.calls.Load()), "Stream must be called max_retries+1 times")
+
+	deadline := time.After(5 * time.Second)
+	for attempt := 1; attempt <= 2; attempt++ {
+		select {
+		case ev := <-sub:
+			require.Equal(t, notify.TypeAgentRetrying, ev.Payload.Type)
+			require.Contains(t, ev.Payload.Message, "retrying in")
+			require.Contains(t, ev.Payload.Message, fmt.Sprintf("attempt %d", attempt))
+		case <-deadline:
+			t.Fatalf("timed out waiting for retry notification %d", attempt)
+		}
+	}
+
+	msgs, err := env.messages.List(t.Context(), sess.ID)
+	require.NoError(t, err)
+	userMsgs := 0
+	for _, msg := range msgs {
+		if msg.Role == message.User {
+			userMsgs++
+		}
+	}
+	require.Equal(t, 1, userMsgs, "the retried turn must not duplicate the user message")
+}
+
+// TestSessionAgentRun_RequestTimeoutExhaustedFinish proves that when the
+// retries run out the persisted finish reports the provider or network
+// stopped responding, without blaming model inactivity or advertising a
+// longer request_timeout.
+func TestSessionAgentRun_RequestTimeoutExhaustedFinish(t *testing.T) {
+	t.Parallel()
+
+	env := testEnv(t)
+	inner := &timeoutThenAnswerModel{failures: 10, retryHint: true}
+	sa := retryNotifyAgent(env, newRequestTimeoutModel(inner, 15*time.Millisecond), nil, 2)
+
+	sess, err := env.sessions.Create(t.Context(), "timeout-exhausted")
+	require.NoError(t, err)
+
+	_, err = sa.Run(t.Context(), SessionAgentCall{SessionID: sess.ID, Prompt: "go"})
+	require.Error(t, err)
+	require.Equal(t, 3, int(inner.calls.Load()), "Stream must be called max_retries+1 times")
+
+	msgs, err := env.messages.List(t.Context(), sess.ID)
+	require.NoError(t, err)
+	var finish *message.Finish
+	for _, msg := range msgs {
+		if msg.Role != message.Assistant {
+			continue
+		}
+		if part := msg.FinishPart(); part != nil {
+			finish = part
+		}
+	}
+	require.NotNil(t, finish, "the assistant message should carry a finish part")
+	require.Equal(t, message.FinishReasonError, finish.Reason)
+	require.Equal(t, "Request timed out", finish.Message)
+	require.Contains(t, finish.Details, "provider or network stopped responding")
+	require.NotContains(t, finish.Details, "stopped sending data")
+	require.NotContains(t, finish.Details, "request-timeout")
 }
