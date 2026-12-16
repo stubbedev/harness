@@ -87,30 +87,21 @@ func (c *eventCollector) snapshot() []pubsub.Event[Message] {
 	return out
 }
 
-func (c *eventCollector) reset() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.events = nil
-}
-
 func TestUpdate_DebouncesTextDeltas(t *testing.T) {
 	t.Parallel()
 
 	// Long-enough debounce that we can verify nothing flushes prematurely.
-	svc, sessionID := newTestService(t, WithDebounce(50*time.Millisecond))
-
-	subCtx, cancelSub := context.WithCancel(t.Context())
-	defer cancelSub()
-	sub := svc.Subscribe(subCtx)
-	collector := collect(subCtx, sub)
+	svc, sessionID := newTestService(t, WithDebounce(200*time.Millisecond))
 
 	msg, err := svc.Create(t.Context(), sessionID, CreateMessageParams{
 		Role: Assistant,
 	})
 	require.NoError(t, err)
-	// Drop the CreatedEvent emitted by Create.
-	time.Sleep(5 * time.Millisecond)
-	collector.reset()
+
+	subCtx, cancelSub := context.WithCancel(t.Context())
+	defer cancelSub()
+	sub := svc.Subscribe(subCtx)
+	collector := collect(subCtx, sub)
 
 	// Push 5 deltas inside a single debounce window.
 	for range 5 {
@@ -142,15 +133,13 @@ func TestUpdate_TerminalUpdatesFlushSynchronously(t *testing.T) {
 
 	svc, sessionID := newTestService(t, WithDebounce(time.Hour))
 
+	msg, err := svc.Create(t.Context(), sessionID, CreateMessageParams{Role: Assistant})
+	require.NoError(t, err)
+
 	subCtx, cancelSub := context.WithCancel(t.Context())
 	defer cancelSub()
 	sub := svc.Subscribe(subCtx)
 	collector := collect(subCtx, sub)
-
-	msg, err := svc.Create(t.Context(), sessionID, CreateMessageParams{Role: Assistant})
-	require.NoError(t, err)
-	time.Sleep(5 * time.Millisecond)
-	collector.reset()
 
 	// AddFinish makes the message terminal; Update must flush
 	// synchronously even with a 1-hour debounce.
