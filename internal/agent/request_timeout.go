@@ -137,6 +137,7 @@ func (s *streamToolState) observe(partType fantasy.StreamPartType, id string) {
 		s.open[id] = struct{}{}
 	case fantasy.StreamPartTypeToolInputEnd, fantasy.StreamPartTypeToolCall:
 		delete(s.open, id)
+	default:
 	}
 }
 
