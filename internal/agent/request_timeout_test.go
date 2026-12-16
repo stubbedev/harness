@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"runtime"
+	"sync"
 	"testing"
 	"time"
 
@@ -437,4 +438,156 @@ func TestRequestTimeoutCutOffToolCallResult(t *testing.T) {
 	require.Equal(t,
 		"Error: the tool was not run: the response ended before its arguments finished streaming (LLM stream received no data for 1s: context deadline exceeded)",
 		results[0].Content)
+}
+
+// suspendClock is an idleClock whose timers run on the wall clock, so a
+// suspend gap would fire them the instant the system wakes, while its
+// monotonic clock pauses across the suspend.
+type suspendClock struct {
+	mu     sync.Mutex
+	wall   time.Time
+	mono   time.Time
+	timers []*suspendTimer
+}
+
+type suspendTimer struct {
+	clock   *suspendClock
+	at      time.Time
+	fn      func()
+	stopped bool
+}
+
+func newSuspendClock() *suspendClock {
+	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	return &suspendClock{wall: start, mono: start}
+}
+
+func (c *suspendClock) now() (time.Time, time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.wall, c.mono
+}
+
+func (c *suspendClock) afterFunc(d time.Duration, f func()) timerHandle {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	t := &suspendTimer{clock: c, at: c.wall.Add(d), fn: f}
+	c.timers = append(c.timers, t)
+	return t
+}
+
+func (t *suspendTimer) Stop() bool {
+	t.clock.mu.Lock()
+	defer t.clock.mu.Unlock()
+	if t.stopped {
+		return false
+	}
+	t.stopped = true
+	return true
+}
+
+func (c *suspendClock) advanceAwake(d time.Duration) {
+	c.advance(d, d)
+}
+
+func (c *suspendClock) suspend(d time.Duration) {
+	c.advance(d, 0)
+}
+
+// advance moves both clocks and runs every timer whose wall deadline passed,
+// letting a callback arm its replacement before the next due timer runs.
+func (c *suspendClock) advance(wall, mono time.Duration) {
+	for {
+		c.mu.Lock()
+		c.wall = c.wall.Add(wall)
+		c.mono = c.mono.Add(mono)
+		wall, mono = 0, 0
+		now := c.wall
+		var due *suspendTimer
+		pending := c.timers[:0]
+		for _, t := range c.timers {
+			if t.stopped {
+				continue
+			}
+			if due == nil && !t.at.After(now) {
+				due = t
+				continue
+			}
+			pending = append(pending, t)
+		}
+		c.timers = pending
+		c.mu.Unlock()
+		if due == nil {
+			return
+		}
+		due.fn()
+	}
+}
+
+func TestIdleTimer_SuspendDoesNotConsumeBudget(t *testing.T) {
+	t.Parallel()
+
+	clock := newSuspendClock()
+	fired := 0
+	timer := newIdleTimer(60*time.Second, func() { fired++ }, clock)
+	defer timer.stop()
+
+	clock.suspend(time.Hour)
+	require.Zero(t, fired, "waking from suspend must not expire the idle budget")
+
+	clock.advanceAwake(59 * time.Second)
+	require.Zero(t, fired)
+
+	clock.advanceAwake(time.Second)
+	require.Equal(t, 1, fired)
+}
+
+func TestIdleTimer_BudgetPausesAcrossSuspend(t *testing.T) {
+	t.Parallel()
+
+	clock := newSuspendClock()
+	fired := 0
+	timer := newIdleTimer(60*time.Second, func() { fired++ }, clock)
+	defer timer.stop()
+
+	clock.advanceAwake(30 * time.Second)
+	clock.suspend(time.Hour)
+	require.Zero(t, fired)
+
+	clock.advanceAwake(29 * time.Second)
+	require.Zero(t, fired)
+
+	clock.advanceAwake(time.Second)
+	require.Equal(t, 1, fired)
+}
+
+func TestRequestTimeoutModel_StreamSurvivesSuspend(t *testing.T) {
+	t.Parallel()
+
+	clock := newSuspendClock()
+	resume := make(chan struct{})
+	inner := &fakeLanguageModel{}
+	inner.stream = func(yield func(fantasy.StreamPart) bool) {
+		<-resume
+		if err := inner.streamCtx.Err(); err != nil {
+			yield(fantasy.StreamPart{Error: err})
+			return
+		}
+		yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeTextDelta, ID: "1", Delta: "hello"})
+	}
+	m := requestTimeoutModel{LanguageModel: inner, timeout: 60 * time.Second, clock: clock}
+	stream, err := m.Stream(t.Context(), fantasy.Call{})
+	require.NoError(t, err)
+
+	clock.suspend(time.Hour)
+	require.NoError(t, inner.streamCtx.Err(), "suspend must not abort the in-flight stream")
+
+	close(resume)
+	var parts []fantasy.StreamPart
+	for part := range stream {
+		parts = append(parts, part)
+	}
+	require.Len(t, parts, 1)
+	require.NoError(t, parts[0].Error)
+	require.Equal(t, "hello", parts[0].Delta)
 }

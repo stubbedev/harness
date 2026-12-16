@@ -56,6 +56,7 @@ func (e *requestTimeoutError) userMessage() string {
 type requestTimeoutModel struct {
 	fantasy.LanguageModel
 	timeout time.Duration
+	clock   idleClock
 }
 
 // newRequestTimeoutModel bounds each request to m with the given timeout. A
@@ -116,7 +117,11 @@ func (m requestTimeoutModel) Generate(ctx context.Context, call fantasy.Call) (*
 func (m requestTimeoutModel) Stream(ctx context.Context, call fantasy.Call) (fantasy.StreamResponse, error) {
 	timeoutErr := &requestTimeoutError{timeout: m.timeout, idle: true, cause: context.DeadlineExceeded}
 	ctx, cancel := context.WithCancelCause(ctx)
-	idle := startIdleTimer(m.timeout, func() { cancel(timeoutErr) })
+	clock := m.clock
+	if clock == nil {
+		clock = systemIdleClock{}
+	}
+	idle := newIdleTimer(m.timeout, func() { cancel(timeoutErr) }, clock)
 	ctx = log.WithReadActivity(ctx, idle.reset)
 
 	inner, err := m.LanguageModel.Stream(ctx, call)
@@ -136,20 +141,92 @@ func (m requestTimeoutModel) Stream(ctx context.Context, call fantasy.Call) (fan
 	}, nil
 }
 
+// idleClock is the idle timer's view of time and timers. now returns both
+// the wall and monotonic readings so tests can simulate a suspend, where
+// the wall clock advances while the monotonic clock pauses; afterFunc arms
+// f to run after d.
+type idleClock interface {
+	now() (wall, mono time.Time)
+	afterFunc(d time.Duration, f func()) timerHandle
+}
+
+// timerHandle is the subset of [time.Timer] the idle timer needs.
+type timerHandle interface {
+	Stop() bool
+}
+
+type systemIdleClock struct{}
+
+func (systemIdleClock) now() (time.Time, time.Time) {
+	now := time.Now()
+	return now.Round(0), now
+}
+
+func (systemIdleClock) afterFunc(d time.Duration, f func()) timerHandle {
+	return time.AfterFunc(d, f)
+}
+
 // idleTimer fires once its timeout passes without a reset. Resets come from
 // the stream's consumer and from the transport's reader goroutine at once,
 // and one that lands after stop must not re-arm a finished stream's timer.
+//
+// Suspend time does not count against the timeout: when a timer wakes up,
+// it checks the monotonic clock, which pauses across suspend, and re-arms
+// for the awake time still left instead of firing on a wall-clock gap.
 type idleTimer struct {
 	timeout time.Duration
+	fire    func()
+	clock   idleClock
+
 	mu      sync.Mutex
-	timer   *time.Timer
+	timer   timerHandle
 	stopped bool
+	last    time.Time
+	seq     uint64
 }
 
-func startIdleTimer(timeout time.Duration, fire func()) *idleTimer {
-	t := &idleTimer{timeout: timeout}
-	t.timer = time.AfterFunc(timeout, fire)
+func newIdleTimer(timeout time.Duration, fire func(), clock idleClock) *idleTimer {
+	t := &idleTimer{timeout: timeout, fire: fire, clock: clock}
+	t.last = t.awakeNow()
+	t.schedule(timeout)
 	return t
+}
+
+func (t *idleTimer) awakeNow() time.Time {
+	_, mono := t.clock.now()
+	return mono
+}
+
+// schedule arms the next check, stopping any timer already pending. The
+// caller holds t.mu.
+func (t *idleTimer) schedule(d time.Duration) {
+	t.seq++
+	seq := t.seq
+	if t.timer != nil {
+		t.timer.Stop()
+	}
+	t.timer = t.clock.afterFunc(d, func() { t.expire(seq) })
+}
+
+// expire only fires the callback when the timeout was actually spent awake
+// since the last reset; a timer that woke from suspend is re-armed for the
+// remaining awake budget instead.
+func (t *idleTimer) expire(seq uint64) {
+	t.mu.Lock()
+	if t.stopped || seq != t.seq {
+		t.mu.Unlock()
+		return
+	}
+	elapsed := t.awakeNow().Sub(t.last)
+	if elapsed < t.timeout {
+		t.schedule(min(t.timeout-elapsed, t.timeout))
+		t.mu.Unlock()
+		return
+	}
+	t.stopped = true
+	t.timer = nil
+	t.mu.Unlock()
+	t.fire()
 }
 
 func (t *idleTimer) reset() {
@@ -158,12 +235,16 @@ func (t *idleTimer) reset() {
 	if t.stopped {
 		return
 	}
-	t.timer.Reset(t.timeout)
+	t.last = t.awakeNow()
+	t.schedule(t.timeout)
 }
 
 func (t *idleTimer) stop() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.stopped = true
-	t.timer.Stop()
+	if t.timer != nil {
+		t.timer.Stop()
+		t.timer = nil
+	}
 }
