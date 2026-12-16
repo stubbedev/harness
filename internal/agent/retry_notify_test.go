@@ -149,7 +149,7 @@ func retryNotifyAgent(env fakeEnv, model fantasy.LanguageModel, broker *pubsub.B
 		CatalogCfg: catalog.Model{ID: "mock-model", ContextWindow: 8192, DefaultMaxTokens: 128},
 		ModelCfg:   config.SelectedModel{Provider: "mock", Model: "mock-model"},
 	}
-	return NewSessionAgent(SessionAgentOptions{
+	opts := SessionAgentOptions{
 		LargeModel:           large,
 		SmallModel:           small,
 		SystemPrompt:         "fake system prompt",
@@ -158,8 +158,11 @@ func retryNotifyAgent(env fakeEnv, model fantasy.LanguageModel, broker *pubsub.B
 		Sessions:             env.sessions,
 		Messages:             env.messages,
 		MaxRetries:           &maxRetries,
-		Notify:               broker,
-	})
+	}
+	if broker != nil {
+		opts.Notify = broker
+	}
+	return NewSessionAgent(opts)
 }
 
 // TestSessionAgentRun_PublishesRetryNotification proves the retry
