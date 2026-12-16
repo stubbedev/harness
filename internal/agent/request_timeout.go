@@ -4,12 +4,26 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"charm.land/fantasy"
 	"github.com/stubbedev/harness/internal/log"
 )
+
+// requestTimeoutDiagnostics records what a timed-out stream had received
+// when the idle timer fired, so a slow first byte can be told apart from a
+// stall after the response started.
+type requestTimeoutDiagnostics struct {
+	headersReceived  bool
+	eventsReceived   int
+	lastEventAge     time.Duration
+	inToolUse        bool
+	inputTokens      int64
+	inputTokensKnown bool
+}
 
 // requestTimeoutError reports that an LLM request exhausted its configured
 // request_timeout budget. For streaming requests this is an idle timeout:
@@ -18,9 +32,10 @@ import (
 // underlying error so callers can still match [context.DeadlineExceeded]
 // through the chain.
 type requestTimeoutError struct {
-	timeout time.Duration
-	idle    bool
-	cause   error
+	timeout     time.Duration
+	idle        bool
+	cause       error
+	diagnostics atomic.Pointer[requestTimeoutDiagnostics]
 }
 
 func (e *requestTimeoutError) Error() string {
@@ -50,6 +65,85 @@ func (e *requestTimeoutError) userMessage() string {
 		return fmt.Sprintf("The provider or network stopped responding: no data was received for %s.", e.timeout)
 	}
 	return fmt.Sprintf("The provider or network stopped responding within %s.", e.timeout)
+}
+
+// logFields returns structured log fields describing the timeout and, for
+// a timed-out stream, what had arrived when the idle timer fired.
+func (e *requestTimeoutError) logFields() []any {
+	fields := []any{
+		"timeout", e.timeout.String(),
+		"idle", e.idle,
+	}
+	d := e.diagnostics.Load()
+	if d == nil {
+		return fields
+	}
+	fields = append(fields,
+		"headers_received", d.headersReceived,
+		"events_received", d.eventsReceived,
+	)
+	if d.eventsReceived > 0 {
+		fields = append(fields, "last_event_age", d.lastEventAge.String())
+	}
+	fields = append(fields, "in_tool_use", d.inToolUse)
+	if d.inputTokensKnown {
+		fields = append(fields, "input_tokens", d.inputTokens)
+	}
+	return fields
+}
+
+// timeoutLogFields extracts timeout diagnostics from err, including a
+// timeout wrapped in a [fantasy.RetryError].
+func timeoutLogFields(err error) ([]any, bool) {
+	timeoutErr, ok := errors.AsType[*requestTimeoutError](err)
+	if !ok {
+		return nil, false
+	}
+	return timeoutErr.logFields(), true
+}
+
+type requestInputTokensKey struct{}
+
+// withRequestInputTokens attaches the step's projected input token count
+// when the context-window guard computed it.
+func withRequestInputTokens(ctx context.Context, tokens int64, known bool) context.Context {
+	if !known {
+		return ctx
+	}
+	return context.WithValue(ctx, requestInputTokensKey{}, tokens)
+}
+
+func requestInputTokensFromContext(ctx context.Context) (int64, bool) {
+	tokens, ok := ctx.Value(requestInputTokensKey{}).(int64)
+	return tokens, ok
+}
+
+// streamToolState tracks whether the stream currently has an open tool_use
+// input block, so a timeout can report it.
+type streamToolState struct {
+	mu   sync.Mutex
+	open map[string]struct{}
+}
+
+func newStreamToolState() *streamToolState {
+	return &streamToolState{open: make(map[string]struct{})}
+}
+
+func (s *streamToolState) observe(partType fantasy.StreamPartType, id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch partType {
+	case fantasy.StreamPartTypeToolInputStart:
+		s.open[id] = struct{}{}
+	case fantasy.StreamPartTypeToolInputEnd, fantasy.StreamPartTypeToolCall:
+		delete(s.open, id)
+	}
+}
+
+func (s *streamToolState) inToolUse() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.open) > 0
 }
 
 // requestTimeoutModel wraps a [fantasy.LanguageModel] so requests are
@@ -122,13 +216,32 @@ func (m requestTimeoutModel) Generate(ctx context.Context, call fantasy.Call) (*
 // send meanwhile never reach fantasy as parts.
 func (m requestTimeoutModel) Stream(ctx context.Context, call fantasy.Call) (fantasy.StreamResponse, error) {
 	timeoutErr := &requestTimeoutError{timeout: m.timeout, idle: true, cause: context.DeadlineExceeded}
+	inputTokens, inputTokensKnown := requestInputTokensFromContext(ctx)
+	activity := log.NewStreamActivity()
+	toolState := newStreamToolState()
 	ctx, cancel := context.WithCancelCause(ctx)
 	clock := m.clock
 	if clock == nil {
 		clock = systemIdleClock{}
 	}
-	idle := newIdleTimer(m.timeout, func() { cancel(timeoutErr) }, clock)
+	idle := newIdleTimer(m.timeout, func() {
+		diag := &requestTimeoutDiagnostics{
+			inToolUse:        toolState.inToolUse(),
+			inputTokens:      inputTokens,
+			inputTokensKnown: inputTokensKnown,
+		}
+		snap := activity.Snapshot()
+		diag.headersReceived = snap.HeadersReceived
+		diag.eventsReceived = snap.EventsReceived
+		if snap.EventsReceived > 0 {
+			diag.lastEventAge = time.Since(snap.LastEventAt)
+		}
+		timeoutErr.diagnostics.Store(diag)
+		slog.Warn("LLM stream idle timeout fired", timeoutErr.logFields()...)
+		cancel(timeoutErr)
+	}, clock)
 	ctx = log.WithReadActivity(ctx, idle.reset)
+	ctx = log.WithStreamActivity(ctx, activity)
 
 	inner, err := m.LanguageModel.Stream(ctx, call)
 	if err != nil {
@@ -141,6 +254,7 @@ func (m requestTimeoutModel) Stream(ctx context.Context, call fantasy.Call) (fan
 		defer cancel(nil)
 		inner(func(part fantasy.StreamPart) bool {
 			idle.reset()
+			toolState.observe(part.Type, part.ID)
 			part.Error = wrapTimedOut(ctx, timeoutErr, part.Error)
 			return yield(part)
 		})

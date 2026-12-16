@@ -1390,6 +1390,8 @@ func (a *sessionAgent) runTurn(ctx context.Context, call SessionAgentCall) (resu
 		TopK:             call.TopK,
 		FrequencyPenalty: call.FrequencyPenalty,
 		PrepareStep: func(callContext context.Context, options fantasy.PrepareStepFunctionOptions) (_ context.Context, prepared fantasy.PrepareStepResult, err error) {
+			var inputTokens int64
+			var inputTokensKnown bool
 			for i := range options.Messages {
 				options.Messages[i].ProviderOptions = nil
 			}
@@ -1643,6 +1645,7 @@ func (a *sessionAgent) runTurn(ctx context.Context, call SessionAgentCall) (resu
 				// a step far from the limit tokenizes nothing new.
 				threshold := autoSummarizeThreshold(cw, a.autoSummarizeRatio, a.autoSummarizeBuffer)
 				projected := requestTokens.Project(prepared.Messages, cw-threshold)
+				inputTokens, inputTokensKnown = projected, true
 				sessionLock.Lock()
 				projectedRequestTokens = projected
 				sessionLock.Unlock()
@@ -1670,7 +1673,7 @@ func (a *sessionAgent) runTurn(ctx context.Context, call SessionAgentCall) (resu
 					_, ok := p.(message.Finish)
 					return ok
 				})
-				return stepToolContext(callContext, currentAssistant.ID, largeModel), prepared, nil
+				return withRequestInputTokens(stepToolContext(callContext, currentAssistant.ID, largeModel), inputTokens, inputTokensKnown), prepared, nil
 			}
 
 			var assistantMsg message.Message
@@ -1692,7 +1695,7 @@ func (a *sessionAgent) runTurn(ctx context.Context, call SessionAgentCall) (resu
 			}
 			assistantCancel()
 			currentAssistant = &assistantMsg
-			return stepToolContext(callContext, assistantMsg.ID, largeModel), prepared, nil
+			return withRequestInputTokens(stepToolContext(callContext, assistantMsg.ID, largeModel), inputTokens, inputTokensKnown), prepared, nil
 		},
 		OnReasoningStart: func(id string, reasoning fantasy.ReasoningContent) error {
 			currentAssistant.AppendReasoningContent(reasoning.Text)
@@ -2034,10 +2037,15 @@ func (a *sessionAgent) runTurn(ctx context.Context, call SessionAgentCall) (resu
 		isCancelErr := errors.Is(err, context.Canceled)
 		recoverOverflow = !isCancelErr && !call.OverflowRecovered &&
 			(errors.Is(err, errContextWindowExceeded) || isContextLengthError(err))
-		slog.Info("Agent stream returned error",
+		logFields := []any{
 			"error", err.Error(),
 			"error_type", fmt.Sprintf("%T", err),
-			"is_cancel", isCancelErr)
+			"is_cancel", isCancelErr,
+		}
+		if timeoutFields, ok := timeoutLogFields(err); ok {
+			logFields = append(logFields, timeoutFields...)
+		}
+		slog.Info("Agent stream returned error", logFields...)
 		if currentAssistant == nil {
 			// Cancel-before-assistant-creation window: the run was
 			// canceled after activeRequests.Set but before PrepareStep
@@ -3395,6 +3403,9 @@ func providerRetryLogFields(err *fantasy.ProviderError, delay time.Duration) []a
 	}
 	if err.Message != "" {
 		fields = append(fields, "message", err.Message)
+	}
+	if timeoutFields, ok := timeoutLogFields(err); ok {
+		fields = append(fields, timeoutFields...)
 	}
 	return fields
 }

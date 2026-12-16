@@ -1,11 +1,16 @@
 package agent
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -761,4 +766,200 @@ func TestRequestTimeoutModel_StreamSurvivesSuspend(t *testing.T) {
 	require.Len(t, parts, 1)
 	require.NoError(t, parts[0].Error)
 	require.Equal(t, "hello", parts[0].Delta)
+}
+
+// stallingToolUseServer serves an Anthropic stream that opens a tool_use
+// block, sends three pings and then stalls until the client cancels.
+func stallingToolUseServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		flusher := w.(http.Flusher)
+		send := func(event, data string) {
+			_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, data)
+			flusher.Flush()
+		}
+		send("message_start", `{"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","model":"claude-test","content":[],"stop_reason":null,"usage":{"input_tokens":1,"output_tokens":1}}}`)
+		send("content_block_start", `{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":"write","input":{}}}`)
+		send("content_block_delta", `{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"path\":\"a.txt\","}}`)
+		for range 3 {
+			time.Sleep(5 * time.Millisecond)
+			send("ping", `{"type":"ping"}`)
+		}
+		<-r.Context().Done()
+	}))
+	t.Cleanup(server.Close)
+	return server
+}
+
+func anthropicTestModel(t *testing.T, server *httptest.Server) fantasy.LanguageModel {
+	t.Helper()
+	provider, err := anthropic.New(
+		anthropic.WithAPIKey("test"),
+		anthropic.WithBaseURL(server.URL),
+		anthropic.WithHTTPClient(log.NewProviderHTTPClient(false, false)),
+	)
+	require.NoError(t, err)
+	model, err := provider.LanguageModel(t.Context(), "claude-test")
+	require.NoError(t, err)
+	return model
+}
+
+func TestRequestTimeoutModel_TimeoutDiagnosticsBeforeHeaders(t *testing.T) {
+	t.Parallel()
+
+	inner := &fakeLanguageModel{}
+	inner.stream = func(yield func(fantasy.StreamPart) bool) {
+		<-inner.streamCtx.Done()
+		yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeError, Error: inner.streamCtx.Err()})
+	}
+	ctx := withRequestInputTokens(t.Context(), 999, true)
+	stream, err := newRequestTimeoutModel(inner, 10*time.Millisecond).Stream(ctx, fantasy.Call{})
+	require.NoError(t, err)
+
+	var got error
+	for part := range stream {
+		if part.Error != nil {
+			got = part.Error
+		}
+	}
+	require.Error(t, got)
+	var timeoutErr *requestTimeoutError
+	require.ErrorAs(t, got, &timeoutErr)
+	diag := timeoutErr.diagnostics.Load()
+	require.NotNil(t, diag)
+	require.False(t, diag.headersReceived)
+	require.Zero(t, diag.eventsReceived)
+	require.Zero(t, diag.lastEventAge)
+	require.False(t, diag.inToolUse)
+	require.True(t, diag.inputTokensKnown)
+	require.Equal(t, int64(999), diag.inputTokens)
+}
+
+func TestRequestTimeoutModel_TimeoutDiagnosticsMidToolUse(t *testing.T) {
+	t.Parallel()
+
+	server := stallingToolUseServer(t)
+	ctx := withRequestInputTokens(t.Context(), 4321, true)
+	stream, err := newRequestTimeoutModel(anthropicTestModel(t, server), 150*time.Millisecond).Stream(ctx, fantasy.Call{
+		Prompt: fantasy.Prompt{fantasy.NewUserMessage("write a.txt")},
+	})
+	require.NoError(t, err)
+
+	var got error
+	for part := range stream {
+		if part.Error != nil {
+			got = part.Error
+		}
+	}
+	require.Error(t, got)
+	var timeoutErr *requestTimeoutError
+	require.ErrorAs(t, got, &timeoutErr)
+	diag := timeoutErr.diagnostics.Load()
+	require.NotNil(t, diag)
+	require.True(t, diag.headersReceived)
+	require.Equal(t, 6, diag.eventsReceived, "all SSE events including the pings count")
+	require.Positive(t, diag.lastEventAge)
+	require.True(t, diag.inToolUse)
+	require.True(t, diag.inputTokensKnown)
+	require.Equal(t, int64(4321), diag.inputTokens)
+}
+
+func TestRequestTimeoutModel_IdleTimeoutLogsDiagnostics(t *testing.T) {
+	server := stallingToolUseServer(t)
+	ctx := withRequestInputTokens(t.Context(), 4321, true)
+
+	var buf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	stream, err := newRequestTimeoutModel(anthropicTestModel(t, server), 150*time.Millisecond).Stream(ctx, fantasy.Call{
+		Prompt: fantasy.Prompt{fantasy.NewUserMessage("write a.txt")},
+	})
+	require.NoError(t, err)
+	for range stream {
+	}
+
+	entry := findLogEntry(t, &buf, "LLM stream idle timeout fired")
+	require.NotNil(t, entry, "the idle timeout must log its diagnostics")
+	require.Equal(t, true, entry["headers_received"])
+	require.Equal(t, float64(6), entry["events_received"])
+	age, err := time.ParseDuration(entry["last_event_age"].(string))
+	require.NoError(t, err)
+	require.Positive(t, age)
+	require.Equal(t, true, entry["in_tool_use"])
+	require.Equal(t, float64(4321), entry["input_tokens"])
+}
+
+// findLogEntry parses JSON slog lines from buf and returns the last entry
+// whose msg matches want.
+func findLogEntry(t *testing.T, buf *bytes.Buffer, want string) map[string]any {
+	t.Helper()
+	var found map[string]any
+	for line := range strings.SplitSeq(buf.String(), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		var entry map[string]any
+		require.NoError(t, json.Unmarshal([]byte(line), &entry))
+		if entry["msg"] == want {
+			found = entry
+		}
+	}
+	return found
+}
+
+func TestTimeoutLogFieldsUnwrapsRetryError(t *testing.T) {
+	t.Parallel()
+
+	timeoutErr := &requestTimeoutError{timeout: time.Second, idle: true}
+	timeoutErr.diagnostics.Store(&requestTimeoutDiagnostics{
+		headersReceived:  true,
+		eventsReceived:   4,
+		lastEventAge:     250 * time.Millisecond,
+		inToolUse:        true,
+		inputTokens:      1234,
+		inputTokensKnown: true,
+	})
+	retryErr := &fantasy.RetryError{Errors: []error{errors.New("earlier"), timeoutErr}}
+
+	fields, ok := timeoutLogFields(retryErr)
+	require.True(t, ok)
+	got := make(map[string]any)
+	for i := 0; i+1 < len(fields); i += 2 {
+		got[fields[i].(string)] = fields[i+1]
+	}
+	require.Equal(t, true, got["headers_received"])
+	require.Equal(t, 4, got["events_received"])
+	require.Equal(t, "250ms", got["last_event_age"])
+	require.Equal(t, true, got["in_tool_use"])
+	require.Equal(t, int64(1234), got["input_tokens"])
+}
+
+func TestSessionAgentRun_TimeoutErrorLogsDiagnosticsThroughRetryError(t *testing.T) {
+	env := testEnv(t)
+	inner := &timeoutThenAnswerModel{failures: 2, retryHint: true}
+	sa := retryNotifyAgent(env, newRequestTimeoutModel(inner, 10*time.Millisecond), nil, 1)
+
+	sess, err := env.sessions.Create(t.Context(), "timeout-log")
+	require.NoError(t, err)
+
+	var buf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	_, err = sa.Run(t.Context(), SessionAgentCall{SessionID: sess.ID, Prompt: "go"})
+	require.Error(t, err)
+	var retryErr *fantasy.RetryError
+	require.ErrorAs(t, err, &retryErr)
+
+	entry := findLogEntry(t, &buf, "Agent stream returned error")
+	require.NotNil(t, entry)
+	require.Contains(t, entry["error_type"], "RetryError")
+	require.Equal(t, false, entry["headers_received"])
+	require.Equal(t, float64(0), entry["events_received"])
+	require.Equal(t, false, entry["in_tool_use"])
 }

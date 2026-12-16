@@ -7,9 +7,12 @@ import (
 	"net/http"
 	"net/http/httptrace"
 	"sync"
+	"time"
 )
 
 type readActivityKey struct{}
+
+type streamActivityKey struct{}
 
 // WithReadActivity returns ctx carrying onRead. A provider request made with
 // the returned context calls onRead when its response headers arrive and
@@ -22,6 +25,97 @@ type readActivityKey struct{}
 // every provider shares.
 func WithReadActivity(ctx context.Context, onRead func()) context.Context {
 	return context.WithValue(ctx, readActivityKey{}, onRead)
+}
+
+// StreamActivity observes one provider request as it arrives on the wire:
+// whether response headers arrived and how many complete SSE events,
+// including keep-alive pings the SDKs swallow, have been read. Its methods
+// are safe for concurrent use by the transport's reader and a timeout
+// watchdog.
+type StreamActivity struct {
+	mu           sync.Mutex
+	headers      bool
+	events       int
+	lastEventAt  time.Time
+	lineHasData  bool
+	eventHasData bool
+	skipLF       bool
+}
+
+// StreamActivitySnapshot is a point-in-time copy of a [StreamActivity].
+type StreamActivitySnapshot struct {
+	HeadersReceived bool
+	EventsReceived  int
+	LastEventAt     time.Time
+}
+
+// NewStreamActivity returns a fresh stream activity observer.
+func NewStreamActivity() *StreamActivity {
+	return &StreamActivity{}
+}
+
+// WithStreamActivity returns ctx carrying activity for the provider
+// request made with it; [activityTransport] updates it from the response
+// headers and body bytes.
+func WithStreamActivity(ctx context.Context, activity *StreamActivity) context.Context {
+	return context.WithValue(ctx, streamActivityKey{}, activity)
+}
+
+// Snapshot returns what the request has received so far.
+func (a *StreamActivity) Snapshot() StreamActivitySnapshot {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return StreamActivitySnapshot{
+		HeadersReceived: a.headers,
+		EventsReceived:  a.events,
+		LastEventAt:     a.lastEventAt,
+	}
+}
+
+func (a *StreamActivity) observeHeaders() {
+	a.mu.Lock()
+	a.headers = true
+	a.mu.Unlock()
+}
+
+// observeBytes parses SSE line breaks to count complete events. An event
+// ends with a blank line; keep-alive pings and comment lines are ordinary
+// events, so they are counted before the SDKs discard them.
+func (a *StreamActivity) observeBytes(p []byte) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, b := range p {
+		if a.skipLF {
+			a.skipLF = false
+			if b == '\n' {
+				continue
+			}
+		}
+		switch b {
+		case '\r':
+			a.lineBreak()
+			a.skipLF = true
+		case '\n':
+			a.lineBreak()
+		default:
+			a.lineHasData = true
+		}
+	}
+}
+
+// lineBreak records one SSE line break: a blank line terminates the event
+// whose content lines came before it. The caller holds a.mu.
+func (a *StreamActivity) lineBreak() {
+	if a.lineHasData {
+		a.lineHasData = false
+		a.eventHasData = true
+		return
+	}
+	if a.eventHasData {
+		a.eventHasData = false
+		a.events++
+		a.lastEventAt = time.Now()
+	}
 }
 
 // activityTransport reports response reads to the callback a request's
@@ -98,13 +192,22 @@ func (t *activityTransport) RoundTrip(req *http.Request) (*http.Response, error)
 	evict := sync.OnceFunc(func() {
 		t.evict(origin, conns)
 	})
-	if onRead, ok := req.Context().Value(readActivityKey{}).(func()); ok {
-		onRead()
-		resp.Body = &activityBody{
-			body:   evictBody{ReadCloser: resp.Body, onError: evict},
-			onRead: onRead,
+	onRead, hasReadActivity := req.Context().Value(readActivityKey{}).(func())
+	activity, _ := req.Context().Value(streamActivityKey{}).(*StreamActivity)
+	if activity != nil {
+		activity.observeHeaders()
+	}
+	switch {
+	case hasReadActivity || activity != nil:
+		if hasReadActivity {
+			onRead()
 		}
-	} else {
+		resp.Body = &activityBody{
+			body:     evictBody{ReadCloser: resp.Body, onError: evict},
+			onRead:   onRead,
+			activity: activity,
+		}
+	default:
 		resp.Body = &evictBody{ReadCloser: resp.Body, onError: evict}
 	}
 	if stale {
@@ -209,14 +312,20 @@ func (b *evictBody) Read(p []byte) (int, error) {
 }
 
 type activityBody struct {
-	body   evictBody
-	onRead func()
+	body     evictBody
+	onRead   func()
+	activity *StreamActivity
 }
 
 func (b *activityBody) Read(p []byte) (int, error) {
 	n, err := b.body.Read(p)
 	if n > 0 {
-		b.onRead()
+		if b.activity != nil {
+			b.activity.observeBytes(p[:n])
+		}
+		if b.onRead != nil {
+			b.onRead()
+		}
 	}
 	return n, err
 }
