@@ -215,6 +215,7 @@ type freezeGate struct {
 }
 
 type freezingProxy struct {
+	ctx      context.Context
 	ln       net.Listener
 	target   string
 	done     chan struct{}
@@ -228,9 +229,11 @@ type freezingProxy struct {
 
 func startFreezingProxy(t *testing.T, target string) *freezingProxy {
 	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	ctx := t.Context()
+	ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	p := &freezingProxy{
+		ctx:    ctx,
 		ln:     ln,
 		target: target,
 		done:   make(chan struct{}),
@@ -281,7 +284,7 @@ func (p *freezingProxy) addConn(conn net.Conn) {
 
 func (p *freezingProxy) serve(client net.Conn, isFirst bool) {
 	defer client.Close()
-	backend, err := net.Dial("tcp", p.target)
+	backend, err := (&net.Dialer{}).DialContext(p.ctx, "tcp", p.target)
 	if err != nil {
 		return
 	}
