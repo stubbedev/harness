@@ -150,12 +150,15 @@ func TestToolLabelsStableAcrossRenders(t *testing.T) {
 			sty := groupStyles()
 			call := message.ToolCall{ID: "t1", Name: tt.name, Input: tt.input, Finished: true}
 			item := NewToolMessageItem(sty, "msg", call, nil, false)
+			freezeElapsed(t, item)
 			singleton := NewToolGroupMessageItem(sty, item)
 			group := NewToolGroupMessageItem(sty, item)
-			group.AddTool(bashTool("t2", "go test", true))
+			second := bashTool("t2", "go test", true)
+			freezeElapsed(t, second)
+			group.AddTool(second)
 			require.True(t, group.ToggleExpanded())
 			require.True(t, group.Spinning())
-			wantGroup := "Running (2 calls · " + ToolCallLabel(call) + ", Shell)\n " + tt.want + "\n Shell go test"
+			wantGroup := "Running (0/2 calls · " + tt.want + " · " + ToolCallLabel(call) + ", Shell)\n " + tt.want + "\n Shell go test"
 
 			for range 100 {
 				require.Equal(t, tt.want, ansi.Strip(ToolOneLiner(sty, item, 120, false)))
@@ -311,8 +314,9 @@ func TestToolGroupRenderLevels(t *testing.T) {
 		g := NewToolGroupMessageItem(sty, done("t1"))
 		g.AddTool(bashTool("t2", "npm test", false))
 		out := ansi.Strip(g.Render(80))
-		assert.Contains(t, out, "Running (2 calls · Shell ×2)")
-		assert.NotContains(t, out, "npm test")
+		assert.Contains(t, out, "Running (1/2 calls")
+		assert.Contains(t, out, "Shell npm test")
+		assert.Equal(t, 1, strings.Count(out, "\n")+1)
 		// The color says the run is in flight.
 		assert.Contains(t, g.Render(80), sty.Tool.NamePending.Render("Running"))
 	})
@@ -571,7 +575,9 @@ func TestCollapsedGroupHidesItsChildren(t *testing.T) {
 	t.Parallel()
 
 	g := NewToolGroupMessageItem(groupStyles(), bashTool("a1", "first", false))
-	g.AddTool(bashTool("a2", "second", true))
+	second := bashTool("a2", "second", true)
+	second.SetResult(&message.ToolResult{ToolCallID: "a2", Name: "shell", Content: "ok"})
+	g.AddTool(second)
 	g.AddTool(bashTool("a3", "third", false))
 	require.True(t, g.Spinning(), "the unfinished call keeps the group live")
 
@@ -580,7 +586,8 @@ func TestCollapsedGroupHidesItsChildren(t *testing.T) {
 	require.Equal(t, -1, selStart)
 	require.Equal(t, -1, selEnd)
 	stripped := ansi.Strip(lines[0])
-	require.Contains(t, stripped, "Running (3 calls · Shell ×3)")
-	require.NotContains(t, stripped, "first")
+	require.Contains(t, stripped, "Running (1/3 calls")
+	require.Contains(t, stripped, "Shell first")
+	require.NotContains(t, stripped, "second")
 	require.NotContains(t, stripped, "third")
 }

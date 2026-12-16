@@ -110,6 +110,10 @@ type groupRenderKey struct {
 	// expanded run re-renders only the child whose glyph moved, while
 	// the group's own memo stays keyed on content.
 	children uint64
+	// liveDuration is the running header's elapsed badge, recomputed per
+	// render key so the header refreshes when it ticks without busting
+	// the memo on every spinner frame.
+	liveDuration string
 }
 
 // groupRenderCache is the one memo owning the group's render.
@@ -578,6 +582,7 @@ func (g *ToolGroupMessageItem) renderKey(width int) groupRenderKey {
 		expanded:      g.expanded,
 		selectedChild: g.selectedChild,
 		children:      foldVersions(g.childGen),
+		liveDuration:  g.liveDurationBadge(),
 	}
 }
 
@@ -669,7 +674,7 @@ func (g *ToolGroupMessageItem) renderLines(key groupRenderKey) (lines []string, 
 		return lines, -1, -1
 	}
 
-	lines = append(lines, g.header(ToolBodyWidth(key.width, 0), key.focused && key.selectedChild < 0))
+	lines = append(lines, g.header(ToolBodyWidth(key.width, 0), key.focused && key.selectedChild < 0, key.liveDuration))
 
 	if key.expanded {
 		// Children live one indent column inside the group's bar.
@@ -815,6 +820,9 @@ type runOutcome struct {
 	cancelled bool
 	failed    int
 	succeeded int
+	// settled counts every call that is no longer running, for the
+	// running header's "settled/total" progress.
+	settled int
 }
 
 // runSummary is the whole run as text and numbers: the outcome that
@@ -822,12 +830,14 @@ type runOutcome struct {
 // and by how much, and how long it took. One summariser owns them so
 // the collapsed header and the render memo cannot count differently.
 type runSummary struct {
-	outcome   runOutcome
-	kinds     []string
-	files     int
-	additions int
-	removals  int
-	duration  time.Duration
+	outcome      runOutcome
+	activeName   string
+	activeDetail string
+	kinds        []string
+	files        int
+	additions    int
+	removals     int
+	duration     time.Duration
 }
 
 // summarizeRun walks the calls once and returns the run's summary. Its
@@ -861,6 +871,7 @@ func (g *ToolGroupMessageItem) summarizeRun() runSummary {
 	}
 	var total time.Duration
 	durationsKnown := true
+	activeFound := false
 	for _, t := range g.tools {
 		status := t.EffectiveStatus()
 		switch status {
@@ -868,13 +879,21 @@ func (g *ToolGroupMessageItem) summarizeRun() runSummary {
 			out.outcome.running = true
 		case ToolStatusError:
 			out.outcome.failed++
+			out.outcome.settled++
 		case ToolStatusCanceled:
 			out.outcome.cancelled = true
+			out.outcome.settled++
 		case ToolStatusSuccess:
 			out.outcome.succeeded++
+			out.outcome.settled++
 		}
 
 		name := t.DisplayName()
+		if status == ToolStatusRunning && !activeFound {
+			activeFound = true
+			out.activeName = name
+			out.activeDetail = ToolCallSummary(t.ToolCall(), t.WorkingDir())
+		}
 		if _, seen := counts[name]; !seen {
 			order = append(order, name)
 		}
@@ -891,14 +910,14 @@ func (g *ToolGroupMessageItem) summarizeRun() runSummary {
 			}
 		}
 
-		// The run's duration is a sum only once every call has settled
-		// with a known start; a partial sum would tick and understate it.
-		if status == ToolStatusRunning {
-			durationsKnown = false
-		} else if elapsed := t.Elapsed(); elapsed <= 0 {
+		// The run's duration is known while every call has a start
+		// time; a restored call makes it unknown so a partial sum is
+		// never shown. The running header refreshes the live sum per
+		// render (see liveDurationBadge).
+		if t.StartedAt().IsZero() {
 			durationsKnown = false
 		} else {
-			total += elapsed
+			total += t.Elapsed()
 		}
 	}
 	if durationsKnown {
@@ -933,10 +952,11 @@ func (g *ToolGroupMessageItem) ensureSummary(children uint64) {
 	g.summaryOK = true
 }
 
-// header renders the run's collapsed line: the verb, the call count,
-// and as much of the run's story as the width allows - failures, kinds
-// of call, files and diff stat, and how long it took.
-func (g *ToolGroupMessageItem) header(width int, selected bool) string {
+// header renders the run's collapsed line: the verb, progress, the
+// active step while running or the call count once settled, and as much
+// of the run's story as the width allows - failures, kinds of call,
+// files and diff stat, and how long it took.
+func (g *ToolGroupMessageItem) header(width int, selected bool, liveDuration string) string {
 	out := g.summary
 	marks := g.sty.Display.Marks()
 	// The verb color alone says how the run went: pending while live,
@@ -952,15 +972,38 @@ func (g *ToolGroupMessageItem) header(width int, selected bool) string {
 	// must never drop. "calls" rather than "tool calls": the row is a
 	// tool run already, and the saved columns let the kinds fit on
 	// narrower terminals.
-	text := fmt.Sprintf("%d calls", len(g.tools))
-	if out.outcome.failed > 0 {
-		text += fmt.Sprintf(", %d failed", out.outcome.failed)
+	var (
+		text       string
+		details    []headerDetail
+		activeStep = -1
+	)
+	if out.outcome.running {
+		// While calls run the header also names the active step and the
+		// run's progress, and its elapsed badge ticks as the call runs.
+		text = fmt.Sprintf("%d/%d calls", out.outcome.settled, len(g.tools))
+		if out.outcome.failed > 0 {
+			text += fmt.Sprintf(", %d failed", out.outcome.failed)
+		}
+		if step := g.activeStepDetail(selected); step.text != "" {
+			activeStep = len(details)
+			details = append(details, step)
+		}
+		details = append(details, g.changeDetails(out)...)
+		if liveDuration != "" {
+			details = append(details, headerDetail{text: liveDuration})
+		}
+	} else {
+		text = fmt.Sprintf("%d calls", len(g.tools))
+		if out.outcome.failed > 0 {
+			text += fmt.Sprintf(", %d failed", out.outcome.failed)
+		}
+		details = g.runDetails()
 	}
 
 	// Drop the least important clause first as the width shrinks: the
 	// file count, then the diff stat, then the duration, and only then
-	// the kinds. The count and failure count are never dropped.
-	details := g.runDetails()
+	// the kinds. The count, failure count, active step and live
+	// duration are never dropped; only the active step is truncated.
 	budget := width - lipgloss.Width(verb) - len(" ()")
 	for ansi.StringWidth(joinDetails(text, details, marks.Separator)) > budget {
 		drop := -1
@@ -977,7 +1020,53 @@ func (g *ToolGroupMessageItem) header(width int, selected bool) string {
 		}
 		details = slices.Delete(details, drop, drop+1)
 	}
+	if activeStep >= 0 && ansi.StringWidth(joinDetails(text, details, marks.Separator)) > budget {
+		inner := joinDetails(text, details, marks.Separator)
+		excess := ansi.StringWidth(inner) - budget
+		stepWidth := ansi.StringWidth(details[activeStep].text)
+		details[activeStep].text = ansi.Truncate(details[activeStep].text, max(stepWidth-excess, 0), marks.Truncation)
+	}
 	return ansi.Truncate(verb+" "+g.sty.Tool.Body.Render("("+joinDetails(text, details, marks.Separator)+")"), max(width, 1), marks.Truncation)
+}
+
+// activeStepDetail renders the running header's active-step clause: the
+// first running call's name in the pending color and its argument
+// summary in the body style. Its drop is zero so it is never dropped;
+// the header truncates its text when nothing else is left to cut.
+func (g *ToolGroupMessageItem) activeStepDetail(selected bool) headerDetail {
+	out := g.summary
+	step := toolNameStyle(g.sty, ToolStatusRunning, false, selected).Render(out.activeName)
+	if out.activeDetail != "" {
+		step += " " + g.sty.Tool.Body.Render(out.activeDetail)
+	}
+	return headerDetail{text: step}
+}
+
+// liveDurationBadge formats the run's elapsed time while calls are in
+// flight, or "" once settled or when any call's start time is unknown.
+// It is recomputed on each render so the badge ticks with the calls.
+func (g *ToolGroupMessageItem) liveDurationBadge() string {
+	if !g.Spinning() {
+		return ""
+	}
+	elapsed, ok := g.liveDuration()
+	if !ok {
+		return ""
+	}
+	return ToolDurationBadge(elapsed)
+}
+
+// liveDuration sums every call's elapsed time, reporting false when a
+// call's start time is unknown (a restored item).
+func (g *ToolGroupMessageItem) liveDuration() (time.Duration, bool) {
+	var total time.Duration
+	for _, t := range g.tools {
+		if t.StartedAt().IsZero() {
+			return 0, false
+		}
+		total += t.Elapsed()
+	}
+	return total, true
 }
 
 // Drop priorities for the header's optional clauses. Lower goes first.
@@ -1011,10 +1100,20 @@ func joinDetails(text string, details []headerDetail, separator string) string {
 	return text
 }
 
-// runDetails lists what the collapsed header can say beyond the count,
-// in the order it says them.
+// runDetails lists what the settled collapsed header can say beyond the
+// count, in the order it says them.
 func (g *ToolGroupMessageItem) runDetails() []headerDetail {
 	out := g.summary
+	details := g.changeDetails(out)
+	if badge := ToolDurationBadge(out.duration); badge != "" {
+		details = append(details, headerDetail{text: badge, drop: dropDuration})
+	}
+	return details
+}
+
+// changeDetails lists the run's shape clauses - kinds, files and diff
+// stat - in the order the collapsed header says them.
+func (g *ToolGroupMessageItem) changeDetails(out runSummary) []headerDetail {
 	var details []headerDetail
 	for _, kind := range out.kinds {
 		details = append(details, headerDetail{text: kind, kind: true, drop: dropKinds})
@@ -1024,9 +1123,6 @@ func (g *ToolGroupMessageItem) runDetails() []headerDetail {
 	}
 	if stat := styleDiffStat(g.sty, out.additions, out.removals); stat != "" {
 		details = append(details, headerDetail{text: stat, drop: dropDiffStat})
-	}
-	if badge := ToolDurationBadge(out.duration); badge != "" {
-		details = append(details, headerDetail{text: badge, drop: dropDuration})
 	}
 	return details
 }

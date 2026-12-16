@@ -81,10 +81,11 @@ func TestGroupHeaderSumsSettledDurations(t *testing.T) {
 	assert.Contains(t, header, "5s")
 }
 
-// TestGroupHeaderHidesRunningTotal pins that the run's duration appears
-// only once every call has settled: a ticking total during the run both
-// understates it and changes on every frame.
-func TestGroupHeaderHidesRunningTotal(t *testing.T) {
+// TestGroupHeaderShowsLiveRunningTotal pins that the running header
+// shows a live total of settled plus running elapsed time, and that the
+// badge refreshes when the running call's elapsed grows without bumping
+// the group's version.
+func TestGroupHeaderShowsLiveRunningTotal(t *testing.T) {
 	t.Parallel()
 
 	sty := groupStyles()
@@ -96,8 +97,14 @@ func TestGroupHeaderHidesRunningTotal(t *testing.T) {
 	g.AddTool(running)
 
 	header := ansi.Strip(strings.Split(g.Render(120), "\n")[0])
-	assert.NotContains(t, header, "5s")
-	assert.NotContains(t, header, "3s")
+	assert.Contains(t, header, "5s")
+
+	version := g.Version()
+	running.(*baseToolMessageItem).startedAt = time.Now().Add(-13 * time.Second)
+	header = ansi.Strip(strings.Split(g.Render(120), "\n")[0])
+	assert.Contains(t, header, "15s")
+	assert.NotContains(t, header, "· 5s)")
+	assert.Equal(t, version, g.Version(), "a live duration refresh must not bump the group")
 }
 
 func TestGroupHeaderHidesUnknownDurations(t *testing.T) {

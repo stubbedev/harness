@@ -60,6 +60,9 @@ type ToolMessageItem interface {
 	// result decides once there is one, otherwise it is canceled or
 	// still running.
 	EffectiveStatus() ToolStatus
+	// StartedAt is when the call began rendering live. It is the zero
+	// time for history-restored items whose start is unknown.
+	StartedAt() time.Time
 	// Elapsed is how long the call ran (or has been running). Zero when
 	// the start time is unknown, as for a transcript rebuilt from
 	// history.
@@ -692,6 +695,12 @@ func (t *baseToolMessageItem) WorkingDir() string {
 // DiffMode returns how this item's file diffs render.
 func (t *baseToolMessageItem) DiffMode() config.DiffMode {
 	return t.diffMode
+}
+
+// StartedAt returns when the call began rendering live, or the zero
+// time for a history-restored item whose start is unknown.
+func (t *baseToolMessageItem) StartedAt() time.Time {
+	return t.startedAt
 }
 
 // Elapsed returns how long the tool call has been (or was) running. Zero

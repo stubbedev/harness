@@ -112,7 +112,7 @@ func TestRunningWaitCountsAsWorkInProgress(t *testing.T) {
 	g.AddTool(NewToolMessageItem(sty, "msg", waitCall("t2", `{}`, false), nil, false))
 
 	header := ansi.Strip(strings.Split(g.Render(120), "\n")[0])
-	require.Contains(t, header, "Running (2 calls")
+	require.Contains(t, header, "Running (0/2 calls")
 	require.Contains(t, header, "Waiting")
 	require.NotContains(t, header, "Wait,")
 }
