@@ -44,7 +44,7 @@ var http1OnlyProviderTransport = sync.OnceValue(func() http.RoundTripper {
 })
 
 func newProviderTransport(disableHTTP2 bool) *activityTransport {
-	return &activityTransport{base: newBaseProviderTransport(disableHTTP2)}
+	return newActivityTransport(newBaseProviderTransport(disableHTTP2))
 }
 
 func newBaseProviderTransport(disableHTTP2 bool) *http.Transport {
