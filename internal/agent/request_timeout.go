@@ -309,7 +309,9 @@ type idleTimer struct {
 func newIdleTimer(timeout time.Duration, fire func(), clock idleClock) *idleTimer {
 	t := &idleTimer{timeout: timeout, fire: fire, clock: clock}
 	t.last = t.awakeNow()
+	t.mu.Lock()
 	t.schedule(timeout)
+	t.mu.Unlock()
 	return t
 }
 
