@@ -1452,7 +1452,7 @@ func (m *UI) handleSessionMsg(msg tea.Msg) []tea.Cmd {
 	var cmds []tea.Cmd
 	switch msg := msg.(type) {
 	case continueSessionMsg:
-		if m.state == uiLanding && m.sessionLoadRequested == "" {
+		if m.state == uiLanding && m.sessionLoadRequested == "" && len(m.newSessionStarts) == 0 {
 			cmds = append(cmds, m.loadSession(msg.sessionID))
 		}
 	case parentTitleMsg:
@@ -4991,6 +4991,8 @@ func (m *UI) handleAgentNotification(n notify.Notification) tea.Cmd {
 		return m.handleAWSSSOAuth(n.AWSSOCommand, n.AWSSOURL)
 	case notify.TypeAWSSSOAuthResult:
 		return m.handleAWSSSOAuthResult(n.Message)
+	case notify.TypePeerSessionStarted:
+		return util.CmdHandler(continueSessionMsg{sessionID: n.SessionID})
 	default:
 		return nil
 	}

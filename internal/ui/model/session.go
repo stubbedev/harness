@@ -64,8 +64,9 @@ type SessionFile struct {
 	Deletions     int
 }
 
-// continueSessionMsg names the most recent session, resolved off-thread
-// for --continue, so Update can request its load.
+// continueSessionMsg names a session to open while the landing screen is
+// up: the most recent one, resolved off-thread for --continue, or the one
+// a message from another agent session started.
 type continueSessionMsg struct {
 	sessionID string
 }

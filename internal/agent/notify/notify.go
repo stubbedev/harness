@@ -32,6 +32,10 @@ const (
 	// finished. Message carries the error text when it failed, empty on
 	// success.
 	TypeAWSSSOAuthResult Type = "aws_sso_auth_result"
+	// TypePeerSessionStarted indicates a message from another agent
+	// session started SessionID because no session was being viewed. A
+	// client still on its landing screen opens it.
+	TypePeerSessionStarted Type = "peer_session_started"
 )
 
 // Notification represents a domain event published by the agent.
@@ -55,6 +59,12 @@ type Notification struct {
 	// AWSSOURL carries the SSO verification URL for TypeAWSSSOAuth once it
 	// appears in the refresh command's output.
 	AWSSOURL string
+}
+
+// PeerSessionStarted is the [TypePeerSessionStarted] notification for the
+// session a peer message started.
+func PeerSessionStarted(sessionID, title string) Notification {
+	return Notification{SessionID: sessionID, SessionTitle: title, Type: TypePeerSessionStarted}
 }
 
 // RunComplete is the authoritative end-of-run signal for a session.

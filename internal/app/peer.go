@@ -7,8 +7,10 @@ import (
 	"log/slog"
 
 	"charm.land/fantasy"
+	"github.com/stubbedev/harness/internal/agent/notify"
 	"github.com/stubbedev/harness/internal/message"
 	"github.com/stubbedev/harness/internal/peer"
+	"github.com/stubbedev/harness/internal/pubsub"
 )
 
 // promptRunner is the part of the agent coordinator a peer message needs:
@@ -94,6 +96,7 @@ func (t *appPeerTarget) Session(ctx context.Context, sender string) (string, err
 	if err != nil {
 		return "", fmt.Errorf("failed to create a session for a message from %s: %w", sender, err)
 	}
+	t.app.agentNotifications.Publish(pubsub.CreatedEvent, notify.PeerSessionStarted(created.ID, created.Title))
 	return created.ID, nil
 }
 

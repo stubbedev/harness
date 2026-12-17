@@ -13,11 +13,13 @@ import (
 
 	"charm.land/fantasy"
 	"github.com/stretchr/testify/require"
+	"github.com/stubbedev/harness/internal/agent/notify"
 	"github.com/stubbedev/harness/internal/claudesession"
 	"github.com/stubbedev/harness/internal/config"
 	"github.com/stubbedev/harness/internal/db"
 	"github.com/stubbedev/harness/internal/message"
 	"github.com/stubbedev/harness/internal/peer"
+	"github.com/stubbedev/harness/internal/pubsub"
 	"github.com/stubbedev/harness/internal/session"
 	"github.com/stubbedev/harness/internal/sockettest"
 )
@@ -98,8 +100,9 @@ func newPeerApp(t *testing.T, ctx context.Context, dir, name string) *peerApp {
 	require.NoError(t, os.MkdirAll(workDir, 0o755))
 
 	a := &App{
-		Sessions: session.NewService(db.New(conn), conn),
-		config:   config.NewTestStoreWithWorkingDir(&config.Config{}, workDir),
+		Sessions:           session.NewService(db.New(conn), conn),
+		config:             config.NewTestStoreWithWorkingDir(&config.Config{}, workDir),
+		agentNotifications: pubsub.NewBroker[notify.Notification](),
 	}
 	runner := &fakePromptRunner{}
 	// Each instance keeps its own record and socket directories: a peer's

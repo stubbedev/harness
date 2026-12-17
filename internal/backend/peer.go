@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/stubbedev/harness/internal/agent/notify"
 	"github.com/stubbedev/harness/internal/proto"
+	"github.com/stubbedev/harness/internal/pubsub"
 )
 
 // CurrentSession returns the session an attached client is currently
@@ -75,5 +77,6 @@ func (b *Backend) PeerSession(ctx context.Context, workspaceID, title string) (s
 	if err != nil {
 		return "", fmt.Errorf("failed to create a session for an inbound peer message: %w", err)
 	}
+	ws.AgentNotifications().Publish(pubsub.CreatedEvent, notify.PeerSessionStarted(created.ID, created.Title))
 	return created.ID, nil
 }

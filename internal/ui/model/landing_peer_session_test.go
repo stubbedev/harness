@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"github.com/stubbedev/harness/internal/agent/notify"
 	"github.com/stubbedev/harness/internal/config"
 	"github.com/stubbedev/harness/internal/pubsub"
 	"github.com/stubbedev/harness/internal/session"
@@ -93,4 +94,39 @@ func TestLandingRecentIgnoresAnUpdateEvent(t *testing.T) {
 
 	require.Empty(t, cmds, "an update queues nothing for the landing list")
 	require.Zero(t, lister.listed)
+}
+
+// openRequestedBy runs the command a peer-session notification queues and
+// feeds its message back, returning the session load it requested.
+func openRequestedBy(u *UI, sessionID string) string {
+	cmd := u.handleAgentNotification(notify.PeerSessionStarted(sessionID, "Peer: api-worker"))
+	if cmd == nil {
+		return ""
+	}
+	u.handleSessionMsg(cmd())
+	return u.sessionLoadRequested
+}
+
+func TestLandingOpensASessionAPeerMessageStarted(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name    string
+		prepare func(*UI)
+		want    string
+	}{
+		{name: "landing screen", prepare: func(*UI) {}, want: "peer-session"},
+		{name: "a session is open", prepare: func(u *UI) { u.state = uiChat }},
+		{name: "a session is loading", prepare: func(u *UI) { u.sessionLoadRequested = "mine" }, want: "mine"},
+		{name: "the user's new session is being created", prepare: func(u *UI) {
+			u.newSessionStarts = []sessionStart{promptStart{content: "hi"}}
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			u, _ := newSessionListerUI()
+			tt.prepare(u)
+			require.Equal(t, tt.want, openRequestedBy(u, "peer-session"))
+		})
+	}
 }

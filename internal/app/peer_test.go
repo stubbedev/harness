@@ -6,10 +6,12 @@ import (
 
 	"charm.land/fantasy"
 	"github.com/stretchr/testify/require"
+	"github.com/stubbedev/harness/internal/agent/notify"
 	"github.com/stubbedev/harness/internal/config"
 	"github.com/stubbedev/harness/internal/db"
 	"github.com/stubbedev/harness/internal/message"
 	"github.com/stubbedev/harness/internal/peer"
+	"github.com/stubbedev/harness/internal/pubsub"
 	"github.com/stubbedev/harness/internal/session"
 )
 
@@ -28,8 +30,9 @@ func newTestAppWithPeers(t *testing.T) *App {
 	require.NoError(t, err)
 
 	return &App{
-		Sessions: session.NewService(db.New(conn), conn),
-		config:   config.NewTestStoreWithWorkingDir(&config.Config{}, "/work/api"),
+		Sessions:           session.NewService(db.New(conn), conn),
+		config:             config.NewTestStoreWithWorkingDir(&config.Config{}, "/work/api"),
+		agentNotifications: pubsub.NewBroker[notify.Notification](),
 	}
 }
 
@@ -68,6 +71,7 @@ func TestPeerTargetJoinsTheSessionBeingViewed(t *testing.T) {
 
 func TestPeerTargetStartsASessionTitledAfterTheSender(t *testing.T) {
 	app := newTestAppWithPeers(t)
+	events := app.agentNotifications.Subscribe(t.Context())
 
 	sessionID, err := (&appPeerTarget{app: app}).Session(t.Context(), "api-worker")
 	require.NoError(t, err)
@@ -76,6 +80,10 @@ func TestPeerTargetStartsASessionTitledAfterTheSender(t *testing.T) {
 	created, err := app.Sessions.Get(t.Context(), sessionID)
 	require.NoError(t, err)
 	require.Equal(t, "Peer: api-worker", created.Title)
+
+	event := <-events
+	require.Equal(t, notify.PeerSessionStarted(sessionID, "Peer: api-worker"), event.Payload,
+		"a client on its landing screen is told which session to open")
 }
 
 func TestPeerTargetSendNeedsAnAgent(t *testing.T) {
