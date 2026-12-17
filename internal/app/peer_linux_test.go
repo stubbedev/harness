@@ -106,7 +106,7 @@ func newPeerApp(t *testing.T, ctx context.Context, dir, name string) *peerApp {
 	// record is keyed by process id, and two instances of one test binary
 	// share it. Real instances have a pid each, which is what makes the two
 	// addressable separately.
-	inbox, err := peer.Advertise(ctx, newPeerTarget(a, runner), peer.Options{
+	inbox, err := peer.Advertise(ctx, newPeerTarget(ctx, a, runner), peer.Options{
 		SessionsDir: filepath.Join(dir, name, "sessions"),
 		SocketDir:   filepath.Join(dir, name, "sockets"),
 	})
@@ -204,7 +204,7 @@ func TestPeerDeliveryWhileBusyStillDispatches(t *testing.T) {
 // replierSnapshotStatus reads the status the target publishes.
 func replierSnapshotStatus(t *testing.T, p *peerApp) string {
 	t.Helper()
-	return newPeerTarget(p.app, p.run).Snapshot().Status
+	return newPeerTarget(t.Context(), p.app, p.run).Snapshot().Status
 }
 
 // TestPeerAnswerComesBack is the round trip a two-instance conversation needs:

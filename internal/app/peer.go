@@ -32,7 +32,7 @@ func (app *App) StartPeerInbox(ctx context.Context) {
 	if app.peerInbox != nil {
 		return
 	}
-	inbox, err := peer.Advertise(ctx, newPeerTarget(app, app.AgentCoordinator), peer.Options{
+	inbox, err := peer.Advertise(ctx, newPeerTarget(ctx, app, app.AgentCoordinator), peer.Options{
 		Disabled: app.config.Config().Options.DisablePeerRegistration,
 	})
 	if err != nil {
@@ -58,13 +58,16 @@ func (app *App) stopPeerInbox() {
 // newPeerTarget is where messages other agent sessions send this process
 // land: the session the user is viewing, and otherwise a new one. The
 // runner is passed rather than read off the app so a test can drive the
-// delivery without a provider.
-func newPeerTarget(app *App, runner promptRunner) peer.Target {
-	return &appPeerTarget{app: app, runner: runner}
+// delivery without a provider. Turns a message starts run under runCtx,
+// which lives as long as the app, not under the delivery that started
+// them.
+func newPeerTarget(runCtx context.Context, app *App, runner promptRunner) peer.Target {
+	return &appPeerTarget{runCtx: runCtx, app: app, runner: runner}
 }
 
 // appPeerTarget is the peer.Target of one workspace.
 type appPeerTarget struct {
+	runCtx context.Context
 	app    *App
 	runner promptRunner
 }
@@ -94,10 +97,16 @@ func (t *appPeerTarget) Session(ctx context.Context, sender string) (string, err
 	return created.ID, nil
 }
 
-func (t *appPeerTarget) Send(ctx context.Context, sessionID, prompt string) error {
+// Send starts the turn and returns once it is dispatched: the coordinator's
+// Run blocks for the whole turn, which outlives the bounded delivery.
+func (t *appPeerTarget) Send(_ context.Context, sessionID, prompt string) error {
 	if t.runner == nil {
 		return errors.New("the agent is not initialized")
 	}
-	_, err := t.runner.Run(ctx, sessionID, prompt)
-	return err
+	go func() {
+		if _, err := t.runner.Run(t.runCtx, sessionID, prompt); err != nil && !errors.Is(err, context.Canceled) {
+			slog.Warn("Failed to run a peer message", "session_id", sessionID, "error", err)
+		}
+	}()
+	return nil
 }
