@@ -186,3 +186,20 @@ func TestRunningGroupHeaderFitsWidth(t *testing.T) {
 		}
 	}
 }
+
+func TestToolBuiltWithResultHasNoRunningClock(t *testing.T) {
+	t.Parallel()
+	settled := NewToolMessageItem(groupStyles(), "msg", message.ToolCall{
+		ID: "t1", Name: "shell", Input: `{"command":"ls"}`, Finished: true,
+	}, &message.ToolResult{ToolCallID: "t1", Name: "shell", Content: "ok"}, false)
+
+	require.True(t, settled.StartedAt().IsZero())
+	require.Zero(t, settled.Elapsed())
+
+	g := NewToolGroupMessageItem(groupStyles(), settled)
+	running := bashTool("t2", "sleep", true)
+	g.AddTool(running)
+	setStartedAt(t, running, time.Now().Add(-12*time.Second))
+	header := ansi.Strip(strings.Split(g.Render(120), "\n")[0])
+	require.NotContains(t, header, "12s", "a settled call of unknown start must not feed the live sum")
+}

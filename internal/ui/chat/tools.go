@@ -313,7 +313,9 @@ func newBaseToolMessageItem(
 		toolCall:                 toolCall,
 		result:                   result,
 		canceled:                 canceled,
-		startedAt:                time.Now(),
+	}
+	if result == nil {
+		t.startedAt = time.Now()
 	}
 	if canceled {
 		// A call canceled before it was ever observed running has no
