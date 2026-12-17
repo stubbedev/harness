@@ -2,13 +2,32 @@ package log
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptrace"
 	"sync"
+	"sync/atomic"
 	"time"
 )
+
+// providerPingInterval is how long an HTTP/2 provider connection may go
+// without reading anything before the transport sends a health-check ping.
+const providerPingInterval = 15 * time.Second
+
+// providerPingTimeout is how long the transport waits for the ping's ack
+// before it closes the connection as dead.
+const providerPingTimeout = 15 * time.Second
+
+// deadConnAfter is how long a connection must have read nothing before a
+// failed request may close it. A healthy HTTP/2 connection answers a
+// health-check ping well within this, so a connection that still carries
+// live streams for other requests is never closed under them.
+const deadConnAfter = providerPingInterval + providerPingTimeout
+
+// trackStart anchors the monotonic read timestamps of tracked connections.
+var trackStart = time.Now()
 
 type readActivityKey struct{}
 
@@ -123,9 +142,10 @@ func (a *StreamActivity) lineBreak() {
 // a failed or timed-out request leaves unusable, and drops the pool when the
 // network path changes.
 type activityTransport struct {
-	base    *http.Transport
-	conns   *connTracker
-	network *NetworkWatcher
+	base          *http.Transport
+	conns         *connTracker
+	network       *NetworkWatcher
+	deadConnAfter time.Duration
 
 	mu      sync.Mutex
 	seq     uint64
@@ -135,11 +155,12 @@ type activityTransport struct {
 
 func newActivityTransport(base *http.Transport) *activityTransport {
 	t := &activityTransport{
-		base:    base,
-		conns:   newConnTracker(),
-		network: NewNetworkWatcher(),
-		origins: make(map[string]struct{}),
-		stale:   make(map[string]uint64),
+		base:          base,
+		conns:         newConnTracker(),
+		network:       NewNetworkWatcher(),
+		deadConnAfter: deadConnAfter,
+		origins:       make(map[string]struct{}),
+		stale:         make(map[string]uint64),
 	}
 	dial := base.DialContext
 	if dial == nil {
@@ -181,17 +202,21 @@ func (t *activityTransport) RoundTrip(req *http.Request) (*http.Response, error)
 			}
 		},
 	}
-	req = req.WithContext(httptrace.WithClientTrace(req.Context(), trace))
+	reqCtx := req.Context()
+	req = req.WithContext(httptrace.WithClientTrace(reqCtx, trace))
 
+	evict := sync.OnceFunc(func() {
+		if canceledByCaller(reqCtx) {
+			return
+		}
+		t.evict(origin, conns)
+	})
 	resp, err := t.base.RoundTrip(req)
 	if err != nil {
-		t.evict(origin, conns)
+		evict()
 		return resp, err
 	}
 
-	evict := sync.OnceFunc(func() {
-		t.evict(origin, conns)
-	})
 	onRead, hasReadActivity := req.Context().Value(readActivityKey{}).(func())
 	activity, _ := req.Context().Value(streamActivityKey{}).(*StreamActivity)
 	if activity != nil {
@@ -216,11 +241,26 @@ func (t *activityTransport) RoundTrip(req *http.Request) (*http.Response, error)
 	return resp, nil
 }
 
-// evict closes the connections a failed request ran on and marks its origin
-// stale so the next attempt dials fresh instead of waiting out the pool.
+// canceledByCaller reports whether ctx was cancelled by its owner rather than
+// by a deadline or a timeout cause. Such a request only resets its own
+// stream; the connection under it is healthy and may carry other requests.
+func canceledByCaller(ctx context.Context) bool {
+	if ctx.Err() == nil {
+		return false
+	}
+	return !errors.Is(context.Cause(ctx), context.DeadlineExceeded)
+}
+
+// evict marks a failed request's origin stale so the next attempt dials fresh
+// instead of waiting out the pool, and closes the connections it ran on that
+// have gone silent. HTTP/2 multiplexes every concurrent request to an origin
+// over one connection, so closing one that is still reading would fail every
+// other in-flight request on it.
 func (t *activityTransport) evict(origin string, conns []net.Conn) {
 	for _, conn := range conns {
-		_ = conn.Close()
+		if tracked, ok := trackedConnOf(conn); ok && tracked.readIdle() >= t.deadConnAfter {
+			_ = conn.Close()
+		}
 	}
 	t.base.CloseIdleConnections()
 	t.mu.Lock()
@@ -262,6 +302,7 @@ func newConnTracker() *connTracker {
 
 func (t *connTracker) track(conn net.Conn) net.Conn {
 	tracked := &trackedConn{Conn: conn, tracker: t}
+	tracked.markRead()
 	t.mu.Lock()
 	t.conns[tracked] = struct{}{}
 	t.mu.Unlock()
@@ -289,7 +330,34 @@ func (t *connTracker) closeAll() {
 
 type trackedConn struct {
 	net.Conn
-	tracker *connTracker
+	tracker  *connTracker
+	lastRead atomic.Int64
+}
+
+// trackedConnOf returns the tracked connection under conn, unwrapping the TLS
+// layer the transport puts on top of a dialled connection.
+func trackedConnOf(conn net.Conn) (*trackedConn, bool) {
+	if wrapper, ok := conn.(interface{ NetConn() net.Conn }); ok {
+		conn = wrapper.NetConn()
+	}
+	tracked, ok := conn.(*trackedConn)
+	return tracked, ok
+}
+
+func (c *trackedConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	if n > 0 {
+		c.markRead()
+	}
+	return n, err
+}
+
+func (c *trackedConn) markRead() {
+	c.lastRead.Store(int64(time.Since(trackStart)))
+}
+
+func (c *trackedConn) readIdle() time.Duration {
+	return time.Since(trackStart) - time.Duration(c.lastRead.Load())
 }
 
 func (c *trackedConn) Close() error {

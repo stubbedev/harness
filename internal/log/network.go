@@ -129,9 +129,76 @@ func (w *NetworkWatcher) Watch(ctx context.Context, interval time.Duration) <-ch
 	return events
 }
 
-// networkSignature renders the host's interfaces, addresses and default
-// routes into a comparable string.
+// networkSignature renders the network path provider traffic takes into a
+// comparable string. On Linux that is the default routes and the IPv4
+// addresses of the interfaces they leave through, so interfaces no request
+// uses (container veths and bridges coming and going, rotating IPv6 privacy
+// addresses) never count as a change; elsewhere it is every interface.
 func networkSignature() string {
+	if runtime.GOOS == "linux" {
+		if routeTable, err := os.ReadFile("/proc/net/route"); err == nil {
+			return defaultPathSignature(string(routeTable), interfaceIPv4Addrs)
+		}
+	}
+	return allInterfacesSignature()
+}
+
+// defaultPathSignature renders the default routes of a /proc/net/route table
+// and the addresses ipv4AddrsOf reports for each interface they use.
+func defaultPathSignature(routeTable string, ipv4AddrsOf func(iface string) string) string {
+	var routes []string
+	ifaces := make(map[string]struct{})
+	for _, line := range strings.Split(routeTable, "\n")[1:] {
+		fields := strings.Fields(line)
+		if len(fields) < 8 || fields[1] != "00000000" {
+			continue
+		}
+		routes = append(routes, fields[0]+"|"+fields[2]+"|"+fields[3]+"|"+fields[6])
+		ifaces[fields[0]] = struct{}{}
+	}
+	sort.Strings(routes)
+	names := make([]string, 0, len(ifaces))
+	for name := range ifaces {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+
+	var b strings.Builder
+	b.WriteString("routes:")
+	b.WriteString(strings.Join(routes, ","))
+	b.WriteByte('\n')
+	for _, name := range names {
+		b.WriteString(name)
+		b.WriteByte('|')
+		b.WriteString(ipv4AddrsOf(name))
+		b.WriteByte('\n')
+	}
+	return b.String()
+}
+
+// interfaceIPv4Addrs renders the sorted IPv4 addresses of the named interface.
+func interfaceIPv4Addrs(name string) string {
+	iface, err := net.InterfaceByName(name)
+	if err != nil {
+		return "error:" + err.Error()
+	}
+	addrs, err := iface.Addrs()
+	if err != nil {
+		return "error:" + err.Error()
+	}
+	var formatted []string
+	for _, addr := range addrs {
+		if ipNet, ok := addr.(*net.IPNet); ok && ipNet.IP.To4() != nil {
+			formatted = append(formatted, ipNet.String())
+		}
+	}
+	sort.Strings(formatted)
+	return strings.Join(formatted, ",")
+}
+
+// allInterfacesSignature renders every interface and its addresses, for
+// hosts without a readable route table.
+func allInterfacesSignature() string {
 	ifaces, err := net.Interfaces()
 	if err != nil {
 		return "error:" + err.Error()
@@ -158,30 +225,5 @@ func networkSignature() string {
 		}
 		b.WriteByte('\n')
 	}
-	if routes := defaultRouteSignature(); routes != "" {
-		b.WriteString("routes:")
-		b.WriteString(routes)
-		b.WriteByte('\n')
-	}
 	return b.String()
-}
-
-func defaultRouteSignature() string {
-	if runtime.GOOS != "linux" {
-		return ""
-	}
-	data, err := os.ReadFile("/proc/net/route")
-	if err != nil {
-		return ""
-	}
-	var defaults []string
-	for _, line := range strings.Split(string(data), "\n")[1:] {
-		fields := strings.Fields(line)
-		if len(fields) < 8 || fields[1] != "00000000" {
-			continue
-		}
-		defaults = append(defaults, fields[0]+"|"+fields[2]+"|"+fields[3])
-	}
-	sort.Strings(defaults)
-	return strings.Join(defaults, ",")
 }

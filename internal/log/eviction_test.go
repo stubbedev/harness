@@ -34,6 +34,7 @@ func newTestH2Transport(t *testing.T, server *httptest.Server) *activityTranspor
 		RootCAs:    pool,
 		MinVersion: tls.VersionTLS12,
 	}
+	transport.deadConnAfter = 100 * time.Millisecond
 	t.Cleanup(func() {
 		transport.conns.closeAll()
 		transport.base.CloseIdleConnections()

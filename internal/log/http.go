@@ -50,6 +50,10 @@ func newProviderTransport(disableHTTP2 bool) *activityTransport {
 func newBaseProviderTransport(disableHTTP2 bool) *http.Transport {
 	t := http.DefaultTransport.(*http.Transport).Clone()
 	t.ResponseHeaderTimeout = ResponseHeaderTimeout
+	t.HTTP2 = &http.HTTP2Config{
+		SendPingTimeout: providerPingInterval,
+		PingTimeout:     providerPingTimeout,
+	}
 	if disableHTTP2 {
 		// Go picks HTTP/2 over ALPN whenever the server offers it. Clearing
 		// ForceAttemptHTTP2 is not enough on a clone that already has the h2
