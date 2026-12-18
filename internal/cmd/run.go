@@ -66,6 +66,9 @@ harness run --session {session-id} "Follow up on your last response"
 # Continue the most recent session
 harness run --continue "Follow up on your last response"
 
+# Print JSON lines: the session first, then the reply as it streams
+harness run --json "Summarize this project"
+
   `,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		var (
@@ -76,6 +79,7 @@ harness run --continue "Follow up on your last response"
 			reasoningEffort, _ = cmd.Flags().GetString("reasoning-effort")
 			sessionID, _       = cmd.Flags().GetString("session")
 			useLast, _         = cmd.Flags().GetBool("continue")
+			asJSON, _          = cmd.Flags().GetBool("json")
 		)
 
 		// Cancel on SIGINT or SIGTERM.
@@ -93,6 +97,8 @@ harness run --continue "Follow up on your last response"
 		if prompt == "" {
 			return fmt.Errorf("no prompt provided")
 		}
+
+		output, onSession := runOutput(asJSON)
 
 		if useClientServer() {
 			c, ws, cleanup, err := connectToServer(cmd)
@@ -126,7 +132,11 @@ harness run --continue "Follow up on your last response"
 				slog.SetDefault(slog.New(log.New(os.Stderr)))
 			}
 
-			return runNonInteractive(ctx, c, ws, prompt, largeModel, smallModel, reasoningEffort, quiet || verbose, sessionID, useLast)
+			return runNonInteractive(ctx, c, ws, runRequest{
+				prompt: prompt, largeModel: largeModel, smallModel: smallModel, reasoningEffort: reasoningEffort,
+				hideSpinner: quiet || verbose || asJSON, continueSessionID: sessionID, useLast: useLast,
+				output: output, onSession: onSession,
+			})
 		}
 
 		ws, cleanup, err := setupLocalWorkspace(cmd)
@@ -158,7 +168,8 @@ harness run --continue "Follow up on your last response"
 		}
 
 		opts := app.NonInteractiveOptions{
-			Output:            os.Stdout,
+			Output:            output,
+			OnSession:         onSession,
 			Prompt:            prompt,
 			LargeModel:        largeModel,
 			SmallModel:        smallModel,
@@ -166,11 +177,28 @@ harness run --continue "Follow up on your last response"
 			ContinueSessionID: sessionID,
 			UseLast:           useLast,
 		}
-		if !quiet && !verbose {
+		if !quiet && !verbose && !asJSON {
 			opts.NewSpinner = runSpinner(ws.Config())
 		}
 		return appWs.App().RunNonInteractive(ctx, opts)
 	},
+}
+
+type runRequest struct {
+	prompt, largeModel, smallModel, reasoningEffort string
+	hideSpinner                                     bool
+	continueSessionID                               string
+	useLast                                         bool
+	output                                          io.Writer
+	onSession                                       func(sessionID string) error
+}
+
+func runOutput(asJSON bool) (io.Writer, func(sessionID string) error) {
+	if !asJSON {
+		return os.Stdout, func(string) error { return nil }
+	}
+	events := newRunEvents(os.Stdout)
+	return events, events.session
 }
 
 // errNoProvider refuses a run that has no provider to reach. The setup
@@ -187,6 +215,7 @@ func init() {
 	runCmd.Flags().StringP("model", "m", "", "Model to use. Accepts 'model' or 'provider/model' to disambiguate models with the same name across providers")
 	runCmd.Flags().String("small-model", "", "Small model to use. If not provided, uses the default small model for the provider")
 	runCmd.Flags().String("reasoning-effort", "", "Reasoning effort for the model (e.g. low, medium, high). Levels depend on the model; unsupported values are rejected with the accepted values listed")
+	runCmd.Flags().Bool("json", false, "Print JSON lines: the session first, then the reply as it streams")
 	addSessionFlags(runCmd)
 }
 
@@ -200,16 +229,10 @@ func addSessionFlags(cmd *cobra.Command) {
 
 // runNonInteractive executes the agent via the server and streams output
 // to stdout.
-func runNonInteractive(
-	ctx context.Context,
-	c *client.Client,
-	ws *proto.Workspace,
-	prompt, largeModel, smallModel, reasoningEffort string,
-	hideSpinner bool,
-	continueSessionID string,
-	useLast bool,
-) error {
+func runNonInteractive(ctx context.Context, c *client.Client, ws *proto.Workspace, req runRequest) error {
 	slog.Info("Running in non-interactive mode")
+	prompt, largeModel, smallModel, reasoningEffort := req.prompt, req.largeModel, req.smallModel, req.reasoningEffort
+	hideSpinner, continueSessionID, useLast := req.hideSpinner, req.continueSessionID, req.useLast
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -296,6 +319,10 @@ func runNonInteractive(
 		}
 	}
 
+	if err := req.onSession(sess.ID); err != nil {
+		return err
+	}
+
 	events, err := c.SubscribeEvents(ctx, ws.ID)
 	if err != nil {
 		return fmt.Errorf("failed to subscribe to events: %w", err)
@@ -314,7 +341,7 @@ func runNonInteractive(
 	stream := &runStream{
 		sessionID: sess.ID,
 		runID:     runID,
-		out:       os.Stdout,
+		out:       req.output,
 		read:      make(map[string]int),
 	}
 
@@ -331,7 +358,7 @@ func runNonInteractive(
 		if progress && stderrTTY {
 			_, _ = fmt.Fprintf(os.Stderr, ansi.ResetProgressBar)
 		}
-		_, _ = fmt.Fprintln(os.Stdout)
+		_, _ = fmt.Fprintln(req.output)
 	}()
 
 	forward := func(ev any) {

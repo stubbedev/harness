@@ -339,8 +339,9 @@ func (app *App) resolveSession(ctx context.Context, continueSessionID string, us
 // NonInteractiveOptions configures RunNonInteractive.
 type NonInteractiveOptions struct {
 	// Output receives the assistant's text as it streams.
-	Output io.Writer
-	Prompt string
+	Output    io.Writer
+	OnSession func(sessionID string) error
+	Prompt    string
 	// LargeModel and SmallModel override the configured models for this
 	// run; empty keeps them.
 	LargeModel string
@@ -459,6 +460,12 @@ func (app *App) RunNonInteractive(ctx context.Context, opts NonInteractiveOption
 	if reasoningEffort != "" && deferredEffort {
 		if err := app.overrideReasoningEffort(ctx, reasoningEffort); err != nil {
 			return err
+		}
+	}
+
+	if opts.OnSession != nil {
+		if err := opts.OnSession(sess.ID); err != nil {
+			return fmt.Errorf("report the session: %w", err)
 		}
 	}
 
