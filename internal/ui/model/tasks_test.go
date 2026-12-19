@@ -1,11 +1,13 @@
 package model
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
 	"time"
 
+	"charm.land/bubbles/v2/spinner"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -17,6 +19,7 @@ import (
 	"github.com/stubbedev/harness/internal/pubsub"
 	"github.com/stubbedev/harness/internal/session"
 	"github.com/stubbedev/harness/internal/subagents"
+	"github.com/stubbedev/harness/internal/toolname"
 	"github.com/stubbedev/harness/internal/ui/chat"
 	"github.com/stubbedev/harness/internal/ui/styles"
 	"github.com/stubbedev/harness/internal/ui/util"
@@ -1351,6 +1354,95 @@ func TestLoadAgentTasksKeepsReapedTasksGone(t *testing.T) {
 	u.loadAgentTasks(msgs, toolResults)
 	require.Len(t, u.agentTasks, 1)
 	assert.Equal(t, "live1", u.agentTasks[0].toolCallID)
+}
+
+func backgroundDispatch(id string) message.ToolCall {
+	return message.ToolCall{ID: id, Name: agent.AgentToolName, Input: `{"subagent_type":"task","prompt":"dig"}`, Finished: true}
+}
+
+func jobsResult(t *testing.T, toolCallID, name, handle string, status subagents.RunStatus) message.ToolResult {
+	t.Helper()
+	metadata, err := json.Marshal(agent.BackgroundJobs{Jobs: []agent.BackgroundJob{{Handle: handle, Status: status}}})
+	require.NoError(t, err)
+	return message.ToolResult{ToolCallID: toolCallID, Name: name, Metadata: string(metadata)}
+}
+
+func toolResultMessage(id string, createdAt int64, results ...message.ToolResult) message.Message {
+	parts := make([]message.ContentPart, 0, len(results))
+	for _, result := range results {
+		parts = append(parts, result)
+	}
+	return message.Message{ID: id, SessionID: "s1", Role: message.Tool, CreatedAt: createdAt, Parts: parts}
+}
+
+func cancelledRunTranscript(t *testing.T) []message.Message {
+	t.Helper()
+	return []message.Message{
+		{ID: "m1", SessionID: "s1", Role: message.Assistant, CreatedAt: 100, Parts: []message.ContentPart{
+			backgroundDispatch("a1"), backgroundDispatch("a2"), backgroundDispatch("a3"),
+		}},
+		toolResultMessage("t1", 101,
+			jobsResult(t, "a1", agent.AgentToolName, "bg-1", subagents.StatusRunning),
+			jobsResult(t, "a2", agent.AgentToolName, "bg-2", subagents.StatusRunning),
+			jobsResult(t, "a3", agent.AgentToolName, "bg-3", subagents.StatusRunning),
+		),
+		{ID: "m2", SessionID: "s1", Role: message.Assistant, CreatedAt: 200, Parts: []message.ContentPart{
+			message.ToolCall{ID: "w1", Name: toolname.Wait, Input: `{"wait_for":["bg-1"]}`, Finished: true},
+		}},
+		toolResultMessage("t2", 201, jobsResult(t, "w1", toolname.Wait, "bg-1", subagents.StatusCompleted)),
+		{ID: "m3", SessionID: "s1", Role: message.Assistant, CreatedAt: 300, Parts: []message.ContentPart{
+			message.ToolCall{ID: "c1", Name: agent.AgentToolName, Input: `{"cancel":true,"handles":["bg-2"]}`, Finished: true},
+		}},
+		toolResultMessage("t3", 301, jobsResult(t, "c1", agent.AgentToolName, "bg-2", subagents.StatusCancelled)),
+		{ID: "m4", SessionID: "s1", Role: message.Assistant, CreatedAt: 400, Parts: []message.ContentPart{
+			message.ToolCall{ID: "w2", Name: toolname.Wait, Input: `{"wait_for":["bg-2"]}`, Finished: true},
+		}},
+		toolResultMessage("t4", 401, jobsResult(t, "w2", toolname.Wait, "bg-2", subagents.StatusCancelled)),
+	}
+}
+
+func TestLoadAgentTasksSettlesReportedBackgroundRuns(t *testing.T) {
+	t.Parallel()
+	u := newTestUI()
+	u.state = uiChat
+	u.com.Workspace = &testWorkspace{cfg: &config.Config{}}
+
+	msgs := cancelledRunTranscript(t)
+	msgPtrs := make([]*message.Message, len(msgs))
+	for i := range msgs {
+		msgPtrs[i] = &msgs[i]
+	}
+	u.loadAgentTasks(msgPtrs, chat.BuildToolResultMap(msgPtrs))
+
+	assert.Nil(t, u.agentTaskByToolCall("a1"), "a run the wait collected as completed leaves the strip")
+	cancelled := u.agentTaskByToolCall("a2")
+	require.NotNil(t, cancelled, "a cancelled run keeps its row so it can be resumed")
+	assert.Equal(t, subagents.StatusCancelled, cancelled.status)
+	assert.Equal(t, time.Unix(401, 0), cancelled.endedAt)
+	running := u.agentTaskByToolCall("a3")
+	require.NotNil(t, running)
+	assert.Equal(t, subagents.StatusRunning, running.status)
+	assert.Equal(t, 1, u.runningAgentCount())
+}
+
+func TestSwitchBackToMainTicksTheTaskSpinner(t *testing.T) {
+	t.Parallel()
+	u := newTestUI()
+	u.state = uiChat
+	u.com.Workspace = &testWorkspace{cfg: &config.Config{}}
+	u.session = &session.Session{ID: "s1"}
+
+	for _, retraced := range []bool{false, true} {
+		cmd := u.handleAgentTranscriptMsg(agentTranscriptMsg{forSession: "s1", msgs: cancelledRunTranscript(t), retraced: retraced})
+		require.NotNil(t, cmd)
+		require.Equal(t, 1, u.runningAgentCount())
+		msg := cmd()
+		if batch, ok := msg.(tea.BatchMsg); ok {
+			require.Len(t, batch, 2)
+			msg = batch[0]()
+		}
+		assert.IsType(t, spinner.TickMsg{}, msg, "retraced=%v", retraced)
+	}
 }
 
 // runningJob builds a feed entry for a job in the given state.

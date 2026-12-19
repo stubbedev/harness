@@ -1692,9 +1692,7 @@ func (m *UI) handleTaskMsg(msg tea.Msg) []tea.Cmd {
 			}
 		}
 		m.updateLayoutAndSize()
-		if m.tasksSpinning() {
-			cmds = append(cmds, m.taskSpinner.Tick)
-		}
+		cmds = append(cmds, m.tickTaskSpinner())
 		if f := msg.Payload.Finished; f != nil && m.session != nil && f.ParentSessionID == m.session.ID {
 			cmds = append(cmds, util.ReportInfo(fmt.Sprintf("Subagent %s %s", f.Name, f.Status)))
 		}
@@ -1742,9 +1740,7 @@ func (m *UI) handleTaskMsg(msg tea.Msg) []tea.Cmd {
 			m.updateLayoutAndSize()
 			// A job row is the strip's only animation source, so the
 			// spinner must be ticking for the backstop to reap it.
-			if m.tasksSpinning() {
-				cmds = append(cmds, m.taskSpinner.Tick)
-			}
+			cmds = append(cmds, m.tickTaskSpinner())
 		}
 	case pubsub.Event[subagents.Event]:
 		// Library discovery changed (e.g. a delete) — rebuild the @-mention
@@ -2000,6 +1996,7 @@ func (m *UI) setSessionMessages(msgs []message.Message) tea.Cmd {
 	// also leaves any agent view: the transcript shows the new session.
 	m.agentView = agentViewRef{}
 	m.loadAgentTasks(msgPtrs, toolResultMap)
+	cmds = append(cmds, m.tickTaskSpinner())
 
 	// The rebuilt list drops the placeholder item; the prompts survive
 	// only when the rebuild is the same session coming back on screen.
@@ -2237,10 +2234,7 @@ func (m *UI) handleChildSessionMessage(event message.Message) tea.Cmd {
 	}
 	// Subagent activity means work is running; keep the strip spinner
 	// (and with it the reconcile backstop) alive.
-	if m.tasksSpinning() {
-		return m.taskSpinner.Tick
-	}
-	return nil
+	return m.tickTaskSpinner()
 }
 
 func (m *UI) handleDialogMsg(msg tea.Msg) tea.Cmd {

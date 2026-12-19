@@ -17,6 +17,7 @@ import (
 	agenttools "github.com/stubbedev/harness/internal/agent/tools"
 	"github.com/stubbedev/harness/internal/message"
 	"github.com/stubbedev/harness/internal/subagents"
+	"github.com/stubbedev/harness/internal/toolname"
 	"github.com/stubbedev/harness/internal/ui/chat"
 	"github.com/stubbedev/harness/internal/ui/common"
 	"github.com/stubbedev/harness/internal/ui/styles"
@@ -143,13 +144,8 @@ func (m *UI) upsertAgentTask(msg *message.Message, tc message.ToolCall) tea.Cmd 
 		task.description = m.promptExcerpt(params.Prompt)
 	}
 	task.childSessionID = m.childSessionIDFor(msg.ID, tc.ID)
-
-	if m.tasksSpinning() {
-		m.updateLayoutAndSize()
-		return m.taskSpinner.Tick
-	}
 	m.updateLayoutAndSize()
-	return nil
+	return m.tickTaskSpinner()
 }
 
 // resolveAgentTaskResult records a parent-session tool result against its
@@ -284,6 +280,13 @@ func (m *UI) tasksSpinning() bool {
 	return m.runningAgentCount() > 0 || len(m.jobTasks) > 0
 }
 
+func (m *UI) tickTaskSpinner() tea.Cmd {
+	if !m.tasksSpinning() {
+		return nil
+	}
+	return m.taskSpinner.Tick
+}
+
 // runningAgentCount is how many tracked tasks are still running. One
 // source for the historical dispatcher wait's "Waiting for N agents"
 // header (via itemEnv) and the strip's spinning state. A built-in wait
@@ -316,6 +319,7 @@ func (m *UI) resetTasks() {
 func (m *UI) loadAgentTasks(msgs []*message.Message, toolResults map[string]message.ToolResult) {
 	m.resetTasks()
 	busy := m.isAgentBusy()
+	reported := reportBackgroundRuns(msgs)
 	for _, msg := range msgs {
 		if msg.Role != message.Assistant {
 			continue
@@ -377,10 +381,59 @@ func (m *UI) loadAgentTasks(msgs []*message.Message, toolResults map[string]mess
 				agentType:      dispatchAgentType(tc, params),
 				childSessionID: m.childSessionIDFor(msg.ID, tc.ID),
 			}
+			if run, settled := reported.settled(result); settled {
+				if !run.status.IsResumable() {
+					continue
+				}
+				task.status = run.status
+				task.endedAt = run.reportedAt
+			}
 			m.agentTasks = append(m.agentTasks, task)
 		}
 	}
 	m.clampTaskCursor()
+}
+
+type reportedRun struct {
+	status     subagents.RunStatus
+	reportedAt time.Time
+}
+
+type reportedRuns map[string]reportedRun
+
+func reportBackgroundRuns(msgs []*message.Message) reportedRuns {
+	runs := make(reportedRuns)
+	for _, msg := range msgs {
+		if msg.Role != message.Tool {
+			continue
+		}
+		for _, tr := range msg.ToolResults() {
+			if !chat.IsSubagentTool(tr.Name) && tr.Name != toolname.Wait {
+				continue
+			}
+			for _, job := range backgroundJobs(tr).Jobs {
+				runs[job.Handle] = reportedRun{status: job.Status, reportedAt: time.Unix(msg.CreatedAt, 0)}
+			}
+		}
+	}
+	return runs
+}
+
+func (r reportedRuns) settled(dispatch message.ToolResult) (reportedRun, bool) {
+	for _, job := range backgroundJobs(dispatch).Jobs {
+		if run, ok := r[job.Handle]; ok && run.status.IsTerminal() {
+			return run, true
+		}
+	}
+	return reportedRun{}, false
+}
+
+func backgroundJobs(tr message.ToolResult) agent.BackgroundJobs {
+	var jobs agent.BackgroundJobs
+	if tr.Metadata == "" || json.Unmarshal([]byte(tr.Metadata), &jobs) != nil {
+		return agent.BackgroundJobs{}
+	}
+	return jobs
 }
 
 // marks is the glyph vocabulary the strip draws with. The display rides
@@ -590,9 +643,9 @@ func (m *UI) handleAgentTranscriptMsg(msg agentTranscriptMsg) tea.Cmd {
 		// path below: the retrace applies again with fresh messages.
 		m.setSessionMessages(msg.msgs)
 		if msg.retraced {
-			return nil
+			return m.tickTaskSpinner()
 		}
-		return m.fetchAgentTranscript(msg.forSession, "", true)
+		return tea.Batch(m.tickTaskSpinner(), m.fetchAgentTranscript(msg.forSession, "", true))
 	}
 	m.setChildSessionMessages(msg.childSessionID, msg.msgs)
 	m.agentView.shown = msg.childSessionID
