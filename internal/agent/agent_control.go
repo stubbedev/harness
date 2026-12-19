@@ -7,6 +7,7 @@ import (
 
 	"charm.land/fantasy"
 
+	"github.com/stubbedev/harness/internal/subagents"
 	"github.com/stubbedev/harness/internal/toolname"
 )
 
@@ -162,8 +163,9 @@ func (c *coordinator) cancelSubagents(parentSession string, requested []string) 
 	if errResp != nil {
 		return *errResp
 	}
+	jobs := make([]BackgroundJob, 0, len(runs))
 	defer func() {
-		response = withBackgroundMetadata(response, runs)
+		response = withJobsMetadata(response, jobs)
 	}()
 
 	var cancelled []*backgroundRun
@@ -171,12 +173,14 @@ func (c *coordinator) cancelSubagents(parentSession string, requested []string) 
 	for _, run := range runs {
 		if !c.subagentRuns.cancel(run.childSession) {
 			gone = append(gone, fmt.Sprintf("%s (%s)", run.agentName, run.handle))
+			jobs = append(jobs, newBackgroundJob(run, reportedStatus(run)))
 			continue
 		}
 		// A deliberate stop is not something to restart on its own; the
 		// model can still ask for it explicitly with resume.
 		run.suppressAutoResume()
 		cancelled = append(cancelled, run)
+		jobs = append(jobs, newBackgroundJob(run, subagents.StatusCancelled))
 	}
 	var lines []string
 	if len(cancelled) > 0 {

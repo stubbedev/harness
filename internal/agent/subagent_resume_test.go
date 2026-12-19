@@ -231,7 +231,7 @@ func TestResumeSubagentsNamesUnknownHandles(t *testing.T) {
 // transcript holds the handle the run was started with.
 func (e resumeEnv) seedDispatchResult(t *testing.T, handle string) {
 	t.Helper()
-	metadata, err := json.Marshal(map[string]any{"jobs": []backgroundJobMetadata{{
+	metadata, err := json.Marshal(map[string]any{"jobs": []BackgroundJob{{
 		Handle: handle, SessionID: e.child.ID, Agent: "fast",
 	}}})
 	require.NoError(t, err)

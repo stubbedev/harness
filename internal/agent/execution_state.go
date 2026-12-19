@@ -391,9 +391,7 @@ func (s *executionState) ingestResult(call message.ToolCall, result message.Tool
 		s.put(&s.Verification, entry)
 	}
 	if call.Name == toolname.Agent || call.Name == toolname.Wait {
-		var dispatched struct {
-			Jobs []backgroundJobMetadata `json:"jobs"`
-		}
+		var dispatched BackgroundJobs
 		if json.Unmarshal([]byte(result.Metadata), &dispatched) == nil && len(dispatched.Jobs) > 0 {
 			for _, job := range dispatched.Jobs {
 				data, _ := json.Marshal(job)

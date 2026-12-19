@@ -409,9 +409,7 @@ func dispatchHandle(metadata string) string {
 	if metadata == "" {
 		return ""
 	}
-	var meta struct {
-		Jobs []backgroundJobMetadata `json:"jobs"`
-	}
+	var meta BackgroundJobs
 	if err := json.Unmarshal([]byte(metadata), &meta); err != nil {
 		return ""
 	}

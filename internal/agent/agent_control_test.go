@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -209,6 +210,11 @@ func TestCancelSubagentsCancelsNamedRunningAgent(t *testing.T) {
 	resp := f.coord.cancelSubagents(f.parent, []string{target.handle})
 	require.False(t, resp.IsError, resp.Content)
 	assert.Contains(t, resp.Content, "Cancelled 1 agent(s): target ("+target.handle+")")
+	var metadata BackgroundJobs
+	require.NoError(t, json.Unmarshal([]byte(resp.Metadata), &metadata))
+	require.Len(t, metadata.Jobs, 1)
+	assert.Equal(t, target.handle, metadata.Jobs[0].Handle)
+	assert.Equal(t, subagents.StatusCancelled, metadata.Jobs[0].Status)
 
 	_, status, _, _ := waitForRunFinished(t, f.coord, f.parent, target.handle).snapshot()
 	assert.Equal(t, subagents.StatusCancelled, status)
