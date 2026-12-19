@@ -13,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/auth"
@@ -552,46 +553,47 @@ func TestCallbackReceiver_ConcurrentAuthorizeOpensOneTab(t *testing.T) {
 
 	base := serveReceiver(t, r)
 
-	// Stand in for the browser: record the open, then redirect back as the
-	// authorization server would once the user consents.
-	var opens atomic.Int64
-	r.handler = &Handler{openURL: func(string) error {
-		opens.Add(1)
-		go func() {
-			resp, gerr := http.Get(base + callbackPath + "?code=abc&state=xyz") //nolint:noctx
-			if gerr == nil {
-				resp.Body.Close()
-			}
-		}()
-		return nil
-	}}
+	synctest.Test(t, func(t *testing.T) {
+		var opens atomic.Int64
+		r.handler = &Handler{openURL: func(string) error {
+			opens.Add(1)
+			return nil
+		}}
 
-	const callers = 4
-	var wg sync.WaitGroup
-	results := make(chan *auth.AuthorizationResult, callers)
-	errs := make(chan error, callers)
-	for range callers {
-		wg.Go(func() {
-			result, ferr := r.fetchAuthorizationCode(t.Context(), &auth.AuthorizationArgs{URL: base + "/authorize"})
-			results <- result
-			errs <- ferr
-		})
-	}
-	wg.Wait()
-	close(results)
-	close(errs)
+		const callers = 4
+		var wg sync.WaitGroup
+		results := make(chan *auth.AuthorizationResult, callers)
+		errs := make(chan error, callers)
+		for range callers {
+			wg.Go(func() {
+				result, ferr := r.fetchAuthorizationCode(t.Context(), &auth.AuthorizationArgs{URL: base + "/authorize"})
+				results <- result
+				errs <- ferr
+			})
+		}
 
-	require.Equal(t, int64(1), opens.Load(), "one login must open exactly one tab")
+		// Hold the redirect until every caller is blocked on the flight, so
+		// none of them can arrive after the login has already completed.
+		synctest.Wait()
+		require.Equal(t, int64(1), opens.Load(), "one login must open exactly one tab")
 
-	// Every caller is served the same authorization code, and none is left
-	// waiting on a redirect it will never see.
-	for err := range errs {
-		require.NoError(t, err)
-	}
-	for result := range results {
-		require.NotNil(t, result)
-		require.Equal(t, "abc", result.Code)
-	}
+		// Redirect back as the authorization server would once the user
+		// consents.
+		r.handleCallback(httptest.NewRecorder(), httptest.NewRequestWithContext(t.Context(), http.MethodGet, callbackPath+"?code=abc&state=xyz", nil))
+		wg.Wait()
+		close(results)
+		close(errs)
+
+		// Every caller is served the same authorization code, and none is
+		// left waiting on a redirect it will never see.
+		for err := range errs {
+			require.NoError(t, err)
+		}
+		for result := range results {
+			require.NotNil(t, result)
+			require.Equal(t, "abc", result.Code)
+		}
+	})
 }
 
 // TestCallbackReceiver_AuthorizeTwiceInSequence proves a later
