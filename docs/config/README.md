@@ -450,6 +450,8 @@ options:
     git_status: true # branch and working-tree status in the header
     show_thinking: true # render reasoning blocks in the transcript
     textarea_min_height: 1 # collapsed height of the prompt; it grows to fit
+    inline_images: true # draw images on kitty/Ghostty (and through tmux passthrough)
+    inline_image_rows: 6 # most rows an image thumbnail takes
     icons: nerd # nerd | unicode | ascii
     animations: true # false renders static frames
     color: auto # auto | always | never

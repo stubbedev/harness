@@ -223,6 +223,8 @@ options:
     git_status: true
     show_thinking: true
     textarea_min_height: 1
+    inline_images: true # draw images on kitty/Ghostty (and through tmux passthrough)
+    inline_image_rows: 6 # most rows an image thumbnail takes
     completions:
       max_depth: 5
       max_items: 500

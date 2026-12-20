@@ -4219,6 +4219,12 @@ const docTemplate = `{
                     "description": "Icons picks the glyph set. Readers go through IconSet.",
                     "type": "string"
                 },
+                "inline_image_rows": {
+                    "type": "integer"
+                },
+                "inline_images": {
+                    "type": "boolean"
+                },
                 "keybinds": {
                     "description": "Keybinds rebinds TUI keys. Keys are stable action names (e.g.\n\"editor.send_message\"); values are one key or a list of keys. Overrides\nmerge over the built-in defaults: only the listed actions change.",
                     "type": "object",

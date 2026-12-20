@@ -573,6 +573,10 @@ definitions:
       icons:
         description: Icons picks the glyph set. Readers go through IconSet.
         type: string
+      inline_image_rows:
+        type: integer
+      inline_images:
+        type: boolean
       keybinds:
         additionalProperties:
           items:

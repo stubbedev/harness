@@ -75,6 +75,8 @@ func TestOptionDefaultsMatchSchema(t *testing.T) {
 	require.EqualValues(t, def("TUIOptions", "icons"), (*TUIOptions)(nil).IconSet())
 	require.EqualValues(t, def("TUIOptions", "animations"), (*TUIOptions)(nil).AnimationsEnabled())
 	require.EqualValues(t, def("TUIOptions", "color"), (*TUIOptions)(nil).ColorMode())
+	require.Equal(t, (*TUIOptions)(nil).InlineImagesEnabled(), def("TUIOptions", "inline_images"))
+	require.EqualValues(t, def("TUIOptions", "inline_image_rows"), (*TUIOptions)(nil).ImageRows())
 	depth, items := Completions{}.Limits()
 	require.EqualValues(t, depth, def("Completions", "max_depth"))
 	require.EqualValues(t, items, def("Completions", "max_items"))
@@ -87,18 +89,24 @@ func TestTUIOptionsAccessorsCarryValues(t *testing.T) {
 	t.Parallel()
 
 	off := false
+	rows, tooFew := 10, 0
 	tui := &TUIOptions{
-		CompactMode: true,
-		DiffMode:    DiffModeSplit,
-		Icons:       IconSetASCII,
-		Animations:  &off,
-		Color:       ColorNever,
+		CompactMode:     true,
+		DiffMode:        DiffModeSplit,
+		Icons:           IconSetASCII,
+		Animations:      &off,
+		Color:           ColorNever,
+		InlineImages:    &off,
+		InlineImageRows: &rows,
 	}
 	require.Equal(t, CompactOn, tui.Compact())
 	require.EqualValues(t, DiffModeSplit, tui.Diff())
 	require.EqualValues(t, IconSetASCII, tui.IconSet())
 	require.False(t, tui.AnimationsEnabled())
 	require.EqualValues(t, ColorNever, tui.ColorMode())
+	require.False(t, tui.InlineImagesEnabled())
+	require.Equal(t, 10, tui.ImageRows())
+	require.Equal(t, 1, (&TUIOptions{InlineImageRows: &tooFew}).ImageRows(), "rows are clamped to one")
 
 	var nilTUI *TUIOptions
 	require.Equal(t, CompactOff, nilTUI.Compact())
@@ -106,6 +114,8 @@ func TestTUIOptionsAccessorsCarryValues(t *testing.T) {
 	require.EqualValues(t, IconSetNerd, nilTUI.IconSet())
 	require.True(t, nilTUI.AnimationsEnabled())
 	require.EqualValues(t, ColorAuto, nilTUI.ColorMode())
+	require.True(t, nilTUI.InlineImagesEnabled())
+	require.Equal(t, DefaultInlineImageRows, nilTUI.ImageRows())
 }
 
 func TestUnknownAccessibilityValuesFallBackToDefault(t *testing.T) {

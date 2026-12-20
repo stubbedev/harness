@@ -316,6 +316,8 @@ type TUIOptions struct {
 	GitStatus         *bool       `json:"git_status,omitempty" jsonschema:"description=Show git branch and working-tree status in the compact header,default=true"`
 	ShowThinking      *bool       `json:"show_thinking,omitempty" jsonschema:"description=Render model reasoning (thinking) blocks in the transcript. Reasoning is still requested\\, streamed and stored when disabled - only the rendering is suppressed,default=true"`
 	TextareaMinHeight *int        `json:"textarea_min_height,omitempty" jsonschema:"description=Minimum height of the prompt textarea in rows. The textarea grows to fit content\\, so this only sets the collapsed floor. Values below 1 are clamped to 1.,default=1,example=1,example=3,example=5"`
+	InlineImages      *bool       `json:"inline_images,omitempty" jsonschema:"description=Draw images in the transcript and the editor when the terminal supports a graphics protocol (kitty or Ghostty\\, also inside tmux with allow-passthrough on). Disable on terminals that draw them badly; images then show as their alt text.,default=true"`
+	InlineImageRows   *int        `json:"inline_image_rows,omitempty" jsonschema:"description=Most rows an inline image thumbnail takes in the transcript and above the editor. Values below 1 are clamped to 1.,default=6,example=4,example=10"`
 
 	// Keybinds rebinds TUI keys. Keys are stable action names (e.g.
 	// "editor.send_message"); values are one key or a list of keys. Overrides
@@ -407,6 +409,25 @@ const (
 // bottom-anchored default.
 func (t *TUIOptions) DialogsAnchorTop() bool {
 	return t != nil && t.DialogPlacement == DialogPlacementTop
+}
+
+// InlineImagesEnabled reports whether images are drawn where the terminal
+// supports it (options.tui.inline_images). The nil receiver and the unset
+// pointer both mean enabled.
+func (t *TUIOptions) InlineImagesEnabled() bool {
+	return t == nil || t.InlineImages == nil || *t.InlineImages
+}
+
+// DefaultInlineImageRows is the thumbnail row cap when
+// options.tui.inline_image_rows is unset.
+const DefaultInlineImageRows = 6
+
+// ImageRows returns the thumbnail row cap, at least one row.
+func (t *TUIOptions) ImageRows() int {
+	if t == nil || t.InlineImageRows == nil {
+		return DefaultInlineImageRows
+	}
+	return max(1, *t.InlineImageRows)
 }
 
 // DefaultTextareaMinHeight is the prompt textarea's minimum height in rows

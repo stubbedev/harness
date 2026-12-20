@@ -1101,6 +1101,20 @@
             5
           ]
         },
+        "inline_images": {
+          "type": "boolean",
+          "description": "Draw images in the transcript and the editor when the terminal supports a graphics protocol (kitty or Ghostty, also inside tmux with allow-passthrough on). Disable on terminals that draw them badly; images then show as their alt text.",
+          "default": true
+        },
+        "inline_image_rows": {
+          "type": "integer",
+          "description": "Most rows an inline image thumbnail takes in the transcript and above the editor. Values below 1 are clamped to 1.",
+          "default": 6,
+          "examples": [
+            4,
+            10
+          ]
+        },
         "keybinds": {
           "additionalProperties": {
             "$ref": "#/$defs/KeybindList"
