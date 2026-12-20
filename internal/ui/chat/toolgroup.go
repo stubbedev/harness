@@ -340,6 +340,20 @@ func (g *ToolGroupMessageItem) IsCompact() bool {
 	return len(g.tools) > 0
 }
 
+// clearCache implements [cacheClearable]: the group's render, its
+// children's memoized lines and the children's own renders all carry the
+// styles they were drawn with.
+func (g *ToolGroupMessageItem) clearCache() {
+	g.render = groupRenderCache{}
+	g.childCache = nil
+	g.summaryOK = false
+	for _, t := range g.tools {
+		if cc, ok := t.(cacheClearable); ok {
+			cc.clearCache()
+		}
+	}
+}
+
 // ChildTool returns the child tool call with the given ID, or nil.
 func (g *ToolGroupMessageItem) ChildTool(id string) ToolMessageItem {
 	for _, t := range g.tools {

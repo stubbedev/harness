@@ -591,3 +591,33 @@ func TestCollapsedGroupHidesItsChildren(t *testing.T) {
 	require.NotContains(t, stripped, "second")
 	require.NotContains(t, stripped, "third")
 }
+
+// A theme switch swaps the styles in place and clears the item caches; a
+// group must drop its own render memo and its children's with them, or it
+// keeps drawing the old theme.
+func TestClearItemCachesDropsTheGroupRender(t *testing.T) {
+	t.Parallel()
+
+	sty := groupStyles()
+	done := func(id string) ToolMessageItem {
+		item := NewToolMessageItem(sty, "msg", message.ToolCall{
+			ID: id, Name: "shell", Input: `{"command":"ls"}`, Finished: true,
+		}, &message.ToolResult{ToolCallID: id, Name: "shell", Content: "ok"}, false)
+		return item
+	}
+	g := NewToolGroupMessageItem(sty, done("t1"))
+	g.AddTool(done("t2"))
+	require.True(t, g.ToggleExpanded())
+	before := g.Render(80)
+
+	*sty = styles.ThemeFromConfig("gruvbox-dark")
+	ClearItemCaches([]MessageItem{g})
+	after := g.Render(80)
+
+	require.Equal(t, ansi.Strip(before), ansi.Strip(after), "the same text")
+	require.NotEqual(t, before, after, "drawn in the new theme")
+	fresh := NewToolGroupMessageItem(sty, done("t1"))
+	fresh.AddTool(done("t2"))
+	require.True(t, fresh.ToggleExpanded())
+	require.Equal(t, fresh.Render(80), after, "exactly as a group built under the new theme")
+}
