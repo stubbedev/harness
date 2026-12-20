@@ -1665,22 +1665,41 @@ func TestSessionSwitchLeavesVanishedTaskStrip(t *testing.T) {
 	require.True(t, u.textarea.Focused(), "the editor takes the keyboard back")
 }
 
-// TestReapedDispatchesAreScopedToTheirSession pins that the reaped set
-// holds the current session's dispatches only: a reap recorded after a
-// switch starts it over instead of keeping every dispatch the process
-// ever saw, and the previous session's entries no longer answer.
-func TestReapedDispatchesAreScopedToTheirSession(t *testing.T) {
+// TestDismissedRowStaysGoneAcrossSessionSwitches pins that a dismissal
+// outlives a visit to another session: the running list keeps reporting
+// a settled run until the user dismisses its row, so a dismissal that a
+// reap in another session forgot brought the row back on return.
+func TestDismissedRowStaysGoneAcrossSessionSwitches(t *testing.T) {
 	t.Parallel()
-	u := newTestUI()
-	u.session = &session.Session{ID: "s1"}
-	u.reapAgentTask("a1")
-	require.True(t, u.reapedAgentTasks.has("s1", "a1"))
 
-	u.session = &session.Session{ID: "s2"}
-	u.reapAgentTask("b1")
-	require.True(t, u.reapedAgentTasks.has("s2", "b1"))
-	require.False(t, u.reapedAgentTasks.has("s1", "a1"))
-	require.Len(t, u.reapedAgentTasks.toolCallIDs, 1, "the set holds one session's dispatches")
+	for _, status := range []subagents.RunStatus{
+		subagents.StatusCancelled,
+		subagents.StatusFailed,
+		subagents.StatusInterrupted,
+	} {
+		t.Run(string(status), func(t *testing.T) {
+			t.Parallel()
+			u := newTestUI()
+			u.state = uiChat
+			u.com.Workspace = &testWorkspace{cfg: &config.Config{}}
+
+			u.session = &session.Session{ID: "s1"}
+			settled := childSessionInfo{ChildSessionID: u.childSessionIDFor("m1", "a1"), Name: "fast", Status: status}
+			u.applyRunningSubagentInfo(settled)
+			require.NotNil(t, u.agentTaskByToolCall("a1"))
+			_ = u.dismissFinishedTasks()
+
+			u.session = &session.Session{ID: "s2"}
+			u.resetTasks()
+			u.applyRunningSubagentInfo(childSessionInfo{ChildSessionID: u.childSessionIDFor("m2", "b1"), Name: "fast", Status: status})
+			_ = u.dismissFinishedTasks()
+
+			u.session = &session.Session{ID: "s1"}
+			u.resetTasks()
+			u.applyRunningSubagentInfo(settled)
+			assert.Nil(t, u.agentTaskByToolCall("a1"), "the row dismissed in s1 stays gone after a visit to s2")
+		})
+	}
 }
 
 // TestInterruptedAgentKeepsItsRow pins the strip contract for a run that

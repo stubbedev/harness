@@ -216,43 +216,34 @@ func (m *UI) reapAgentTask(toolCallID string) {
 	m.clampTaskCursor()
 }
 
-// reapedDispatches is the set of reaped dispatch tool call IDs of one
-// session. The resurrection it guards against happens within a session:
-// late updates of its own assistant messages, and the strip rebuilding
-// from its history on every switch between its transcript and an
-// agent's. Another session's dispatches never reach its strip, so
-// recording a reap for a different session than the set holds starts
-// the set over, which bounds it by one session's dispatches instead of
-// every dispatch the process has seen. A session loaded afresh needs no
-// carried-over entries: its old dispatches are past tasksReconcileGrace,
-// so the running list it fetches settles them at once.
+// reapedDispatches is the set of reaped dispatches of every session. It
+// spans sessions because the running list keeps reporting a session's
+// cancelled, failed and interrupted runs, so a dismissal has to outlive
+// a visit to another session.
 type reapedDispatches struct {
-	sessionID   string
-	toolCallIDs map[string]struct{}
+	dispatches map[reapedDispatch]struct{}
+}
+
+type reapedDispatch struct {
+	sessionID, toolCallID string
 }
 
 // add records a reaped dispatch of sessionID.
 func (r *reapedDispatches) add(sessionID, toolCallID string) {
-	if r.toolCallIDs == nil || r.sessionID != sessionID {
-		r.sessionID = sessionID
-		r.toolCallIDs = make(map[string]struct{})
+	if r.dispatches == nil {
+		r.dispatches = make(map[reapedDispatch]struct{})
 	}
-	r.toolCallIDs[toolCallID] = struct{}{}
+	r.dispatches[reapedDispatch{sessionID, toolCallID}] = struct{}{}
 }
 
 // forget drops a reaped dispatch of sessionID whose run is live again.
 func (r *reapedDispatches) forget(sessionID, toolCallID string) {
-	if r.sessionID == sessionID {
-		delete(r.toolCallIDs, toolCallID)
-	}
+	delete(r.dispatches, reapedDispatch{sessionID, toolCallID})
 }
 
 // has reports whether the dispatch of sessionID was reaped.
 func (r *reapedDispatches) has(sessionID, toolCallID string) bool {
-	if r.sessionID != sessionID {
-		return false
-	}
-	_, ok := r.toolCallIDs[toolCallID]
+	_, ok := r.dispatches[reapedDispatch{sessionID, toolCallID}]
 	return ok
 }
 

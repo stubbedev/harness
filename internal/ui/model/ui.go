@@ -472,12 +472,11 @@ type UI struct {
 	// rows the current frame renders, so reaping agents cannot leave the
 	// hover on a different row.
 	taskHoverY int
-	// reapedAgentTasks records the current session's dispatches whose task
+	// reapedAgentTasks records the dispatches whose task
 	// was already reaped (result landed or terminal runtime status).
 	// Assistant-message updates keep arriving after that — the step-finish
 	// update publishes after its tool results — and would otherwise
-	// resurrect the finished dispatch as a running task. See
-	// reapedDispatches for why it holds one session only.
+	// resurrect the finished dispatch as a running task.
 	reapedAgentTasks reapedDispatches
 	// lastTasksReconcile paces the periodic running-list refresh while
 	// tasks spin (see the spinner tick handler): a terminal RuntimeEvent
@@ -3715,10 +3714,10 @@ func (m *UI) forwardMouseToTextarea(msg tea.MouseMsg) bool {
 		// last accepted motion sample did.
 		m.textarea.ExtendSelection(rel.X, rel.Y)
 		m.textarea.EndSelection()
+		m.textareaMouseSelecting = false
 		if !m.textarea.HasSelection() {
 			m.snapCursorOutOfRef(snapToStart)
 		}
-		m.textareaMouseSelecting = false
 		return true
 	default:
 		return false
