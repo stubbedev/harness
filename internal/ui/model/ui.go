@@ -3715,6 +3715,9 @@ func (m *UI) forwardMouseToTextarea(msg tea.MouseMsg) bool {
 		// last accepted motion sample did.
 		m.textarea.ExtendSelection(rel.X, rel.Y)
 		m.textarea.EndSelection()
+		if !m.textarea.HasSelection() {
+			m.snapCursorOutOfRef(snapToStart)
+		}
 		m.textareaMouseSelecting = false
 		return true
 	default:

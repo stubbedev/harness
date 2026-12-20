@@ -162,6 +162,38 @@ func TestTextareaMouseSelection(t *testing.T) {
 	require.Equal(t, "hello", u.textarea.SelectedText())
 }
 
+func TestTextareaMouseClickSnapsOutOfRefToken(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		clickAt int
+		want    int
+	}{
+		{name: "inside the token", clickAt: 7, want: 4},
+		{name: "on the closing bracket", clickAt: 13, want: 4},
+		{name: "on the opening bracket", clickAt: 4, want: 4},
+		{name: "after the token", clickAt: 14, want: 14},
+		{name: "before the token", clickAt: 2, want: 2},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			u := newSelectionTestUI()
+			u.textarea.InsertString("pre [Image #1] post")
+
+			origin := u.editorContentOrigin()
+			click := tea.Mouse{X: origin.X + 2 + tt.clickAt, Y: origin.Y, Button: uv.MouseLeft}
+			_, _ = u.Update(tea.MouseClickMsg(click))
+			_, _ = u.Update(tea.MouseReleaseMsg(click))
+
+			require.False(t, u.textarea.HasSelection())
+			require.Equal(t, tt.want, u.textarea.Column())
+		})
+	}
+}
+
 func TestTextareaMouseClickOutsideDoesNotSelect(t *testing.T) {
 	t.Parallel()
 
