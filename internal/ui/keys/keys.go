@@ -84,6 +84,9 @@ type KeyMap struct {
 
 		// LineStart moves the cursor to the start of the line.
 		LineStart key.Binding
+
+		// Images opens the lightbox over the images the draft carries.
+		Images key.Binding
 	}
 
 	Chat struct {
@@ -165,6 +168,7 @@ type DialogKeys struct {
 	OAuth     OAuthDialogKeys
 	MCPAuth   MCPAuthDialogKeys
 	Question  QuestionDialogKeys
+	Lightbox  LightboxDialogKeys
 
 	MCPServers MCPServersDialogKeys
 	LSPServers LSPServersDialogKeys
@@ -258,6 +262,15 @@ type QuestionDialogKeys struct {
 	NextTab key.Binding
 }
 
+// LightboxDialogKeys are the image lightbox's own bindings: stepping
+// through the images it was opened over, and handing the shown one to the
+// system viewer.
+type LightboxDialogKeys struct {
+	Previous key.Binding
+	Next     key.Binding
+	Open     key.Binding
+}
+
 // CompletionsKeys are the inline completion popup's bindings.
 type CompletionsKeys struct {
 	Up         key.Binding
@@ -342,6 +355,10 @@ func DefaultKeyMap() KeyMap {
 	km.Editor.Paste = key.NewBinding(
 		key.WithKeys("ctrl+v", "ctrl+shift+v"),
 		key.WithHelp("ctrl+v", "paste"),
+	)
+	km.Editor.Images = key.NewBinding(
+		key.WithKeys("ctrl+shift+i"),
+		key.WithHelp("ctrl+shift+i", "view images"),
 	)
 	km.Editor.DeleteWordBackward = key.NewBinding(
 		key.WithKeys("ctrl+backspace", "ctrl+w"),
@@ -673,6 +690,19 @@ func DefaultKeyMap() KeyMap {
 		key.WithHelp("s", "skip"),
 	)
 
+	km.Dialog.Lightbox.Previous = key.NewBinding(
+		key.WithKeys("left", "h"),
+		key.WithHelp("←", "previous image"),
+	)
+	km.Dialog.Lightbox.Next = key.NewBinding(
+		key.WithKeys("right", "l"),
+		key.WithHelp("→", "next image"),
+	)
+	km.Dialog.Lightbox.Open = key.NewBinding(
+		key.WithKeys("enter", "o"),
+		key.WithHelp("enter", "open in viewer"),
+	)
+
 	km.Dialog.Question.Up = key.NewBinding(
 		key.WithKeys("up"),
 		key.WithHelp("↑", "up"),
@@ -837,6 +867,7 @@ func (km *KeyMap) keybindActions() map[string]*key.Binding {
 		"editor.select_line_up":       &km.Editor.SelectLineUp,
 		"editor.select_line_down":     &km.Editor.SelectLineDown,
 		"editor.paste":                &km.Editor.Paste,
+		"editor.images":               &km.Editor.Images,
 		"editor.delete_word_backward": &km.Editor.DeleteWordBackward,
 		"editor.line_start":           &km.Editor.LineStart,
 		"chat.new_session":            &km.Chat.NewSession,
@@ -911,6 +942,9 @@ func (km *KeyMap) keybindActions() map[string]*key.Binding {
 		"dialog.question.newline":         &km.Dialog.Question.Newline,
 		"dialog.question.prev_tab":        &km.Dialog.Question.PrevTab,
 		"dialog.question.next_tab":        &km.Dialog.Question.NextTab,
+		"dialog.lightbox.previous":        &km.Dialog.Lightbox.Previous,
+		"dialog.lightbox.next":            &km.Dialog.Lightbox.Next,
+		"dialog.lightbox.open":            &km.Dialog.Lightbox.Open,
 		"dialog.mcp_servers.select":       &km.Dialog.MCPServers.Select,
 		"dialog.mcp_servers.back":         &km.Dialog.MCPServers.Back,
 		"dialog.lsp_servers.select":       &km.Dialog.LSPServers.Select,
@@ -1044,7 +1078,7 @@ func (km *KeyMap) HelpGroups() []HelpGroup {
 			"editor.history_next", "editor.history_search", "editor.copy_selection",
 			"editor.cut_selection",
 			"editor.select_all", "editor.select_line_up", "editor.select_line_down",
-			"editor.paste", "editor.delete_word_backward", "editor.line_start",
+			"editor.paste", "editor.images", "editor.delete_word_backward", "editor.line_start",
 		}},
 		{Title: "Transcript", Actions: []string{
 			"chat.new_session", "chat.cancel", "chat.details", "chat.down", "chat.up",
@@ -1074,6 +1108,7 @@ func (km *KeyMap) HelpGroups() []HelpGroup {
 			"dialog.question.right", "dialog.question.confirm", "dialog.question.yes",
 			"dialog.question.no", "dialog.question.note", "dialog.question.toggle",
 			"dialog.question.newline", "dialog.question.prev_tab", "dialog.question.next_tab",
+			"dialog.lightbox.previous", "dialog.lightbox.next", "dialog.lightbox.open",
 			"dialog.mcp_servers.select", "dialog.mcp_servers.back",
 			"dialog.lsp_servers.select", "dialog.lsp_servers.back",
 		}},

@@ -560,6 +560,9 @@ rewind picker. `editor.escape` only leaves prompt-history browsing.
 | `dialog.close` | `esc` |
 | `dialog.commands.shift_tab` | `shift+tab` |
 | `dialog.commands.tab` | `tab` |
+| `dialog.lightbox.next` | `right`, `l` |
+| `dialog.lightbox.open` | `enter`, `o` |
+| `dialog.lightbox.previous` | `left`, `h` |
 | `dialog.lsp_servers.back` | `esc`, `backspace` |
 | `dialog.lsp_servers.select` | `enter`, `tab`, `ctrl+y` |
 | `dialog.mcp_auth.copy` | `c`, `u` |
@@ -611,6 +614,7 @@ rewind picker. `editor.escape` only leaves prompt-history browsing.
 | `editor.history_next` | `down` |
 | `editor.history_prev` | `up` |
 | `editor.history_search` | `ctrl+r` |
+| `editor.images` | `ctrl+shift+i` |
 | `editor.line_start` | `home`, `ctrl+a` |
 | `editor.mention_file` | `@` |
 | `editor.newline` | `shift+enter`, `ctrl+j` |

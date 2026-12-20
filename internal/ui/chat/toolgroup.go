@@ -354,6 +354,95 @@ func (g *ToolGroupMessageItem) clearCache() {
 	}
 }
 
+// SetImageStore implements [ImageHolder] by forwarding to the calls. The
+// group's own version moves when a call draws an image, since the list
+// does not see a child's.
+func (g *ToolGroupMessageItem) SetImageStore(store *common.ImageStore) {
+	for _, t := range g.tools {
+		if h, ok := t.(ImageHolder); ok {
+			h.SetImageStore(store)
+		}
+	}
+	if len(g.InlineImages()) > 0 {
+		g.invalidate()
+	}
+}
+
+// InlineImages implements [ImageHolder]: the calls' images in run order.
+func (g *ToolGroupMessageItem) InlineImages() []common.InlineImage {
+	var imgs []common.InlineImage
+	for _, t := range g.tools {
+		if h, ok := t.(ImageHolder); ok {
+			imgs = append(imgs, h.InlineImages()...)
+		}
+	}
+	return imgs
+}
+
+// PendingImages implements [ImageHolder].
+func (g *ToolGroupMessageItem) PendingImages() []*common.ImageSource {
+	var sources []*common.ImageSource
+	for _, t := range g.tools {
+		if h, ok := t.(ImageHolder); ok {
+			sources = append(sources, h.PendingImages()...)
+		}
+	}
+	return sources
+}
+
+// ResolveImage implements [ImageHolder] through the call the image is
+// of.
+func (g *ToolGroupMessageItem) ResolveImage(msg common.ImageDecodedMsg) bool {
+	for _, t := range g.tools {
+		if h, ok := t.(ImageHolder); ok && h.ResolveImage(msg) {
+			g.invalidate()
+			return true
+		}
+	}
+	return false
+}
+
+// ImageAt implements [ImageTarget] through the call whose lines hold the
+// line.
+func (g *ToolGroupMessageItem) ImageAt(line int) (common.InlineImage, bool) {
+	if len(g.tools) == 1 {
+		if !g.expanded {
+			return common.InlineImage{}, false
+		}
+		return imageAt(g.tools[0], line)
+	}
+	child := g.childAtLine(line)
+	if child < 0 {
+		return common.InlineImage{}, false
+	}
+	return imageAt(g.tools[child], line-g.childLines[child].start)
+}
+
+// SelectedImage implements [ImageTarget] through the call under the
+// sub-cursor, or a singleton's only call.
+func (g *ToolGroupMessageItem) SelectedImage() (common.InlineImage, bool) {
+	child := g.selectedChild
+	if len(g.tools) == 1 {
+		child = 0
+	}
+	if child < 0 || child >= len(g.tools) {
+		return common.InlineImage{}, false
+	}
+	target, ok := g.tools[child].(ImageTarget)
+	if !ok {
+		return common.InlineImage{}, false
+	}
+	return target.SelectedImage()
+}
+
+func imageAt(t ToolMessageItem, line int) (common.InlineImage, bool) {
+	target, ok := t.(ImageTarget)
+	if !ok {
+		return common.InlineImage{}, false
+	}
+	return target.ImageAt(line)
+}
+
 // ChildTool returns the child tool call with the given ID, or nil.
 func (g *ToolGroupMessageItem) ChildTool(id string) ToolMessageItem {
 	for _, t := range g.tools {

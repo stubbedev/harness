@@ -27,7 +27,7 @@ func newPrismTestUI() *UI {
 	return &UI{
 		com:     com,
 		status:  NewStatus(com, nil),
-		chat:    NewChat(com, ChatOptions{Scrollbar: config.ScrollbarDefault}),
+		chat:    NewChat(com, ChatOptions{Scrollbar: config.ScrollbarDefault}, nil),
 		state:   uiChat,
 		focus:   uiFocusEditor,
 		width:   140,

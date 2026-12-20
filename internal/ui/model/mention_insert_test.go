@@ -31,7 +31,7 @@ func newMentionUI() (*UI, *mentionWorkspace) {
 	m := &UI{
 		com:      com,
 		status:   NewStatus(com, nil),
-		chat:     NewChat(com, ChatOptions{Scrollbar: config.ScrollbarDefault}),
+		chat:     NewChat(com, ChatOptions{Scrollbar: config.ScrollbarDefault}, nil),
 		textarea: textarea.New(),
 		state:    uiChat,
 		focus:    uiFocusEditor,

@@ -32,17 +32,32 @@ type UserMessageItem struct {
 	*highlightableMessageItem
 	*cachedMessageItem
 	*focusableMessageItem
+	*hoverableMessageItem
 
 	message *message.Message
 	sty     *styles.Styles
 	// promptExpanded shows a prompt invocation's full body under its
 	// compact row. Only meaningful when promptInvocation reports ok.
 	promptExpanded bool
+
+	images *common.ImageStore
+	// attachmentSlots is aligned with the message's binary content: an
+	// image attachment's slot carries its source, the rest are empty.
+	attachmentSlots imageSlots
+	// imageSpans are the line spans of the thumbnails in the last render.
+	imageSpans []imageSpan
+}
+
+type imageSpan struct {
+	start, end int
+	img        common.InlineImage
 }
 
 var (
 	_ MessageItem = (*UserMessageItem)(nil)
 	_ Expandable  = (*UserMessageItem)(nil)
+	_ ImageHolder = (*UserMessageItem)(nil)
+	_ ImageTarget = (*UserMessageItem)(nil)
 )
 
 // NewUserMessageItem creates a new UserMessageItem.
@@ -53,6 +68,7 @@ func NewUserMessageItem(sty *styles.Styles, message *message.Message) MessageIte
 		highlightableMessageItem: defaultHighlighter(sty, v),
 		cachedMessageItem:        newCachedMessageItem(v),
 		focusableMessageItem:     newFocusableMessageItem(v),
+		hoverableMessageItem:     newHoverableMessageItem(v),
 		message:                  message,
 		sty:                      sty,
 	}
@@ -76,6 +92,7 @@ func (m *UserMessageItem) RawRender(width int) string {
 
 	msgContent := strings.TrimSpace(m.message.Content().Text)
 	inv := m.promptInvocation()
+	m.imageSpans = nil
 
 	switch {
 	case strings.HasPrefix(msgContent, "<loaded_skill>"):
@@ -87,7 +104,11 @@ func (m *UserMessageItem) RawRender(width int) string {
 		content = renderUserMarkdown(m.sty, msgContent, contentWidth)
 
 		if len(m.message.BinaryContent()) > 0 {
-			attachmentsStr := m.renderAttachments(contentWidth)
+			offset := 0
+			if content != "" {
+				offset = lipgloss.Height(content) + 1
+			}
+			attachmentsStr := m.renderAttachments(contentWidth, offset)
 			if content == "" {
 				content = attachmentsStr
 			} else {
@@ -174,21 +195,21 @@ func (m *UserMessageItem) Render(width int) string {
 	// prefix cache.
 	useCache := !m.isHighlighted()
 	var key uint64
-	if m.focused {
+	prefix := m.sty.Messages.UserBlurred
+	switch {
+	case m.focused:
 		key = 1
+		prefix = m.sty.Messages.UserFocused
+	case m.hovered:
+		key = 2
+		prefix = m.sty.Messages.UserHovered
 	}
 	if useCache {
 		if cached, ok := m.getCachedPrefixedRender(width, key); ok {
 			return cached
 		}
 	}
-	var prefix string
-	if m.focused {
-		prefix = m.sty.Messages.UserFocused.Render()
-	} else {
-		prefix = m.sty.Messages.UserBlurred.Render()
-	}
-	out := prefixLines(m.RawRender(width), prefix)
+	out := prefixLines(m.RawRender(width), prefix.Render())
 	if useCache {
 		m.setCachedPrefixedRender(out, width, key)
 	}
@@ -202,25 +223,137 @@ func (m *UserMessageItem) ID() string {
 
 // renderAttachments renders the message's attachments as they read:
 // text attachments as their own text, truncated head-and-tail around a
-// rule when the paste is big, and everything else as numbered tags
+// rule when the paste is big, images the terminal can draw as thumbnails
+// over their tag and caption, and everything else as numbered tags
 // ([Image #1], [File #2]) minted by the same FormatRef the editor's
 // inline tokens use. The tags count across the message, so the first
-// two non-text attachments render [Image #1] [File #2].
-func (m *UserMessageItem) renderAttachments(width int) string {
+// two non-text attachments render [Image #1] [File #2]. firstLine is the
+// line the attachments start on, so the thumbnails' spans are recorded
+// in the item's own lines.
+func (m *UserMessageItem) renderAttachments(width, firstLine int) string {
 	var blocks, tags []string
-	for _, bc := range m.message.BinaryContent() {
+	line := firstLine
+	addBlock := func(block string) {
+		blocks = append(blocks, block)
+		line += lipgloss.Height(block)
+	}
+	slots := m.slots()
+	refs := 0
+	for i, bc := range m.message.BinaryContent() {
 		att := message.Attachment{MimeType: bc.MIMEType, Content: bc.Data}
 		if att.IsText() {
-			blocks = append(blocks, renderTextAttachment(string(bc.Data), width, m.sty))
+			addBlock(renderTextAttachment(string(bc.Data), width, m.sty))
 			continue
 		}
-		tags = append(tags, m.sty.Messages.AttachmentTag.Render(
-			message.FormatRef(att.RefKind(), len(tags)+1, 0)))
+		refs++
+		tag := m.sty.Messages.AttachmentTag.Render(message.FormatRef(att.RefKind(), refs, 0))
+		if img := slots[i].image; img != nil {
+			if thumbnail, ok := m.images.Thumbnail(*img, width); ok {
+				start := line
+				addBlock(thumbnail + "\n" + tag + " " + common.ImageCaption(m.sty, *img))
+				m.imageSpans = append(m.imageSpans, imageSpan{start: start, end: line - 1, img: *img})
+				continue
+			}
+		}
+		tags = append(tags, tag)
 	}
 	if len(tags) > 0 {
 		blocks = append(blocks, strings.Join(tags, " "))
 	}
 	return strings.Join(blocks, "\n")
+}
+
+func (m *UserMessageItem) slots() imageSlots {
+	if m.attachmentSlots != nil {
+		return m.attachmentSlots
+	}
+	bins := m.message.BinaryContent()
+	m.attachmentSlots = make(imageSlots, len(bins))
+	refs := 0
+	for i, bc := range bins {
+		att := message.Attachment{MimeType: bc.MIMEType, Content: bc.Data}
+		if att.IsText() {
+			continue
+		}
+		refs++
+		if !att.IsImage() {
+			continue
+		}
+		name := bc.Path
+		if name == "" {
+			name = message.FormatRef(att.RefKind(), refs, 0)
+		}
+		m.attachmentSlots[i].source = common.NewImageSource(name, bc.MIMEType, bc.Data)
+	}
+	return m.attachmentSlots
+}
+
+// InlineImages implements [ImageHolder]. A prompt or skill invocation
+// renders no attachments, so it holds none.
+func (m *UserMessageItem) InlineImages() []common.InlineImage {
+	if !m.showsAttachments() {
+		return nil
+	}
+	return m.slots().images()
+}
+
+// PendingImages implements [ImageHolder].
+func (m *UserMessageItem) PendingImages() []*common.ImageSource {
+	if !m.showsAttachments() {
+		return nil
+	}
+	return m.slots().pending()
+}
+
+// ResolveImage implements [ImageHolder].
+func (m *UserMessageItem) ResolveImage(msg common.ImageDecodedMsg) bool {
+	if !m.slots().resolve(msg) {
+		return false
+	}
+	wantThumbnails(m.images, m.InlineImages())
+	m.invalidate()
+	return true
+}
+
+func (m *UserMessageItem) showsAttachments() bool {
+	return m.promptInvocation() == nil && !strings.HasPrefix(strings.TrimSpace(m.message.Content().Text), "<loaded_skill>")
+}
+
+// SetImageStore implements [ImageHolder].
+func (m *UserMessageItem) SetImageStore(store *common.ImageStore) {
+	m.images = store
+	if imgs := m.InlineImages(); len(imgs) > 0 {
+		wantThumbnails(store, imgs)
+		m.invalidate()
+	}
+}
+
+// SetHovered implements [list.Hoverable]: only a message with images is
+// a click target.
+func (m *UserMessageItem) SetHovered(hovered bool) {
+	if hovered && len(m.InlineImages()) == 0 {
+		return
+	}
+	m.hoverableMessageItem.SetHovered(hovered)
+}
+
+// ImageAt implements [ImageTarget]: the thumbnail drawn on the line.
+func (m *UserMessageItem) ImageAt(line int) (common.InlineImage, bool) {
+	for _, span := range m.imageSpans {
+		if line >= span.start && line <= span.end {
+			return span.img, true
+		}
+	}
+	return common.InlineImage{}, false
+}
+
+// SelectedImage implements [ImageTarget]: the message's first image.
+func (m *UserMessageItem) SelectedImage() (common.InlineImage, bool) {
+	imgs := m.InlineImages()
+	if len(imgs) == 0 {
+		return common.InlineImage{}, false
+	}
+	return imgs[0], true
 }
 
 // renderTextAttachment renders a text attachment as its own text. A

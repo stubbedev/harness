@@ -181,6 +181,16 @@ type Styles struct {
 		QuestionCursorBar  lipgloss.Style // Active cursor indicator bar.
 		QuestionCheckOn    lipgloss.Style // Checked multi-choice indicator.
 		QuestionCheckOff   lipgloss.Style // Unchecked multi-choice indicator.
+
+		// Draft images: ImageChip colours a "[Image #1]" token in the
+		// textarea (foreground and background only, applied to the cells
+		// the textarea drew); the strip above the editor labels each image
+		// with ImageLabel, ends it with the ImageRemove glyph, and shows
+		// it as an ImageStripChip when the terminal cannot draw it.
+		ImageChip      lipgloss.Style
+		ImageLabel     lipgloss.Style
+		ImageRemove    lipgloss.Style
+		ImageStripChip lipgloss.Style
 	}
 
 	// Radio
@@ -278,10 +288,12 @@ type Styles struct {
 		AssistantBlurred lipgloss.Style
 		AssistantFocused lipgloss.Style
 		AssistantHovered lipgloss.Style
-		NoContent        lipgloss.Style
-		ErrorTag         lipgloss.Style
-		ErrorTitle       lipgloss.Style
-		ErrorDetails     lipgloss.Style
+		// UserHovered marks a user message whose images a click opens.
+		UserHovered  lipgloss.Style
+		NoContent    lipgloss.Style
+		ErrorTag     lipgloss.Style
+		ErrorTitle   lipgloss.Style
+		ErrorDetails lipgloss.Style
 		// AttachmentTag renders a non-text attachment's transcript tag
 		// ([Image #1]); PasteRule the rule inside a truncated text
 		// attachment.
@@ -611,6 +623,7 @@ func (s *Styles) SetDisplay(d Display) {
 	s.Messages.UserBlurred = s.Messages.UserBlurred.BorderStyle(quiet)
 	s.Messages.AssistantFocused = s.Messages.AssistantFocused.BorderStyle(focused)
 	s.Messages.AssistantHovered = s.Messages.AssistantHovered.BorderStyle(quiet)
+	s.Messages.UserHovered = s.Messages.UserHovered.BorderStyle(quiet)
 	s.Messages.ToolCallFocused = s.Messages.ToolCallFocused.BorderStyle(focused)
 	s.Messages.ToolCallHovered = s.Messages.ToolCallHovered.BorderStyle(quiet)
 }

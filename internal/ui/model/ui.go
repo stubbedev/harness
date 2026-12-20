@@ -363,6 +363,8 @@ type UI struct {
 	// caps hold different terminal capabilities that we query for.
 	caps common.Capabilities
 
+	images *common.ImageStore
+
 	// Editor components
 	textarea textarea.Model
 
@@ -385,6 +387,14 @@ type UI struct {
 	// editor - a paste by its placeholder token, a mention by the text
 	// it inserted - keyed by the reference text. See paste.go.
 	inlineAttachments map[string]inlineEntry
+
+	// strip lists the draft's images in the order the draft references
+	// them, refreshed whenever the draft may have changed.
+	strip []stripImage
+	// draftImages are the draft's images still decoding, by source;
+	// imageDecodes the decodes not yet handed to the runtime.
+	draftImages  map[*common.ImageSource]*draftImage
+	imageDecodes []tea.Cmd
 
 	readyPlaceholder   string
 	workingPlaceholder string
@@ -625,7 +635,8 @@ func New(com *common.Common, initialSessionID string, continueLast bool) *UI {
 	// the chat and the items it builds, so no consumer reads the raw
 	// option and drifts from the rest.
 	chatOpts := ChatOptionsFor(com.Config())
-	ch := NewChat(com, chatOpts)
+	images := common.NewImageStore(uint8(rand.Intn(256)))
+	ch := NewChat(com, chatOpts, images)
 	ch.SetItemKeymap(chat.ItemKeymap{
 		Copy:        keyMap.Chat.Copy,
 		ScrollLeft:  keyMap.Chat.ScrollLeft,
@@ -648,6 +659,7 @@ func New(com *common.Common, initialSessionID string, continueLast bool) *UI {
 		debugFrame:          os.Getenv(envvars.UIDebug) == "true",
 		textarea:            ta,
 		chat:                ch,
+		images:              images,
 		header:              header,
 		taskSpinner:         taskSpinner,
 		frames:              newFrameCache(frameCacheTTL, frameCacheMaxEntries),
@@ -976,13 +988,16 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if focusCmd := m.leaveVanishedTasks(); focusCmd != nil {
 		cmd = tea.Batch(cmd, focusCmd)
 	}
-	// The command picker follows the editor's text, whatever changed it.
-	// Reading the text allocates the whole draft, so the stream deltas
-	// and animation ticks that make up most messages skip it unless the
-	// draft's length moved or the message is input.
+	// The command picker and the image strip follow the editor's text,
+	// whatever changed it. Reading the text allocates the whole draft, so
+	// the stream deltas and animation ticks that make up most messages
+	// skip it unless the draft's length moved or the message is input.
 	if m.draftMayHaveChanged(msg) {
 		m.refreshCommandPicker()
+		m.refreshImageStrip()
 	}
+	m.syncImages(msg)
+	cmd = tea.Batch(cmd, m.imageWork())
 	// Settle the layout here, so the frame Draw renders is the state
 	// Update left and Draw has nothing to change. Its own check stays only
 	// for callers that draw without updating first.
@@ -1162,6 +1177,7 @@ func (m *UI) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
+		cmds = append(cmds, common.CellSizeQueryCmd())
 		// Suppress the chat's full-height scan during the resize so a drag
 		// only reflows visible items; it settles (and recomputes) shortly
 		// after the last resize event.
@@ -1758,6 +1774,10 @@ func (m *UI) handleMouseMsg(msg tea.Msg) ([]tea.Cmd, bool) {
 	var cmds []tea.Cmd
 	switch msg := msg.(type) {
 	case DelayedClickMsg:
+		if img, ok := m.chat.ClickedImage(msg); ok {
+			m.openLightbox(m.chat.Images(), img)
+			break
+		}
 		// Handle delayed single-click action (e.g., expansion).
 		m.chat.HandleDelayedClick(msg)
 	case tea.MouseClickMsg:
@@ -1793,7 +1813,7 @@ func (m *UI) handleMouseMsg(msg tea.Msg) ([]tea.Cmd, bool) {
 		// Forward clicks within the textarea region to the textarea so it
 		// can position the cursor and start a selection.
 		if m.activeInline == nil {
-			if m.forwardMouseToTextarea(msg) {
+			if m.clickImageStrip(msg) || m.forwardMouseToTextarea(msg) {
 				return cmds, true
 			}
 		}
@@ -2272,6 +2292,8 @@ func (m *UI) handleAction(action dialog.Action) tea.Cmd {
 		if m.focus == uiFocusEditor {
 			cmds = append(cmds, m.focusEditor())
 		}
+	case dialog.ActionOpenImage:
+		cmds = append(cmds, openImageExternally(msg.Image))
 	case dialog.ActionCmd:
 		if msg.Cmd != nil {
 			cmds = append(cmds, msg.Cmd)
@@ -2720,6 +2742,9 @@ func (m *UI) handleEditorKeyMsg(msg tea.KeyPressMsg) tea.Cmd {
 	case key.Matches(msg, m.keyMap.Editor.Paste):
 		cmds = append(cmds, m.pasteFromClipboard)
 
+	case len(m.strip) > 0 && key.Matches(msg, m.keyMap.Editor.Images):
+		m.openLightbox(m.stripImages(), m.strip[0].image)
+
 	case key.Matches(msg, m.keyMap.Editor.SendMessage):
 		prevHeight := m.textarea.Height()
 		value := m.textarea.Value()
@@ -2926,6 +2951,9 @@ func (m *UI) handleEditorKeyMsg(msg tea.KeyPressMsg) tea.Cmd {
 
 		prevHeight := m.textarea.Height()
 		cmds = append(cmds, m.updateTextareaWithPrevHeight(msg, prevHeight))
+		if snap, ok := m.movementSnap(msg); ok {
+			m.snapCursorOutOfRef(snap)
+		}
 
 		// Bang mode: enter when the shell-mode key is typed
 		// at the start of the prompt, optionally preceded by
@@ -3008,6 +3036,10 @@ func (m *UI) handleChatKeyMsg(msg tea.KeyPressMsg) tea.Cmd {
 	case key.Matches(msg, m.keyMap.Chat.Expand):
 		m.chat.ToggleExpandedSelectedItem()
 	case key.Matches(msg, m.keyMap.Chat.DigIn):
+		if img, ok := m.chat.SelectedImage(); ok {
+			m.openLightbox(m.chat.Images(), img)
+			break
+		}
 		m.chat.EnterSelectedItem()
 	case key.Matches(msg, m.keyMap.Chat.ClearHighlight):
 		// Escape goes out one level: a fully rendered call
@@ -3472,6 +3504,9 @@ func (m *UI) FullHelp() [][]key.Binding {
 			if m.currentModelSupportsImages() {
 				editorBinds = append(editorBinds, k.Editor.Paste)
 			}
+			if len(m.strip) > 0 {
+				editorBinds = append(editorBinds, k.Editor.Images)
+			}
 			binds = append(binds, editorBinds)
 		case uiFocusMain:
 			binds = append(
@@ -3541,6 +3576,9 @@ func (m *UI) FullHelp() [][]key.Binding {
 			}
 			if m.currentModelSupportsImages() {
 				editorBinds = append(editorBinds, k.Editor.Paste)
+			}
+			if len(m.strip) > 0 {
+				editorBinds = append(editorBinds, k.Editor.Images)
 			}
 			binds = append(binds, editorBinds)
 		}
@@ -3632,7 +3670,7 @@ func (m *UI) updateTextarea(msg tea.Msg) tea.Cmd {
 // forwarding, the completions popup), so none of them can drift from
 // what drawEditorArea draws.
 func (m *UI) editorContentOrigin() image.Point {
-	return image.Pt(m.layout.editor.Min.X, m.layout.editor.Min.Y+1) // +1: top frame line
+	return image.Pt(m.layout.editor.Min.X, m.layout.editor.Min.Y+1+m.stripRows()) // +1: top frame line
 }
 
 // forwardMouseToTextarea forwards a mouse event to the textarea with
@@ -3709,7 +3747,7 @@ func (m *UI) updateSize() {
 	// The textarea asks for no more rows than the frame can spare, so a
 	// long draft on a short terminal never grows the editor past the
 	// layout's own clamp (see layoutSpec).
-	m.textarea.MaxHeight = min(TextareaMaxHeight, max(TextareaMinHeight, m.layout.editorLimit-editorFrameRows))
+	m.textarea.MaxHeight = min(TextareaMaxHeight, max(TextareaMinHeight, m.layout.editorLimit-editorFrameRows-m.stripRows()))
 	m.textarea.SetWidth(m.layout.editor.Dx())
 }
 
@@ -3788,7 +3826,7 @@ func (m *UI) layoutSpec(w, h int) layoutSpec {
 // textarea's height, or the active inline editor's.
 func (m *UI) editorContentHeight() int {
 	if m.activeInline == nil {
-		return m.textarea.Height()
+		return m.textarea.Height() + m.stripRows()
 	}
 	// The editor content width depends only on terminal width and layout
 	// (not on editor height), so passing the current frame's width to
@@ -4351,8 +4389,10 @@ func (m *UI) drawEditorArea(scr uv.Screen, editorRect uv.Rectangle) {
 		}
 		return
 	}
+	editorRect = m.drawImageStrip(scr, editorRect)
 	editor := uv.NewStyledString(m.textarea.View())
 	editor.Draw(scr, editorRect)
+	m.styleEditorChips(scr, editorRect)
 	m.inlineCursor = nil
 }
 

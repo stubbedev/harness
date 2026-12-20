@@ -2,6 +2,7 @@ package model
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -9,6 +10,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/dustin/go-humanize"
 	"github.com/stubbedev/harness/internal/message"
+	"github.com/stubbedev/harness/internal/ui/common"
 )
 
 // inlineAttachmentMsg carries an attachment that rides inline in the
@@ -33,6 +35,15 @@ type inlineAttachmentMsg struct {
 type inlineEntry struct {
 	attachment message.Attachment
 	strip      bool
+	image      *draftImage
+}
+
+// draftImage is an image attachment on its way to decoded. Entries share
+// it by pointer, so a draft parked in another session still sees its
+// image arrive.
+type draftImage struct {
+	source  *common.ImageSource
+	decoded *common.InlineImage
 }
 
 // insertInlineAttachment stores the attachment against its reference.
@@ -56,6 +67,9 @@ func (m *UI) insertInlineAttachment(msg inlineAttachmentMsg) {
 }
 
 func (m *UI) storeInlineAttachment(reference string, entry inlineEntry) {
+	if entry.attachment.IsImage() {
+		entry.image = m.decodeDraftImage(common.NewImageSource(entry.attachment.FileName, entry.attachment.MimeType, entry.attachment.Content))
+	}
 	if m.inlineAttachments == nil {
 		m.inlineAttachments = make(map[string]inlineEntry)
 	}
@@ -310,27 +324,17 @@ func (m *UI) deleteAsUnits(from, to int) bool {
 	}
 	lo, hi := from, to
 	var tokens []string
-	for i := 0; i < len(runes); i++ {
-		if runes[i] != '[' {
+	for _, span := range refSpans(runes) {
+		if span.start >= hi || span.end <= lo {
 			continue
 		}
-		close := strings.IndexRune(string(runes[i:]), ']')
-		if close < 0 {
-			continue
-		}
-		end := i + close + 1
-		token := string(runes[i:end])
-		if _, _, _, ok := message.ParseRef(token); !ok || i >= hi || end <= lo {
-			continue
-		}
-		lo, hi = min(lo, i), max(hi, end)
+		lo, hi = min(lo, span.start), max(hi, span.end)
 		// The space the insertion added is part of the unit when the
 		// deletion reaches the token's right edge.
-		if hi == end && end < len(runes) && runes[end] == ' ' {
+		if hi == span.end && span.end < len(runes) && runes[span.end] == ' ' {
 			hi++
 		}
-		tokens = append(tokens, token)
-		i = end - 1
+		tokens = append(tokens, string(runes[span.start:span.end]))
 	}
 	if len(tokens) == 0 {
 		return false
@@ -348,6 +352,70 @@ func (m *UI) deleteAsUnits(from, to int) bool {
 		delete(m.inlineAttachments, token)
 	}
 	return true
+}
+
+type runeSpan struct {
+	start, end int
+}
+
+// refSpans finds the reference tokens ("[Image #1]") in runes, in order.
+func refSpans(runes []rune) []runeSpan {
+	var spans []runeSpan
+	for i := 0; i < len(runes); i++ {
+		if runes[i] != '[' {
+			continue
+		}
+		close := slices.Index(runes[i:], ']')
+		if close < 0 {
+			break
+		}
+		end := i + close + 1
+		if _, _, _, ok := message.ParseRef(string(runes[i:end])); !ok {
+			continue
+		}
+		spans = append(spans, runeSpan{start: i, end: end})
+		i = end - 1
+	}
+	return spans
+}
+
+type cursorSnap uint8
+
+const (
+	snapToStart cursorSnap = iota
+	snapToEnd
+)
+
+// snapCursorOutOfRef moves a cursor that a movement key left inside a
+// reference token to the token's edge, so the token moves as one unit.
+func (m *UI) snapCursorOutOfRef(snap cursorSnap) {
+	col := m.textarea.Column()
+	for _, span := range refSpans(lineOf([]rune(m.textarea.Value()), m.textarea.Line())) {
+		if col <= span.start || col >= span.end {
+			continue
+		}
+		if snap == snapToEnd {
+			m.textarea.SetCursorColumn(span.end)
+		} else {
+			m.textarea.SetCursorColumn(span.start)
+		}
+		return
+	}
+}
+
+// movementSnap tells how a key that moves the cursor resolves landing
+// inside a reference token; ok is false for any other key.
+func (m *UI) movementSnap(msg tea.KeyPressMsg) (cursorSnap, bool) {
+	km := m.textarea.KeyMap
+	switch {
+	case key.Matches(msg, km.CharacterForward), key.Matches(msg, km.WordForward):
+		return snapToEnd, true
+	case key.Matches(msg, km.CharacterBackward), key.Matches(msg, km.WordBackward),
+		key.Matches(msg, km.LinePrevious), key.Matches(msg, km.LineNext):
+		return snapToStart, true
+	default:
+		return 0, false
+	}
 }
 
 // selectionRange gives the active selection as an absolute-offset

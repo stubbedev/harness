@@ -65,9 +65,8 @@ func (v *ViewToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *
 	}
 
 	// Handle image content.
-	if opts.Result.Data != "" && strings.HasPrefix(opts.Result.MIMEType, "image/") {
-		body := toolOutputImageContent(sty, opts.Result.Data, opts.Result.MIMEType)
-		return joinToolParts(header, body)
+	if hasImageData(opts.Result) {
+		return joinToolParts(header, toolOutputImage(sty, opts, width))
 	}
 
 	// Handle skill content.

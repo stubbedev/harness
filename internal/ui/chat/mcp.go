@@ -23,6 +23,9 @@ func (b *MCPToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *T
 	}, func() string {
 		args := expandedToolInputRows(sty, opts.ToolCall.Input, width, opts.ExpandedContent)
 		body := renderToolResultTextContent(sty, opts.Result.Content, toolResultContentWidths{Body: width, Diff: width}, opts.ExpandedContent)
+		if thumbnail, ok := toolImageThumbnail(sty, opts, width); ok {
+			return joinToolParts(joinToolParts(args, body), thumbnail)
+		}
 		return joinToolParts(args, body)
 	})
 }

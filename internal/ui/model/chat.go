@@ -3,6 +3,7 @@ package model
 import (
 	"fmt"
 	"image"
+	"log/slog"
 	"slices"
 	"strings"
 	"time"
@@ -180,6 +181,14 @@ type Chat struct {
 	resizeSettleSeq int
 	warmNext        int
 
+	// images draws the items' inline images; items receive it on the
+	// install paths.
+	images *common.ImageStore
+	// decoding maps each image being decoded to the ID of the item it
+	// belongs to; decodes are the commands not yet handed to the runtime.
+	decoding map[*common.ImageSource]string
+	decodes  []tea.Cmd
+
 	// opts is the transcript's configuration, resolved once when the chat
 	// is built. The install path applies its compact mode, the frame
 	// clock reads its animation setting and every item draws with its
@@ -195,6 +204,14 @@ type ChatOptions struct {
 	Compact   config.CompactMode
 	Diff      config.DiffMode
 	Display   styles.Display
+	// Images is the transcript's image settings; the zero value draws
+	// none.
+	Images ImageOptions
+}
+
+type ImageOptions struct {
+	Inline bool
+	Rows   int
 }
 
 // ChatOptionsFor resolves the transcript options from config; a nil
@@ -209,6 +226,7 @@ func ChatOptionsFor(cfg *config.Config) ChatOptions {
 		Compact:   tui.Compact(),
 		Diff:      tui.Diff(),
 		Display:   styles.DisplayFor(tui),
+		Images:    ImageOptions{Inline: tui.InlineImagesEnabled(), Rows: tui.ImageRows()},
 	}
 }
 
@@ -237,9 +255,11 @@ type drawCache struct {
 
 // NewChat creates a new instance of [Chat] that handles chat interactions and
 // messages.
-func NewChat(com *common.Common, opts ChatOptions) *Chat {
+func NewChat(com *common.Common, opts ChatOptions, images *common.ImageStore) *Chat {
 	c := &Chat{
 		com:           com,
+		images:        images,
+		decoding:      make(map[*common.ImageSource]string),
 		idInxMap:      make(map[string]int),
 		scrollbarMode: opts.Scrollbar,
 		animAllowed:   true,
@@ -573,6 +593,7 @@ func (m *Chat) SetMessages(transcriptID string, msgs ...chat.MessageItem) tea.Cm
 	// The configured compact mode is applied on the way in, so every
 	// item installed - and every group it folds into - carries it.
 	chat.SetCompact(msgs, m.isCompact())
+	m.installImages(msgs)
 	items := m.foldToolGroups(msgs)
 	m.list.SetItems(items...)
 	m.rebuildIndices()
@@ -603,6 +624,7 @@ func (m *Chat) AppendMessages(msgs ...chat.MessageItem) {
 	// the items are folded in, so a call joining the trailing run is
 	// compact from its first frame.
 	chat.SetCompact(msgs, m.isCompact())
+	m.installImages(msgs)
 	// Appending leaves every existing item where it was unless the sweep
 	// moves a spinner, so the index only needs the new entries: a full
 	// rebuild walks the whole transcript, on every streamed tool call.
@@ -790,6 +812,9 @@ func (m *Chat) UpdateToolItem(id string, fn func(chat.ToolMessageItem)) {
 		return
 	}
 	fn(tool)
+	if holder, ok := tool.(chat.ImageHolder); ok {
+		m.queueDecodes(id, holder)
+	}
 	m.InvalidateToolItem(id)
 }
 
@@ -1724,6 +1749,99 @@ func (m *Chat) MessageItem(id string) chat.MessageItem {
 		return nil
 	}
 	return item
+}
+
+func (m *Chat) installImages(msgs []chat.MessageItem) {
+	for _, msg := range msgs {
+		if holder, ok := msg.(chat.ImageHolder); ok {
+			holder.SetImageStore(m.images)
+			m.queueDecodes(msg.ID(), holder)
+		}
+	}
+}
+
+func (m *Chat) queueDecodes(id string, holder chat.ImageHolder) {
+	for _, src := range holder.PendingImages() {
+		if _, queued := m.decoding[src]; queued {
+			continue
+		}
+		m.decoding[src] = id
+		m.decodes = append(m.decodes, common.DecodeImageCmd(src))
+	}
+}
+
+// TakeImageDecodes returns the decodes queued since the last call.
+func (m *Chat) TakeImageDecodes() tea.Cmd {
+	cmd := tea.Batch(m.decodes...)
+	m.decodes = nil
+	return cmd
+}
+
+// ResolveImage hands a decoded image to the item it belongs to and
+// reports whether it was the transcript's.
+func (m *Chat) ResolveImage(msg common.ImageDecodedMsg) bool {
+	id, ok := m.decoding[msg.Source]
+	if !ok {
+		return false
+	}
+	delete(m.decoding, msg.Source)
+	if msg.Err != nil {
+		slog.Debug("Image shows as its alt text", "item", id, "error", msg.Err)
+	}
+	idx, ok := m.idInxMap[id]
+	if !ok {
+		return true
+	}
+	item := m.list.ItemAt(idx)
+	if holder, ok := item.(chat.ImageHolder); ok && holder.ResolveImage(msg) {
+		m.list.Invalidate(item)
+	}
+	return true
+}
+
+// RefreshImages hands the store to every item again after the terminal's
+// graphics or an image's state changed, so items that draw an image
+// re-render and want it at its current size.
+func (m *Chat) RefreshImages() {
+	for i := range m.list.Len() {
+		if h, ok := m.list.ItemAt(i).(chat.ImageHolder); ok {
+			h.SetImageStore(m.images)
+		}
+	}
+}
+
+// Images lists the transcript's images in transcript order, the sequence
+// the lightbox steps through.
+func (m *Chat) Images() []common.InlineImage {
+	var imgs []common.InlineImage
+	for i := range m.list.Len() {
+		if h, ok := m.list.ItemAt(i).(chat.ImageHolder); ok {
+			imgs = append(imgs, h.InlineImages()...)
+		}
+	}
+	return imgs
+}
+
+// SelectedImage is the image the enter key opens on the selection.
+func (m *Chat) SelectedImage() (common.InlineImage, bool) {
+	target, ok := m.list.SelectedItem().(chat.ImageTarget)
+	if !ok {
+		return common.InlineImage{}, false
+	}
+	return target.SelectedImage()
+}
+
+// ClickedImage is the image under a settled single click, under the same
+// conditions [Chat.HandleDelayedClick] acts on one.
+func (m *Chat) ClickedImage(msg DelayedClickMsg) (common.InlineImage, bool) {
+	if msg.ClickID != m.pendingClickID || m.HasHighlight() {
+		return common.InlineImage{}, false
+	}
+	target, ok := m.list.ItemAt(msg.ItemIdx).(chat.ImageTarget)
+	if !ok {
+		return common.InlineImage{}, false
+	}
+	return target.ImageAt(msg.Y)
 }
 
 // selectedGroup returns the selected item as a tool group when it is

@@ -818,6 +818,8 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Messages.AssistantBlurred = s.Messages.NoContent.PaddingLeft(2)
 	s.Messages.AssistantHovered = s.Messages.NoContent.PaddingLeft(1).BorderLeft(true).
 		BorderForeground(o.fgMoreSubtle).BorderStyle(messageFocussedBorder)
+	s.Messages.UserHovered = s.Messages.NoContent.PaddingLeft(1).BorderLeft(true).
+		BorderForeground(o.fgMoreSubtle).BorderStyle(messageFocussedBorder)
 	s.Messages.AssistantFocused = s.Messages.NoContent.PaddingLeft(1).BorderLeft(true).
 		BorderForeground(o.successMostSubtle).BorderStyle(messageFocussedBorder)
 	s.Messages.ErrorTag = lipgloss.NewStyle().Padding(0, 1).
@@ -830,6 +832,11 @@ func quickStyle(o quickStyleOpts) Styles {
 	// between its head and tail lines.
 	s.Messages.AttachmentTag = muted
 	s.Messages.PasteRule = muted
+
+	s.Editor.ImageChip = lipgloss.NewStyle().Foreground(o.fgBase).Background(o.bgLessVisible)
+	s.Editor.ImageLabel = muted
+	s.Editor.ImageRemove = lipgloss.NewStyle().Foreground(o.fgSubtle)
+	s.Editor.ImageStripChip = s.Editor.ImageChip
 
 	// Message item styles
 	s.Messages.ToolCallFocused = muted.PaddingLeft(1).

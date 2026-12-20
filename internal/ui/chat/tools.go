@@ -160,6 +160,10 @@ type ToolRenderOpts struct {
 	// Display is the glyph, animation and colour vocabulary the call draws
 	// with, for renderers that build items of their own (see [ItemEnv]).
 	Display styles.Display
+	// Image is the result's image, nil when it carries none the terminal
+	// could draw; Images draws it.
+	Image  *common.InlineImage
+	Images *common.ImageStore
 }
 
 // ShortPath renders a path from the call's input or result for display,
@@ -234,9 +238,10 @@ func (o *ToolRenderOpts) HasResult() bool {
 	return o.Result != nil
 }
 
-// HasEmptyResult returns true if the result is nil or has empty content.
+// HasEmptyResult returns true if the result is nil or carries neither
+// content nor an image to draw.
 func (o *ToolRenderOpts) HasEmptyResult() bool {
-	return o.Result == nil || o.Result.Content == ""
+	return o.Result == nil || (o.Result.Content == "" && o.Image == nil)
 }
 
 // ToolRenderer represents an interface for rendering tool calls.
@@ -278,6 +283,12 @@ type baseToolMessageItem struct {
 	// bodyKey is the [bodyKeyToken] the cached body was rendered
 	// under; a changing token forces the next cachedBody to miss.
 	bodyKey uint64
+
+	images *common.ImageStore
+	// imageSlots holds the result's image; slotsFor is the result they
+	// were read from.
+	imageSlots imageSlots
+	slotsFor   *message.ToolResult
 }
 
 var _ Expandable = (*baseToolMessageItem)(nil)
@@ -532,6 +543,10 @@ func (t *baseToolMessageItem) cachedBody(bodyWidth int) (string, int) {
 		// Suppress exactly the waiting line the renderer would draw
 		// while running; bodySuffix appends it per tick.
 		OmitWaitingLine: t.showsWaitingLine(),
+		Images:          t.images,
+	}
+	if imgs := t.InlineImages(); len(imgs) > 0 {
+		opts.Image = &imgs[0]
 	}
 	content := t.toolRenderer.RenderTool(t.sty, bodyWidth, &opts)
 
@@ -726,7 +741,80 @@ func (t *baseToolMessageItem) SetResult(res *message.ToolResult) {
 	if res != nil && t.finishedAt.IsZero() && !t.startedAt.IsZero() {
 		t.finishedAt = time.Now()
 	}
+	wantThumbnails(t.images, t.InlineImages())
 	t.invalidate()
+}
+
+// SetImageStore implements [ImageHolder].
+func (t *baseToolMessageItem) SetImageStore(store *common.ImageStore) {
+	t.images = store
+	if imgs := t.InlineImages(); len(imgs) > 0 {
+		wantThumbnails(store, imgs)
+		t.invalidate()
+	}
+}
+
+// InlineImages implements [ImageHolder]: the result's image once it
+// decoded. One that does not decode keeps its alt text.
+func (t *baseToolMessageItem) InlineImages() []common.InlineImage {
+	return t.slots().images()
+}
+
+// PendingImages implements [ImageHolder].
+func (t *baseToolMessageItem) PendingImages() []*common.ImageSource {
+	return t.slots().pending()
+}
+
+// ResolveImage implements [ImageHolder].
+func (t *baseToolMessageItem) ResolveImage(msg common.ImageDecodedMsg) bool {
+	if !t.slots().resolve(msg) {
+		return false
+	}
+	wantThumbnails(t.images, t.InlineImages())
+	t.invalidate()
+	return true
+}
+
+func (t *baseToolMessageItem) slots() imageSlots {
+	if t.slotsFor == t.result {
+		return t.imageSlots
+	}
+	t.slotsFor = t.result
+	t.imageSlots = nil
+	if hasImageData(t.result) {
+		t.imageSlots = imageSlots{{source: common.NewImageSourceBase64(t.imageName(), t.result.MIMEType, t.result.Data)}}
+	}
+	return t.imageSlots
+}
+
+func (t *baseToolMessageItem) imageName() string {
+	if summary := ToolCallSummary(t.toolCall, t.workingDir); summary != "" {
+		return summary
+	}
+	return t.DisplayName()
+}
+
+// ImageAt implements [ImageTarget]: any line of the call's full view
+// below its header opens its image.
+func (t *baseToolMessageItem) ImageAt(line int) (common.InlineImage, bool) {
+	if line == 0 {
+		return common.InlineImage{}, false
+	}
+	return t.SelectedImage()
+}
+
+// SelectedImage implements [ImageTarget]: the image of a call showing its
+// full view, the view that draws it.
+func (t *baseToolMessageItem) SelectedImage() (common.InlineImage, bool) {
+	imgs := t.InlineImages()
+	if len(imgs) == 0 || !ShowsFullView(t) {
+		return common.InlineImage{}, false
+	}
+	return imgs[0], true
+}
+
+func hasImageData(res *message.ToolResult) bool {
+	return res != nil && res.Data != "" && strings.HasPrefix(res.MIMEType, "image/")
 }
 
 // Result returns the tool result recorded for this call, if any.
@@ -1232,6 +1320,26 @@ func toolOutputCodeContent(sty *styles.Styles, path, content string, offset, wid
 	}
 
 	return sty.Tool.Body.Render(strings.Join(out, "\n"))
+}
+
+// toolOutputImage draws the result's image as a thumbnail when the
+// terminal can, and as its alt text line otherwise.
+func toolOutputImage(sty *styles.Styles, opts *ToolRenderOpts, width int) string {
+	if body, ok := toolImageThumbnail(sty, opts, width); ok {
+		return body
+	}
+	return toolOutputImageContent(sty, opts.Result.Data, opts.Result.MIMEType)
+}
+
+func toolImageThumbnail(sty *styles.Styles, opts *ToolRenderOpts, width int) (string, bool) {
+	if opts.Image == nil {
+		return "", false
+	}
+	body, ok := renderThumbnail(sty, opts.Images, *opts.Image, width)
+	if !ok {
+		return "", false
+	}
+	return sty.Tool.Body.Render(body), true
 }
 
 // toolOutputImageContent renders image data with size info.
