@@ -3,10 +3,12 @@ package list
 import (
 	"image"
 	"strings"
+	"unicode/utf8"
 
 	"charm.land/lipgloss/v2"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/charmbracelet/x/ansi/kitty"
 	"github.com/stubbedev/harness/internal/stringext"
 	"github.com/stubbedev/harness/internal/ui/styles"
 )
@@ -38,10 +40,12 @@ func concealed(c *uv.Cell) bool {
 // ([styles.CodespanPaddingMarkup]): markdown inline code renders it in
 // place of its backticks, and a copy must reproduce the source text, so
 // it copies as the backtick. A no-break space that is not concealed is
-// message text and copies as itself.
+// message text and copies as itself. An inline image's placeholder cells
+// are pixels, not text: the caption or tag drawn with the image is what
+// a copy holds for it.
 func copiedText(c *uv.Cell) (string, bool) {
 	switch {
-	case c == nil || c.Content == "":
+	case c == nil || c.Content == "" || imagePlaceholder(c):
 		return "", false
 	case !concealed(c):
 		return c.Content, true
@@ -50,6 +54,11 @@ func copiedText(c *uv.Cell) (string, bool) {
 	default:
 		return "", false
 	}
+}
+
+func imagePlaceholder(c *uv.Cell) bool {
+	r, _ := utf8.DecodeRuneInString(c.Content)
+	return r == kitty.Placeholder
 }
 
 // Highlighter represents a function that defines how to highlight text.
@@ -105,9 +114,29 @@ func extractRows(buf uv.ScreenBuffer, startLine, startCol, endLine, endCol, heig
 			colEnd = min(endCol, len(line))
 		}
 
+		if imageRow(line, colStart, colEnd) {
+			continue
+		}
 		rows = append(rows, extractRow(line, colStart, colEnd))
 	}
 	return rows
+}
+
+// imageRow reports whether a row of the selection is all image: it
+// copies nothing, so it leaves no blank line behind either.
+func imageRow(line uv.Line, colStart, colEnd int) bool {
+	seen := false
+	for x := colStart; x < colEnd; x++ {
+		cell := line.At(x)
+		if cell != nil && imagePlaceholder(cell) {
+			seen = true
+			continue
+		}
+		if _, ok := copiedText(cell); ok && strings.TrimSpace(cell.Content) != "" {
+			return false
+		}
+	}
+	return seen
 }
 
 // extractRow returns the text of a single buffer line between colStart and
@@ -345,7 +374,7 @@ func paintHighlight(buf *uv.Buffer, area image.Rectangle, startLine, startCol, e
 				continue
 			}
 			cell := line.At(x)
-			if _, ok := copiedText(cell); !ok && (cell == nil || concealed(cell)) {
+			if _, ok := copiedText(cell); !ok && (cell == nil || concealed(cell) || imagePlaceholder(cell)) {
 				continue
 			}
 			wasConcealed := concealed(cell)
