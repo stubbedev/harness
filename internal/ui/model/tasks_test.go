@@ -1407,12 +1407,7 @@ func TestLoadAgentTasksSettlesReportedBackgroundRuns(t *testing.T) {
 	u.state = uiChat
 	u.com.Workspace = &testWorkspace{cfg: &config.Config{}}
 
-	msgs := cancelledRunTranscript(t)
-	msgPtrs := make([]*message.Message, len(msgs))
-	for i := range msgs {
-		msgPtrs[i] = &msgs[i]
-	}
-	u.loadAgentTasks(msgPtrs, chat.BuildToolResultMap(msgPtrs))
+	loadTranscriptTasks(u, cancelledRunTranscript(t))
 
 	assert.Nil(t, u.agentTaskByToolCall("a1"), "a run the wait collected as completed leaves the strip")
 	cancelled := u.agentTaskByToolCall("a2")
@@ -1423,6 +1418,69 @@ func TestLoadAgentTasksSettlesReportedBackgroundRuns(t *testing.T) {
 	require.NotNil(t, running)
 	assert.Equal(t, subagents.StatusRunning, running.status)
 	assert.Equal(t, 1, u.runningAgentCount())
+}
+
+func loadTranscriptTasks(u *UI, msgs []message.Message) {
+	msgPtrs := make([]*message.Message, len(msgs))
+	for i := range msgs {
+		msgPtrs[i] = &msgs[i]
+	}
+	u.loadAgentTasks(msgPtrs, chat.BuildToolResultMap(msgPtrs))
+}
+
+func dispatchTranscript(t *testing.T, finish message.FinishReason, status subagents.RunStatus) []message.Message {
+	t.Helper()
+	return []message.Message{
+		{ID: "m1", SessionID: "s1", Role: message.Assistant, CreatedAt: 100, Parts: []message.ContentPart{
+			backgroundDispatch("a1"), message.Finish{Reason: finish},
+		}},
+		toolResultMessage("t1", 101, jobsResult(t, "a1", agent.AgentToolName, "bg-1", status)),
+	}
+}
+
+func TestRebuildKeepsARunTheStripSettled(t *testing.T) {
+	t.Parallel()
+	u := newTestUI()
+	u.state = uiChat
+	u.com.Workspace = &testWorkspace{cfg: &config.Config{}}
+	u.session = &session.Session{ID: "s1"}
+
+	msgs := dispatchTranscript(t, message.FinishReasonToolUse, subagents.StatusRunning)
+	loadTranscriptTasks(u, msgs)
+	child := u.childSessionIDFor("m1", "a1")
+	u.applyRunningSubagentInfo(childSessionInfo{ChildSessionID: child, Status: subagents.StatusCancelled})
+	require.Equal(t, subagents.StatusCancelled, u.agentTaskByToolCall("a1").status)
+
+	loadTranscriptTasks(u, msgs)
+	u.reconcileBackgroundTasks(nil)
+
+	task := u.agentTaskByToolCall("a1")
+	require.NotNil(t, task, "a cancel nothing collected keeps its row across a rebuild")
+	assert.Equal(t, subagents.StatusCancelled, task.status)
+}
+
+func TestStoppedTurnKeepsItsReportedRuns(t *testing.T) {
+	t.Parallel()
+	for _, finish := range []message.FinishReason{message.FinishReasonCanceled, message.FinishReasonInterrupted} {
+		for _, status := range []subagents.RunStatus{subagents.StatusRunning, subagents.StatusCompleted, subagents.StatusCancelled} {
+			t.Run(string(finish)+"/"+string(status), func(t *testing.T) {
+				t.Parallel()
+				u := newTestUI()
+				u.state = uiChat
+				u.com.Workspace = &testWorkspace{cfg: &config.Config{}}
+
+				loadTranscriptTasks(u, dispatchTranscript(t, finish, status))
+
+				task := u.agentTaskByToolCall("a1")
+				if !status.IsResumable() {
+					assert.Nil(t, task, "a %s run of a stopped turn is left to the running list", status)
+					return
+				}
+				require.NotNil(t, task, "a run its stopped turn reported %s keeps a row to resume from", status)
+				assert.Equal(t, status, task.status)
+			})
+		}
+	}
 }
 
 func TestSwitchBackToMainTicksTheTaskSpinner(t *testing.T) {
@@ -1639,6 +1697,29 @@ func TestInterruptedAgentKeepsItsRow(t *testing.T) {
 
 	out := ansi.Strip(u.renderTasks(u.width, time.Now()))
 	assert.Contains(t, out, "1 interrupted")
+}
+
+func TestDismissedInterruptedRowStaysGoneUntilResumed(t *testing.T) {
+	t.Parallel()
+	u := newTestUI()
+	u.state = uiChat
+	u.com.Workspace = &testWorkspace{cfg: &config.Config{}}
+	u.session = &session.Session{ID: "parent"}
+
+	child := u.childSessionIDFor("m1", "a1")
+	interrupted := childSessionInfo{ChildSessionID: child, Name: "fast", Status: subagents.StatusInterrupted}
+	u.applyRunningSubagentInfo(interrupted)
+	require.NotNil(t, u.agentTaskByToolCall("a1"))
+
+	_ = u.dismissFinishedTasks()
+	u.applyRunningSubagentInfo(interrupted)
+	assert.Nil(t, u.agentTaskByToolCall("a1"), "a refresh of the running list does not bring back a dismissed row")
+
+	u.applyRunningSubagentInfo(childSessionInfo{ChildSessionID: child, Name: "fast", Status: subagents.StatusRunning})
+	resumed := u.agentTaskByToolCall("a1")
+	require.NotNil(t, resumed, "a dismissed run that runs again gets its row back")
+	assert.Equal(t, subagents.StatusRunning, resumed.status)
+	assert.False(t, u.reapedAgentTasks.has("parent", "a1"))
 }
 
 // TestResumeKeyContinuesTheInterruptedAgent pins the strip's resume key:

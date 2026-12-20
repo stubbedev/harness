@@ -240,6 +240,13 @@ func (r *reapedDispatches) add(sessionID, toolCallID string) {
 	r.toolCallIDs[toolCallID] = struct{}{}
 }
 
+// forget drops a reaped dispatch of sessionID whose run is live again.
+func (r *reapedDispatches) forget(sessionID, toolCallID string) {
+	if r.sessionID == sessionID {
+		delete(r.toolCallIDs, toolCallID)
+	}
+}
+
 // has reports whether the dispatch of sessionID was reaped.
 func (r *reapedDispatches) has(sessionID, toolCallID string) bool {
 	if r.sessionID != sessionID {
@@ -312,11 +319,15 @@ func (m *UI) resetTasks() {
 }
 
 // loadAgentTasks rebuilds the task list from a session's persisted
-// messages. The strip shows ongoing work only: finished dispatches are
-// skipped, and unfinished ones count as running only while the session
-// is actually busy (a session killed mid-generation would otherwise
-// leave a ghost spinner, mirroring the chat's ghost-spinner guard).
+// messages. The strip shows ongoing work and runs that can be resumed:
+// finished dispatches are skipped, and unfinished ones count as running
+// only while the session is actually busy (a session killed mid-generation
+// would otherwise leave a ghost spinner, mirroring the chat's ghost-spinner
+// guard). A row the strip already settled is the last known status of its
+// run, which the transcript may not record (a cancel nothing collected), so
+// a rebuild of the same session keeps it as it stands.
 func (m *UI) loadAgentTasks(msgs []*message.Message, toolResults map[string]message.ToolResult) {
+	settledRows := m.settledAgentTasks()
 	m.resetTasks()
 	busy := m.isAgentBusy()
 	reported := reportBackgroundRuns(msgs)
@@ -337,26 +348,45 @@ func (m *UI) loadAgentTasks(msgs []*message.Message, toolResults map[string]mess
 			if m.reapedAgentTasks.has(m.currentSessionID(), tc.ID) {
 				continue
 			}
+			if task, ok := settledRows[tc.ID]; ok {
+				m.agentTasks = append(m.agentTasks, task)
+				continue
+			}
 			params, kind, decided := agent.DecodeAgentCall(tc)
 			if tc.Name == agent.AgentToolName && (!decided || kind != agent.AgentCallDispatch) {
 				continue
 			}
 			result, hasResult := toolResults[tc.ID]
+			task := &agentTask{
+				toolCallID:     tc.ID,
+				startedAt:      time.Unix(msg.CreatedAt, 0),
+				status:         subagents.StatusRunning,
+				background:     !params.Blocking,
+				dispatched:     hasResult,
+				description:    m.promptExcerpt(params.Prompt),
+				agentType:      dispatchAgentType(tc, params),
+				childSessionID: m.childSessionIDFor(msg.ID, tc.ID),
+			}
 			// A dispatch whose result is an error never ran, and its row is
 			// kept until dismissed: rebuilding the strip must keep that trace
 			// in place instead of showing the run as still under way.
 			if hasResult && result.IsError {
-				m.agentTasks = append(m.agentTasks, &agentTask{
-					toolCallID:     tc.ID,
-					startedAt:      time.Unix(msg.CreatedAt, 0),
-					endedAt:        time.Unix(msg.CreatedAt, 0),
-					status:         subagents.StatusFailed,
-					background:     !params.Blocking,
-					dispatched:     true,
-					description:    m.promptExcerpt(params.Prompt),
-					agentType:      dispatchAgentType(tc, params),
-					childSessionID: m.childSessionIDFor(msg.ID, tc.ID),
-				})
+				task.status = subagents.StatusFailed
+				task.endedAt = task.startedAt
+				m.agentTasks = append(m.agentTasks, task)
+				continue
+			}
+			// The run's reported status outranks the message it was
+			// dispatched from: a cancel or interrupt of the parent turn is
+			// what stops its background runs, so they settle inside a
+			// stopped message and keep their row to be resumed from.
+			if run, settled := reported.settled(result); settled {
+				if !run.status.IsResumable() {
+					continue
+				}
+				task.status = run.status
+				task.endedAt = run.reportedAt
+				m.agentTasks = append(m.agentTasks, task)
 				continue
 			}
 			stopped := msg.FinishReason() == message.FinishReasonCanceled ||
@@ -371,27 +401,21 @@ func (m *UI) loadAgentTasks(msgs []*message.Message, toolResults map[string]mess
 			if stopped || (params.Blocking && (hasResult || !busy)) {
 				continue
 			}
-			task := &agentTask{
-				toolCallID:     tc.ID,
-				startedAt:      time.Unix(msg.CreatedAt, 0),
-				status:         subagents.StatusRunning,
-				background:     !params.Blocking,
-				dispatched:     hasResult,
-				description:    m.promptExcerpt(params.Prompt),
-				agentType:      dispatchAgentType(tc, params),
-				childSessionID: m.childSessionIDFor(msg.ID, tc.ID),
-			}
-			if run, settled := reported.settled(result); settled {
-				if !run.status.IsResumable() {
-					continue
-				}
-				task.status = run.status
-				task.endedAt = run.reportedAt
-			}
 			m.agentTasks = append(m.agentTasks, task)
 		}
 	}
 	m.clampTaskCursor()
+}
+
+// settledAgentTasks indexes the strip's settled rows by dispatch.
+func (m *UI) settledAgentTasks() map[string]*agentTask {
+	settled := make(map[string]*agentTask, len(m.agentTasks))
+	for _, task := range m.agentTasks {
+		if !task.status.IsLive() {
+			settled[task.toolCallID] = task
+		}
+	}
+	return settled
 }
 
 type reportedRun struct {
@@ -712,7 +736,8 @@ func (m *UI) focusTranscript() {
 
 // applyRunningSubagentInfo merges live runtime info (name, start time,
 // status, tokens) into the matching task, registering a row for an interrupted
-// run the session's own history did not surface. A terminal status reaps the
+// run the session's own history did not surface. A dismissed run stays gone
+// until it runs again (a resume). A terminal status reaps the
 // task, except an interrupted one: that run keeps its row because it can be
 // continued, and its row is how the user gets back to it.
 func (m *UI) applyRunningSubagentInfo(info childSessionInfo) {
@@ -725,7 +750,11 @@ func (m *UI) applyRunningSubagentInfo(info childSessionInfo) {
 	}
 	task := m.agentTaskByToolCall(toolCallID)
 	if task == nil {
-		if !info.Status.IsResumable() {
+		reaped := m.reapedAgentTasks.has(m.currentSessionID(), toolCallID)
+		switch {
+		case reaped && info.Status.IsLive():
+			m.reapedAgentTasks.forget(m.currentSessionID(), toolCallID)
+		case reaped || !info.Status.IsResumable():
 			return
 		}
 		startedAt := info.StartedAt
