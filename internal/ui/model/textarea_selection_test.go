@@ -353,3 +353,19 @@ func TestEditorSelectionStepMatchesBinding(t *testing.T) {
 	require.True(t, key.Matches(editorSelectBackwardKey, u.textarea.KeyMap.SelectCharacterBackward))
 	require.True(t, key.Matches(editorSelectForwardKey, u.textarea.KeyMap.SelectCharacterForward))
 }
+
+func TestTextareaDragReleasedOutsideEndsTheSelection(t *testing.T) {
+	t.Parallel()
+
+	u := newSelectionTestUI()
+	u.textarea.InsertString("hello world")
+
+	origin := u.editorContentOrigin()
+	start := tea.Mouse{X: origin.X + 2, Y: origin.Y, Button: uv.MouseLeft}
+	_, _ = u.Update(tea.MouseClickMsg(start))
+	outside := tea.Mouse{X: origin.X + 2 + 7, Y: u.layout.main.Min.Y + 1, Button: uv.MouseLeft}
+	_, _ = u.Update(tea.MouseReleaseMsg(outside))
+
+	require.False(t, u.textareaMouseSelecting)
+	require.True(t, u.textarea.HasSelection())
+}

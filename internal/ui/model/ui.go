@@ -1898,7 +1898,6 @@ func (m *UI) handleMouseMsg(msg tea.Msg) ([]tea.Cmd, bool) {
 
 		// End any in-progress textarea mouse selection.
 		if m.textareaMouseSelecting {
-			m.textareaMouseSelecting = false
 			m.forwardMouseToTextarea(msg)
 			return cmds, true
 		}
@@ -3683,13 +3682,17 @@ func (m *UI) forwardMouseToTextarea(msg tea.MouseMsg) bool {
 
 	// The textarea occupies its own height starting at the origin.
 	area := image.Rectangle{Min: origin, Max: origin.Add(image.Pt(m.layout.editor.Dx(), m.textarea.Height()))}
-	if !image.Pt(mouse.X, mouse.Y).In(area) {
-		return false
+	point := image.Pt(mouse.X, mouse.Y)
+	if !point.In(area) {
+		if _, click := msg.(tea.MouseClickMsg); click || !m.textareaMouseSelecting {
+			return false
+		}
+		point = clampToRect(point, area)
 	}
 
 	rel := tea.Mouse{
-		X:      mouse.X - origin.X,
-		Y:      mouse.Y - origin.Y,
+		X:      point.X - origin.X,
+		Y:      point.Y - origin.Y,
 		Button: mouse.Button,
 		Mod:    mouse.Mod,
 	}
@@ -5693,4 +5696,8 @@ func (m *UI) runExtensionCommand(name, commandID string, args map[string]string)
 type extensionCommandExpandedMsg struct {
 	Name   string
 	Prompt string
+}
+
+func clampToRect(p image.Point, r image.Rectangle) image.Point {
+	return image.Pt(min(max(p.X, r.Min.X), r.Max.X-1), min(max(p.Y, r.Min.Y), r.Max.Y-1))
 }
