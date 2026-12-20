@@ -276,9 +276,24 @@ func (r *backgroundRun) setSpec(spec dispatchSpec) {
 // resumable reports whether the run stopped without finishing and can be
 // continued in its child session.
 func (r *backgroundRun) resumable() bool {
+	_, ok := r.resumableRun()
+	return ok
+}
+
+// resumableRun describes the run when it can be continued.
+func (r *backgroundRun) resumableRun() (ResumableRun, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.spec.resumable && r.status.IsResumable()
+	if !r.spec.resumable || !r.status.IsResumable() {
+		return ResumableRun{}, false
+	}
+	return ResumableRun{
+		ChildSessionID: r.childSession,
+		Name:           r.agentName,
+		Color:          r.spec.color,
+		Model:          r.spec.model,
+		Status:         r.status,
+	}, true
 }
 
 // finished reports whether the run is over, without taking anything.

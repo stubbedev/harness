@@ -290,3 +290,36 @@ func TestResumeInterruptedContinuesAndAnnounces(t *testing.T) {
 	assert.Empty(t, env.coord.subagentRuns.inbox.drain(env.parent.ID),
 		"an agent this process already resumed is not resumed again")
 }
+
+func TestRecoverSubagentsReportsRunsThatCanBeContinued(t *testing.T) {
+	t.Parallel()
+	coord := newCoordinatorForTest(&coordinator{})
+	spec := dispatchSpec{agentType: "task", color: "blue", model: "m", resumable: true}
+	for _, tc := range []struct {
+		child     string
+		status    subagents.RunStatus
+		resumable bool
+	}{
+		{"cancelled", subagents.StatusCancelled, true},
+		{"failed", subagents.StatusFailed, true},
+		{"completed", subagents.StatusCompleted, true},
+		{"running", subagents.StatusRunning, true},
+		{"isolated", subagents.StatusCancelled, false},
+	} {
+		run, _ := coord.subagentRuns.registerBackground("parent", tc.child, "task", func() {})
+		s := spec
+		s.resumable = tc.resumable
+		run.setSpec(s)
+		if tc.status.IsTerminal() {
+			run.finish(tc.status, fantasy.NewTextResponse(""))
+		}
+	}
+	coord.subagentRuns.registerBackground("other", "foreign", "task", func() {})
+
+	got := coord.RecoverSubagents(t.Context(), "parent")
+
+	require.Equal(t, []ResumableRun{
+		{ChildSessionID: "cancelled", Name: "task", Color: "blue", Model: "m", Status: subagents.StatusCancelled},
+		{ChildSessionID: "failed", Name: "task", Color: "blue", Model: "m", Status: subagents.StatusFailed},
+	}, got)
+}

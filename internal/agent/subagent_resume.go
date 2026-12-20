@@ -67,11 +67,30 @@ func (c *coordinator) ResumeSubagent(ctx context.Context, childSessionID, reason
 	return c.resumeRun(ctx, run, reason, false)
 }
 
+// ResumableRun is a session's sub-agent run that stopped without finishing
+// and can be continued in its own child session.
+type ResumableRun struct {
+	ChildSessionID string
+	Name           string
+	Color          string
+	Model          string
+	Status         subagents.RunStatus
+}
+
 // RecoverSubagents implements Coordinator: it reads the dispatches a session's
 // transcript records and keeps the interrupted ones, so a frontend starting
-// after they died still shows them.
-func (c *coordinator) RecoverSubagents(ctx context.Context, sessionID string) {
+// after they died still shows them, and reports every run of the session that
+// can be continued with the status it stopped in. A run that completed is
+// never reported.
+func (c *coordinator) RecoverSubagents(ctx context.Context, sessionID string) []ResumableRun {
 	c.hydrateSubagentRuns(ctx, sessionID)
+	var stopped []ResumableRun
+	for _, run := range c.subagentRuns.runsOf(sessionID) {
+		if r, ok := run.resumableRun(); ok {
+			stopped = append(stopped, r)
+		}
+	}
+	return stopped
 }
 
 // resumeRun starts a new turn in a finished child run's own session. auto

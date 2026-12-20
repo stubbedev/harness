@@ -1459,6 +1459,25 @@ func TestRebuildKeepsARunTheStripSettled(t *testing.T) {
 	assert.Equal(t, subagents.StatusCancelled, task.status)
 }
 
+func TestRunningListSettlesAStoppedRunInsteadOfReapingIt(t *testing.T) {
+	t.Parallel()
+	u := newTestUI()
+	u.state = uiChat
+	u.com.Workspace = &testWorkspace{cfg: &config.Config{}}
+	u.session = &session.Session{ID: "s1"}
+
+	loadTranscriptTasks(u, dispatchTranscript(t, message.FinishReasonToolUse, subagents.StatusRunning))
+	require.Equal(t, subagents.StatusRunning, u.agentTaskByToolCall("a1").status)
+
+	u.handleTaskMsg(runningSubagentsMsg{forSession: "s1", list: []workspace.RunningSubagentInfo{
+		{ChildSessionID: u.childSessionIDFor("m1", "a1"), Status: subagents.StatusCancelled},
+	}})
+
+	task := u.agentTaskByToolCall("a1")
+	require.NotNil(t, task, "a run the list reports cancelled keeps its row")
+	assert.Equal(t, subagents.StatusCancelled, task.status)
+}
+
 func TestStoppedTurnKeepsItsReportedRuns(t *testing.T) {
 	t.Parallel()
 	for _, finish := range []message.FinishReason{message.FinishReasonCanceled, message.FinishReasonInterrupted} {

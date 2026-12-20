@@ -110,8 +110,9 @@ type Coordinator interface {
 	ResumeSubagent(ctx context.Context, childSessionID, reason string) error
 	// RecoverSubagents registers the interrupted dispatches a session's
 	// transcript records, so a process that starts after they died can
-	// still show and continue them.
-	RecoverSubagents(ctx context.Context, sessionID string)
+	// still show and continue them, and reports every run of the session
+	// that stopped without finishing and can be continued.
+	RecoverSubagents(ctx context.Context, sessionID string) []ResumableRun
 	// RunningJobs reports a session's background shell jobs oldest
 	// first, terminal ones included: a status viewer keeps a row only
 	// while the job runs and needs the terminal state to reap it.

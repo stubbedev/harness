@@ -75,7 +75,9 @@ func (c *blockingCoordinator) ResumeSubagent(context.Context, string, string) er
 	return nil
 }
 
-func (c *blockingCoordinator) RecoverSubagents(context.Context, string) {}
+func (c *blockingCoordinator) RecoverSubagents(context.Context, string) []agent.ResumableRun {
+	return nil
+}
 
 func (c *blockingCoordinator) RunningJobs(string) []agent.JobInfo { return nil }
 

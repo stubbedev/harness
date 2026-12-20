@@ -8,9 +8,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/stubbedev/harness/internal/agent"
 	"github.com/stubbedev/harness/internal/app"
 	"github.com/stubbedev/harness/internal/catalog"
 	"github.com/stubbedev/harness/internal/config"
@@ -216,6 +218,54 @@ func TestAppWorkspace_RunningSubagents_TokenEnrichment(t *testing.T) {
 	require.Equal(t, int64(200), byID["child-tok"].CompletionTokens)
 	require.Zero(t, byID["child-nosession"].PromptTokens)
 	require.Zero(t, byID["child-nosession"].CompletionTokens)
+}
+
+// stubRecoverCoordinator reports a fixed set of runs that stopped without
+// finishing. Only RecoverSubagents is reached; the embedded nil Coordinator
+// satisfies the rest of the interface.
+type stubRecoverCoordinator struct {
+	agent.Coordinator
+	stopped []agent.ResumableRun
+}
+
+func (s stubRecoverCoordinator) RecoverSubagents(context.Context, string) []agent.ResumableRun {
+	return s.stopped
+}
+
+func TestAppWorkspace_RunningSubagents_IncludesStoppedRuns(t *testing.T) {
+	t.Parallel()
+
+	rt := subagents.NewRuntime()
+	t.Cleanup(rt.Shutdown)
+	rt.Register("parent-1", "child-live", "agent-live", "blue", "")
+	rt.RegisterInterrupted("parent-1", "child-recovered", "agent-rec", "red", "", time.Unix(50, 0))
+
+	w := &AppWorkspace{
+		app: &app.App{
+			SubagentRuntime: rt,
+			AgentCoordinator: stubRecoverCoordinator{stopped: []agent.ResumableRun{
+				{ChildSessionID: "child-recovered", Name: "agent-rec", Color: "red", Status: subagents.StatusInterrupted},
+				{ChildSessionID: "child-cancelled", Name: "agent-x", Color: "green", Model: "m", Status: subagents.StatusCancelled},
+			}},
+			Sessions: &stubSessionService{sessions: map[string]session.Session{
+				"child-cancelled": {ID: "child-cancelled", ParentSessionID: "parent-1", CreatedAt: 100, PromptTokens: 7},
+			}},
+		},
+		store: config.NewTestStore(&config.Config{}),
+	}
+
+	got := w.RunningSubagents("parent-1")
+	require.Len(t, got, 3, "a run the runtime lists is reported once")
+	require.Equal(t, RunningSubagentInfo{
+		ChildSessionID:  "child-cancelled",
+		ParentSessionID: "parent-1",
+		Name:            "agent-x",
+		Color:           "green",
+		Model:           "m",
+		Status:          subagents.StatusCancelled,
+		StartedAt:       time.Unix(100, 0),
+		PromptTokens:    7,
+	}, got[2])
 }
 
 // TestAppWorkspace_CancelSubagent_NilCoordinator verifies that calling

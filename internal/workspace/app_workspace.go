@@ -468,9 +468,12 @@ func (w *AppWorkspace) ActiveSubagents() []SubagentInfo {
 // wedged database cannot park a refresh goroutine forever.
 const runningSubagentsEnrichTimeout = 5 * time.Second
 
-// RunningSubagents returns info about all subagent sessions currently running
-// under the given parentSessionID, enriched with token counts from the session
-// service where available. Returns nil when SubagentRuntime is nil.
+// RunningSubagents returns info about the subagent sessions of
+// parentSessionID that are running, or that stopped without finishing and
+// can be continued, enriched with token counts from the session service
+// where available. A stopped run reports the status it stopped in, so a
+// frontend that missed its terminal event still keeps it resumable. Returns
+// nil when SubagentRuntime is nil.
 func (w *AppWorkspace) RunningSubagents(parentSessionID string) []RunningSubagentInfo {
 	if w.app.SubagentRuntime == nil {
 		return nil
@@ -478,13 +481,14 @@ func (w *AppWorkspace) RunningSubagents(parentSessionID string) []RunningSubagen
 	// A process that starts after sub-agents died has no record of them;
 	// the session's transcript does. Registering the interrupted ones first
 	// is what puts their rows (and their handles) back.
+	var stopped []agent.ResumableRun
 	if w.app.AgentCoordinator != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), runningSubagentsEnrichTimeout)
-		w.app.AgentCoordinator.RecoverSubagents(ctx, parentSessionID)
+		stopped = w.app.AgentCoordinator.RecoverSubagents(ctx, parentSessionID)
 		cancel()
 	}
 	entries := w.app.SubagentRuntime.List(parentSessionID)
-	if len(entries) == 0 {
+	if len(entries) == 0 && len(stopped) == 0 {
 		return nil
 	}
 
@@ -498,21 +502,23 @@ func (w *AppWorkspace) RunningSubagents(parentSessionID string) []RunningSubagen
 	// context (it is called from tea.Cmd closures that have none to give), and
 	// token counts are decoration — a slow or wedged query must degrade to
 	// zero counts rather than pin the refresh goroutine indefinitely.
-	tokensByID := make(map[string]session.Session)
+	children := make(map[string]session.Session)
 	if w.app.Sessions != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), runningSubagentsEnrichTimeout)
-		children, err := w.app.Sessions.ListChildSessions(ctx, parentSessionID)
+		list, err := w.app.Sessions.ListChildSessions(ctx, parentSessionID)
 		cancel()
 		if err == nil {
-			for _, child := range children {
-				tokensByID[child.ID] = child
+			for _, child := range list {
+				children[child.ID] = child
 			}
 		}
 	}
 
-	result := make([]RunningSubagentInfo, len(entries))
-	for i, e := range entries {
-		info := RunningSubagentInfo{
+	result := make([]RunningSubagentInfo, 0, len(entries)+len(stopped))
+	listed := make(map[string]bool, len(entries))
+	for _, e := range entries {
+		listed[e.ChildSessionID] = true
+		result = append(result, withTokens(RunningSubagentInfo{
 			ChildSessionID:  e.ChildSessionID,
 			ParentSessionID: e.ParentSessionID,
 			Name:            e.Name,
@@ -520,14 +526,37 @@ func (w *AppWorkspace) RunningSubagents(parentSessionID string) []RunningSubagen
 			Model:           e.Model,
 			Status:          e.Status,
 			StartedAt:       e.StartedAt,
+		}, children))
+	}
+	// A stopped run has no runtime entry to say when it began; its child
+	// session was created as it was dispatched.
+	for _, run := range stopped {
+		if listed[run.ChildSessionID] {
+			continue
 		}
-		if sess, ok := tokensByID[e.ChildSessionID]; ok {
-			info.PromptTokens = sess.PromptTokens
-			info.CompletionTokens = sess.CompletionTokens
+		info := RunningSubagentInfo{
+			ChildSessionID:  run.ChildSessionID,
+			ParentSessionID: parentSessionID,
+			Name:            run.Name,
+			Color:           run.Color,
+			Model:           run.Model,
+			Status:          run.Status,
 		}
-		result[i] = info
+		if child, ok := children[run.ChildSessionID]; ok {
+			info.StartedAt = time.Unix(child.CreatedAt, 0)
+		}
+		result = append(result, withTokens(info, children))
 	}
 	return result
+}
+
+// withTokens adds the token counts of info's child session, when known.
+func withTokens(info RunningSubagentInfo, children map[string]session.Session) RunningSubagentInfo {
+	if child, ok := children[info.ChildSessionID]; ok {
+		info.PromptTokens = child.PromptTokens
+		info.CompletionTokens = child.CompletionTokens
+	}
+	return info
 }
 
 // RunningJobs returns the background shell jobs the session started, oldest

@@ -225,7 +225,9 @@ func (c *scriptedCoordinator) UpdateModels(context.Context) error               
 func (c *scriptedCoordinator) GenerateTitle(context.Context, string, string)        {}
 func (c *scriptedCoordinator) SteerSubagent(context.Context, string, string) error  { return nil }
 func (c *scriptedCoordinator) ResumeSubagent(context.Context, string, string) error { return nil }
-func (c *scriptedCoordinator) RecoverSubagents(context.Context, string)             {}
+func (c *scriptedCoordinator) RecoverSubagents(context.Context, string) []agent.ResumableRun {
+	return nil
+}
 
 // agentE2EHarness extends the SSE harness with a scripted coordinator
 // wired into the workspace's embedded app.App, so POST /agent drives a
