@@ -2,6 +2,7 @@ package model
 
 import (
 	"context"
+	"errors"
 	"io/fs"
 	"log/slog"
 	"path/filepath"
@@ -102,12 +103,16 @@ type gitDirs struct {
 	commonDir string
 }
 
-var gitWatch = &gitWatcher{
-	changed:  make(chan struct{}, 1),
-	retarget: make(chan struct{}, 1),
-	poke:     make(chan struct{}, 1),
-	resolved: make(chan gitDirs, 1),
-	done:     make(chan struct{}, 1),
+var gitWatch = newGitWatcher()
+
+func newGitWatcher() *gitWatcher {
+	return &gitWatcher{
+		changed:  make(chan struct{}, 1),
+		retarget: make(chan struct{}, 1),
+		poke:     make(chan struct{}, 1),
+		resolved: make(chan gitDirs, 1),
+		done:     make(chan struct{}, 1),
+	}
 }
 
 // status returns the cached summary for dir, adopting dir as the
@@ -186,7 +191,10 @@ func (w *gitWatcher) run() {
 		events = w.watcher.Events()
 		errs = w.watcher.Errors()
 	}
+	w.loop(events, errs)
+}
 
+func (w *gitWatcher) loop(events <-chan fsd.Event, errs <-chan error) {
 	debounce := time.NewTimer(time.Hour)
 	if !debounce.Stop() {
 		<-debounce.C
@@ -261,6 +269,13 @@ func (w *gitWatcher) run() {
 				errs = nil
 				continue
 			}
+			if errors.Is(err, fsd.ErrOverflow) {
+				// Dropped events may have hidden a change, so the
+				// cached summary can no longer be trusted.
+				w.quiet = false
+				schedule()
+				continue
+			}
 			slog.Debug("Git segment: watch error", "error", err)
 		case <-debounce.C:
 			debounced = false
@@ -315,7 +330,7 @@ func (w *gitWatcher) applyWatches(gitDir, commonDir string) {
 		return
 	}
 	for _, d := range w.watchDirs {
-		_ = w.watcher.Remove(gitWatchPattern(d))
+		_ = w.watcher.Remove(fsd.Literal(d) + "/*")
 	}
 	w.watchDirs = w.watchDirs[:0]
 	seen := make(map[string]bool)
@@ -342,27 +357,12 @@ func (w *gitWatcher) applyWatches(gitDir, commonDir string) {
 }
 
 func (w *gitWatcher) addWatch(dir string) {
-	if err := w.watcher.Add(gitWatchPattern(dir)); err != nil {
+	if err := w.watcher.Add(fsd.Literal(dir) + "/*"); err != nil {
 		// An unwatchable repo still gets pokes and the backstop.
 		slog.Debug("Git segment: cannot watch directory", "dir", dir, "error", err)
 		return
 	}
 	w.watchDirs = append(w.watchDirs, dir)
-}
-
-// gitWatchPattern returns the fsd pattern matching the direct children
-// of dir. A literal directory path would recurse into git objects; only
-// the files alongside HEAD and the refs entries matter here.
-func gitWatchPattern(dir string) string {
-	var b strings.Builder
-	for _, r := range filepath.ToSlash(dir) {
-		if strings.ContainsRune(`\*?[]{}`, r) {
-			b.WriteByte('\\')
-		}
-		b.WriteRune(r)
-	}
-	b.WriteString("/*")
-	return b.String()
 }
 
 // hasToolResult reports whether a message carries any finished tool

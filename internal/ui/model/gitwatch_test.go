@@ -148,11 +148,69 @@ func TestGitWatcherReactive(t *testing.T) {
 	await("feature")
 }
 
-func TestGitWatchPattern(t *testing.T) {
+// TestGitWatcherWatchesMetacharacterPaths covers the watch patterns: a
+// git directory whose path holds glob metacharacters must still be
+// watched, and only its direct children, never the object store below.
+func TestGitWatcherWatchesMetacharacterPaths(t *testing.T) {
 	t.Parallel()
 
-	require.Equal(t, "/tmp/repo/.git/*", gitWatchPattern("/tmp/repo/.git"))
-	require.Equal(t, `/tmp/a\[b\]\{c\}/*`, gitWatchPattern("/tmp/a[b]{c}"))
+	fw, err := fsd.New()
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, fw.Close()) })
+	w := &gitWatcher{watcher: fw}
+
+	gitDir := filepath.Join(t.TempDir(), "a[b]{c}", ".git")
+	require.NoError(t, os.MkdirAll(filepath.Join(gitDir, "refs", "heads"), 0o755))
+	require.NoError(t, os.MkdirAll(filepath.Join(gitDir, "objects", "ab"), 0o755))
+	w.applyWatches(gitDir, gitDir)
+	require.Equal(t, []string{
+		gitDir,
+		filepath.Join(gitDir, "refs"),
+		filepath.Join(gitDir, "refs", "heads"),
+	}, w.watchDirs)
+
+	require.NoError(t, os.WriteFile(filepath.Join(gitDir, "objects", "ab", "cd"), nil, 0o644))
+	head := filepath.Join(gitDir, "HEAD")
+	require.NoError(t, os.WriteFile(head, []byte("ref: refs/heads/main\n"), 0o644))
+	timeout := time.After(10 * time.Second)
+	for {
+		select {
+		case ev := <-fw.Events():
+			require.NotContains(t, ev.Path, "objects")
+			if ev.Path == head {
+				return
+			}
+		case <-timeout:
+			t.Fatal("no event for HEAD")
+		}
+	}
+}
+
+// TestGitWatcherOverflowRefreshes covers a watcher that fell behind:
+// fsd drops events past its buffer and reports ErrOverflow instead, so
+// the overflow itself must trigger a refresh. The test watcher has no
+// filesystem watch and the backstop is far off, so only the overflow
+// can surface the new file in time.
+func TestGitWatcherOverflowRefreshes(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	runGit(t, dir, "init", "-b", "main")
+	w := newGitWatcher()
+	w.started.Do(func() {})
+	errs := make(chan error, 1)
+	go w.loop(nil, errs)
+
+	require.Empty(t, w.status(dir))
+	require.Eventually(t, func() bool {
+		return strings.Contains(w.status(dir), "main")
+	}, 10*time.Second, 50*time.Millisecond)
+
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "a.txt"), nil, 0o644))
+	errs <- fsd.ErrOverflow
+	require.Eventually(t, func() bool {
+		return strings.Contains(w.status(dir), "?1")
+	}, gitWatchBackstop/2, 50*time.Millisecond, "overflow did not refresh %q", w.status(dir))
 }
 
 // TestGitWatcherApplyWatches covers the capped watch list and dynamic
