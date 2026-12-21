@@ -42,7 +42,7 @@
           );
         };
 
-        vendorHash = "sha256-biu3Ae6CBErzoZF6pFGOAP2DX9q38Il0VZlZtm17f18=";
+        vendorHash = "sha256-Y9Kc4u9URS6Knbtnahu1Nu8aY7EpUbe8sFbLfUeQYf0=";
 
         # Only the root command. Without this every main package in the tree is
         # installed, which puts internal/ui/logo/example on PATH as `example`.
