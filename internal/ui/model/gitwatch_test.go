@@ -2,6 +2,7 @@ package model
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"github.com/stubbedev/fsd"
 )
 
 // runGit runs git in dir, failing the test on error.
@@ -144,4 +146,39 @@ func TestGitWatcherReactive(t *testing.T) {
 	await(strings.TrimSpace(string(out)))
 	runGit(t, dir, "checkout", "feature")
 	await("feature")
+}
+
+func TestGitWatchPattern(t *testing.T) {
+	t.Parallel()
+
+	require.Equal(t, "/tmp/repo/.git/*", gitWatchPattern("/tmp/repo/.git"))
+	require.Equal(t, `/tmp/a\[b\]\{c\}/*`, gitWatchPattern("/tmp/a[b]{c}"))
+}
+
+// TestGitWatcherApplyWatches covers the capped watch list and dynamic
+// swap: retargeting replaces the old patterns instead of accumulating
+// them.
+func TestGitWatcherApplyWatches(t *testing.T) {
+	t.Parallel()
+
+	fw, err := fsd.New()
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, fw.Close()) })
+	w := &gitWatcher{watcher: fw}
+
+	gitDir := filepath.Join(t.TempDir(), ".git")
+	require.NoError(t, os.MkdirAll(filepath.Join(gitDir, "refs", "heads"), 0o755))
+	for i := range gitWatchMaxWatchDirs + 8 {
+		require.NoError(t, os.Mkdir(filepath.Join(gitDir, "refs", "heads", fmt.Sprintf("b%d", i)), 0o755))
+	}
+	w.applyWatches(gitDir, gitDir)
+	require.Len(t, w.watchDirs, gitWatchMaxWatchDirs)
+
+	nextDir := filepath.Join(t.TempDir(), ".git")
+	require.NoError(t, os.MkdirAll(filepath.Join(nextDir, "refs", "heads"), 0o755))
+	w.applyWatches(nextDir, nextDir)
+	require.NotEmpty(t, w.watchDirs)
+	for _, dir := range w.watchDirs {
+		require.True(t, strings.HasPrefix(dir, nextDir), "stale watch dir %q", dir)
+	}
 }

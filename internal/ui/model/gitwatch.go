@@ -7,10 +7,11 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
-	"github.com/fsnotify/fsnotify"
+	"github.com/stubbedev/fsd"
 	"github.com/stubbedev/harness/internal/crash"
 	"github.com/stubbedev/harness/internal/message"
 )
@@ -81,11 +82,11 @@ type gitWatcher struct {
 	done     chan struct{}
 	started  sync.Once
 
-	fw        *fsnotify.Watcher
+	watcher   *fsd.Watcher
 	watchDirs []string
 	target    string
 	resolving bool
-	updating  bool
+	updating  atomic.Bool
 	dirty     bool
 	// quiet and backoff drive the backstop: quiet means no filesystem
 	// event or poke arrived since the previous backstop fire, so the
@@ -152,18 +153,26 @@ func (w *gitWatcher) pokeSoon() {
 	}
 }
 
-// start lazily creates the fsnotify watcher and the run goroutine, so
+// start lazily creates the fsd watcher and the run goroutine, so
 // processes that never draw the header (tests, non-TUI commands) pay
 // nothing.
 func (w *gitWatcher) start() {
 	w.started.Do(func() {
-		fw, err := fsnotify.NewWatcher()
+		watcher, err := fsd.New(
+			fsd.WithKinds(fsd.Create, fsd.Modify, fsd.Delete),
+			fsd.WithDebounce(gitWatchDebounce),
+			fsd.WithFilter(func(fsd.Event) bool {
+				// git status opportunistically rewrites the index;
+				// drop its own writes before they can re-trigger.
+				return !w.updating.Load()
+			}),
+		)
 		if err != nil {
 			// Watching is an optimization; pokes and the backstop
 			// timer keep the segment correct without it.
 			slog.Debug("Git segment: filesystem watching unavailable, falling back to periodic refresh", "error", err)
 		}
-		w.fw = fw
+		w.watcher = watcher
 		crash.Go("ui.gitwatch", w.run)
 	})
 }
@@ -171,11 +180,11 @@ func (w *gitWatcher) start() {
 // run is the watcher's event loop. It owns every field it touches; the
 // outside world only ever sends on the buffered channels.
 func (w *gitWatcher) run() {
-	var events <-chan fsnotify.Event
+	var events <-chan fsd.Event
 	var errs <-chan error
-	if w.fw != nil {
-		events = w.fw.Events
-		errs = w.fw.Errors
+	if w.watcher != nil {
+		events = w.watcher.Events()
+		errs = w.watcher.Errors()
 	}
 
 	debounce := time.NewTimer(time.Hour)
@@ -208,7 +217,7 @@ func (w *gitWatcher) run() {
 			}
 			w.target = dir
 			w.quiet = false
-			if w.fw != nil && !w.resolving {
+			if w.watcher != nil && !w.resolving {
 				w.resolving = true
 				go func() { w.resolved <- resolveGitDirs(dir) }()
 			}
@@ -235,15 +244,12 @@ func (w *gitWatcher) run() {
 			w.quiet = true
 			tick.Reset(w.backoff)
 			schedule()
-		case ev, ok := <-events:
+		case _, ok := <-events:
 			if !ok {
 				events = nil
 				continue
 			}
-			if ev.Has(fsnotify.Chmod) {
-				continue
-			}
-			if w.updating {
+			if w.updating.Load() {
 				// Most likely our own git status rewriting the
 				// index; see the type comment.
 				continue
@@ -258,18 +264,18 @@ func (w *gitWatcher) run() {
 			slog.Debug("Git segment: watch error", "error", err)
 		case <-debounce.C:
 			debounced = false
-			if w.updating || w.target == "" {
+			if w.updating.Load() || w.target == "" {
 				continue
 			}
 			w.dirty = false
-			w.updating = true
+			w.updating.Store(true)
 			go func(dir string) {
 				info := collectGitInfo(dir)
 				w.store(dir, info)
 				w.done <- struct{}{}
 			}(w.target)
 		case <-w.done:
-			w.updating = false
+			w.updating.Store(false)
 			if w.dirty {
 				schedule()
 			}
@@ -305,11 +311,11 @@ func (w *gitWatcher) store(dir, info string) {
 // directory roots see HEAD, index and packed-refs writes, the refs trees
 // (tiny by construction) see branch tip updates.
 func (w *gitWatcher) applyWatches(gitDir, commonDir string) {
-	if w.fw == nil {
+	if w.watcher == nil {
 		return
 	}
 	for _, d := range w.watchDirs {
-		_ = w.fw.Remove(d)
+		_ = w.watcher.Remove(gitWatchPattern(d))
 	}
 	w.watchDirs = w.watchDirs[:0]
 	seen := make(map[string]bool)
@@ -336,12 +342,27 @@ func (w *gitWatcher) applyWatches(gitDir, commonDir string) {
 }
 
 func (w *gitWatcher) addWatch(dir string) {
-	if err := w.fw.Add(dir); err != nil {
+	if err := w.watcher.Add(gitWatchPattern(dir)); err != nil {
 		// An unwatchable repo still gets pokes and the backstop.
 		slog.Debug("Git segment: cannot watch directory", "dir", dir, "error", err)
 		return
 	}
 	w.watchDirs = append(w.watchDirs, dir)
+}
+
+// gitWatchPattern returns the fsd pattern matching the direct children
+// of dir. A literal directory path would recurse into git objects; only
+// the files alongside HEAD and the refs entries matter here.
+func gitWatchPattern(dir string) string {
+	var b strings.Builder
+	for _, r := range filepath.ToSlash(dir) {
+		if strings.ContainsRune(`\*?[]{}`, r) {
+			b.WriteByte('\\')
+		}
+		b.WriteRune(r)
+	}
+	b.WriteString("/*")
+	return b.String()
 }
 
 // hasToolResult reports whether a message carries any finished tool
