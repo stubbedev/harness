@@ -53,7 +53,7 @@ require (
 	github.com/sourcegraph/jsonrpc2 v0.2.3
 	github.com/spf13/cobra v1.10.2
 	github.com/stretchr/testify v1.12.1
-	github.com/stubbedev/fsd v0.0.0-20261221185545-de9c7ed451b0
+	github.com/stubbedev/fsd v0.0.0-20261222065444-c5217b0c5b33
 	github.com/swaggo/http-swagger/v2 v2.0.2
 	github.com/swaggo/swag v1.16.6
 	github.com/tidwall/gjson v1.20.7
