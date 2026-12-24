@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"strings"
 	"testing"
-	"unsafe"
 
 	"charm.land/fantasy"
 	"github.com/stretchr/testify/assert"
@@ -15,6 +14,7 @@ import (
 	"github.com/stubbedev/harness/internal/config"
 	"github.com/stubbedev/harness/internal/message"
 	"github.com/stubbedev/harness/internal/session"
+	memory "github.com/stubbedev/memory-go"
 )
 
 // compactionAgent is a session agent over a window of the given size,
@@ -589,7 +589,8 @@ func TestMaintainContextCountsWithTheTurnEstimator(t *testing.T) {
 
 	estimator.mu.Lock()
 	defer estimator.mu.Unlock()
-	require.Contains(t, estimator.prev, stringIdentity{data: unsafe.StringData(content), n: len(content)},
+	_, counted := estimator.prev[memory.IdentityOf(content)]
+	require.True(t, counted,
 		"the pass reads the rows already decoded and counts them with the estimator it was handed")
 }
 

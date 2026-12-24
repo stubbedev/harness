@@ -8,7 +8,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-	"unsafe"
 
 	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/require"
@@ -16,6 +15,7 @@ import (
 	"github.com/stubbedev/harness/internal/message"
 	"github.com/stubbedev/harness/internal/ui/common"
 	"github.com/stubbedev/harness/internal/ui/styles"
+	memory "github.com/stubbedev/memory-go"
 )
 
 // TestAssistantMessageItemExpandable guards the Expandable contract on
@@ -177,14 +177,14 @@ func TestAssistantStreamingRenderReusesTheStableSide(t *testing.T) {
 	}
 	require.NotEmpty(t, item.prefixedStable.out,
 		"a multi-paragraph answer must keep a prefixed stable side")
-	stablePtr := unsafe.StringData(item.prefixedStable.out)
+	stable := memory.IdentityOf(item.prefixedStable.out)
 
 	for step := range 20 {
 		msg.AppendContent(fmt.Sprintf("tok%d ", step))
 		item.SetMessage(msg)
 		got := item.Render(width)
 
-		require.Same(t, stablePtr, unsafe.StringData(item.prefixedStable.out),
+		require.True(t, stable == memory.IdentityOf(item.prefixedStable.out),
 			"flush %d must reuse the cached stable side", step)
 		require.Contains(t, got, "Paragraph 0",
 			"flush %d dropped the answer's stable side", step)

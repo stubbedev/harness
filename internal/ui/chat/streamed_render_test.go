@@ -4,12 +4,12 @@ import (
 	"fmt"
 	"strings"
 	"testing"
-	"unsafe"
 
 	"github.com/stretchr/testify/require"
 	"github.com/stubbedev/harness/internal/message"
 	"github.com/stubbedev/harness/internal/ui/common"
 	"github.com/stubbedev/harness/internal/ui/styles"
+	memory "github.com/stubbedev/memory-go"
 )
 
 func gluedReference(prefix, trail string) string {
@@ -88,7 +88,7 @@ func TestStreamingMarkdownPrefixIsAViewOfTheCache(t *testing.T) {
 		}
 		advanced++
 		require.Equal(t, cached, got.prefix)
-		require.Same(t, unsafe.StringData(cached), unsafe.StringData(got.prefix),
+		require.True(t, memory.IdentityOf(cached) == memory.IdentityOf(got.prefix),
 			"the stable prefix must be handed out without copying it")
 	}
 	require.Positive(t, advanced)

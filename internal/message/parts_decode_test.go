@@ -5,10 +5,11 @@ import (
 	"fmt"
 	"strings"
 	"testing"
-	"unsafe"
 
 	"charm.land/fantasy/providers/openai"
 	"github.com/stretchr/testify/require"
+
+	memory "github.com/stubbedev/memory-go"
 )
 
 func legacyDecode[T ContentPart](t *testing.T, raw json.RawMessage) ContentPart {
@@ -154,11 +155,11 @@ func TestListReusesDecodedPartsOfUnchangedRows(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, first, second)
 	a, b := toolResultContent(t, first[0]), toolResultContent(t, second[0])
-	require.Same(t, unsafe.StringData(a), unsafe.StringData(b), "an unchanged row is not decoded again")
+	require.True(t, memory.IdentityOf(a) == memory.IdentityOf(b), "an unchanged row is not decoded again")
 
 	got, err := svc.Get(t.Context(), created.ID)
 	require.NoError(t, err)
-	require.Same(t, unsafe.StringData(a), unsafe.StringData(toolResultContent(t, got)))
+	require.True(t, memory.IdentityOf(a) == memory.IdentityOf(toolResultContent(t, got)))
 }
 
 func TestListSeesEveryUpdateWithinOneSecond(t *testing.T) {

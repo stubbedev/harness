@@ -8,9 +8,9 @@ import (
 	"slices"
 	"sync"
 	"unicode/utf8"
-	"unsafe"
 
 	"charm.land/fantasy"
+	memory "github.com/stubbedev/memory-go"
 	"github.com/tiktoken-go/tokenizer"
 )
 
@@ -73,17 +73,6 @@ func estimateMessageTokensWith(count func(string) int64, messages []fantasy.Mess
 	return tokens
 }
 
-// stringIdentity names a string by where its bytes live rather than by
-// what they say. Strings are immutable, so two strings with the same
-// data pointer and length are the same text, and comparing them costs
-// nothing however long they are. The pointer also keeps those bytes
-// alive, so while an identity is held its address cannot be handed to
-// a different string.
-type stringIdentity struct {
-	data *byte
-	n    int
-}
-
 // historyTokenEstimator estimates one turn's requests. Each step sends
 // the previous step's history plus a little, built from the same
 // strings, so it remembers the count for every string of the last
@@ -101,13 +90,13 @@ type stringIdentity struct {
 // the tokenizer runs only when the bounds leave the comparison open.
 type historyTokenEstimator struct {
 	mu   sync.Mutex
-	prev map[stringIdentity]tokenCount
-	cur  map[stringIdentity]tokenCount
+	prev map[memory.StringIdentity]tokenCount
+	cur  map[memory.StringIdentity]tokenCount
 
 	// pending holds, during one estimate, the strings it has not counted
 	// with the tokenizer, and slack how far the true count of those
 	// strings can lie above their estimates.
-	pending map[stringIdentity]*pendingTokens
+	pending map[memory.StringIdentity]*pendingTokens
 	slack   int64
 }
 
@@ -154,14 +143,14 @@ func (e *historyTokenEstimator) Project(messages []fantasy.Message, limit int64)
 func (e *historyTokenEstimator) estimate(messages []fantasy.Message, limit int64, exact bool) int64 {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.cur = make(map[stringIdentity]tokenCount, len(e.prev))
-	e.pending = make(map[stringIdentity]*pendingTokens)
+	e.cur = make(map[memory.StringIdentity]tokenCount, len(e.prev))
+	e.pending = make(map[memory.StringIdentity]*pendingTokens)
 	e.slack = 0
 	tokens := estimateMessageTokensWith(e.count, messages)
 
 	if len(e.pending) > 0 {
 		ids := slices.Collect(maps.Keys(e.pending))
-		slices.SortFunc(ids, func(a, b stringIdentity) int {
+		slices.SortFunc(ids, func(a, b memory.StringIdentity) int {
 			return cmp.Compare(e.pending[b].upper-e.pending[b].estimate, e.pending[a].upper-e.pending[a].estimate)
 		})
 		for _, id := range ids {
@@ -191,7 +180,7 @@ func (e *historyTokenEstimator) count(s string) int64 {
 	if s == "" {
 		return 0
 	}
-	id := stringIdentity{data: unsafe.StringData(s), n: len(s)}
+	id := memory.IdentityOf(s)
 	if p, ok := e.pending[id]; ok {
 		p.occurrences++
 		e.slack += p.upper - p.estimate
